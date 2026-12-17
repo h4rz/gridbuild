@@ -1,0 +1,104 @@
+// Spending limits: a cap per task and per calendar month, counted from the cost of each AI
+// engineer run in the activity log. A run whose cost the coding agent doesn't report (Codex
+// reports tokens, not dollars) counts as unknown: never guessed, and the caps can't count it.
+import type { Config } from './config.ts';
+import type { Activity, ActivityEvent, Agent } from './types.ts';
+
+export interface Spend {
+  usd: number;
+  runs: number;
+  /** Runs with no cost reported. */
+  unknown: number;
+}
+
+export function spend(events: ActivityEvent[], keep: (e: ActivityEvent) => boolean = () => true): Spend {
+  const s: Spend = { usd: 0, runs: 0, unknown: 0 };
+  for (const e of events) {
+    if (e.type !== 'agent.finished' || !keep(e)) continue;
+    s.runs++;
+    if (typeof e.costUsd === 'number') s.usd += e.costUsd;
+    else s.unknown++;
+  }
+  return s;
+}
+
+/** "2026-11", in local time: the month resets at local midnight on the 1st. */
+export function monthOf(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export const monthSpend = (events: ActivityEvent[], now = new Date()) => spend(events, (e) => monthOf(new Date(e.ts)) === monthOf(now));
+export const taskSpend = (events: ActivityEvent[], taskId: string) => spend(events, (e) => e.task === taskId);
+
+export const usd = (n: number) => `$${n.toFixed(2)}`;
+const unknownNote = (s: Spend) => (s.unknown ? ` (+${s.unknown} run${s.unknown === 1 ? '' : 's'} with unknown cost)` : '');
+
+/** The month-to-date line for `gridbuild status`. */
+export function monthLine(config: Config, events: ActivityEvent[], now = new Date()): string {
+  const s = monthSpend(events, now);
+  const cap = config.limits.perMonthUsd;
+  const limit = cap === undefined ? '' : s.usd >= cap ? `, limit ${usd(cap)} reached: no new tasks start until next month` : `, limit ${usd(cap)}`;
+  const unknown = s.unknown && (cap !== undefined || config.limits.perTaskUsd !== undefined)
+    ? '\n  Runs with unknown cost are not counted against the limits: the coding agent did not report a cost for them.'
+    : '';
+  return `This month (${monthOf(now)}): ${usd(s.usd)} over ${s.runs} run${s.runs === 1 ? '' : 's'}${unknownNote(s)}${limit}${unknown}`;
+}
+
+/** Why new tasks can't start: the month's cap is reached. Undefined when they can. */
+export function monthCapMessage(config: Config, events: ActivityEvent[], now = new Date()): string | undefined {
+  const cap = config.limits.perMonthUsd;
+  if (cap === undefined) return undefined;
+  const s = monthSpend(events, now);
+  if (s.usd < cap) return undefined;
+  return `Gridbuild has spent ${usd(s.usd)} on AI this month${unknownNote(s)}, which reaches the monthly limit of ${usd(cap)} (limits.perMonthUsd). No new tasks start until next month, or until you raise the limit in gridbuild.json.`;
+}
+
+/** The task's cap is hit: the run stopped there. */
+export class SpendingCapHit extends Error {}
+
+export interface TaskBudget {
+  /** The coding agent, stopped at the task's cap. */
+  agent: Agent;
+  /** Why the task stopped, once its cap is hit. */
+  hit(): string | undefined;
+}
+
+/**
+ * Wraps the agent for one task. Each run may spend what is left of `limits.perTaskUsd` (Claude
+ * Code stops itself there); a run that starts with nothing left doesn't start. `spent` is what
+ * the task cost before, from the activity log.
+ */
+export function taskBudget(o: { config: Config; agent: Agent; activity: Activity; taskId: string; spent: Spend }): TaskBudget {
+  const cap = o.config.limits.perTaskUsd;
+  let spent = o.spent.usd;
+  let hit: string | undefined;
+  const why = () => `This task has used ${usd(spent)} of AI, which reaches its limit of ${usd(cap!)} (limits.perTaskUsd), so Gridbuild stopped it. To go on, raise the limit in gridbuild.json, then run \`gridbuild once ${o.taskId}\`.`;
+  const check = () => {
+    if (cap !== undefined && spent >= cap) hit ??= why();
+  };
+  check();
+  return {
+    hit: () => hit,
+    agent: {
+      name: o.agent.name,
+      async run(job) {
+        check();
+        if (hit) return { ok: false, text: '', error: hit };
+        const result = await o.agent.run(cap === undefined ? job : { ...job, maxUsd: cap - spent });
+        if (typeof result.costUsd === 'number') {
+          spent += result.costUsd;
+        } else if (hasLimits(o.config)) {
+          await o.activity.log('limits.not-enforced', {
+            task: o.taskId,
+            reason: `the coding agent (${o.agent.name}) reported no cost for this run, so the spending limits can't count it`,
+          });
+        }
+        check();
+        return result;
+      },
+    },
+  };
+}
+
+/** Whether any limit is set. */
+export const hasLimits = (config: Config) => config.limits.perTaskUsd !== undefined || config.limits.perMonthUsd !== undefined;
