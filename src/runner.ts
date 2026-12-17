@@ -1,0 +1,437 @@
+// The runner: one task end to end (worktree, before video, plan, fix, tests, after video, PR).
+// Every step goes to the activity log. Each task's progress is saved after every phase, so a
+// restart resumes where it stopped.
+import { verifyRegression, regressionCheck, parseRegression, restoreRegression } from './proof/regression.ts';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { basename, extname, join, resolve } from 'node:path';
+import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, readRepoRules, type FixSummary, type Plan } from './agent/prompt.ts';
+import { checkApprovals, waitingMessage } from './approval.ts';
+import type { Config } from './config.ts';
+import { firstLine, type Exec } from './exec.ts';
+import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
+import { prBody, prTitle, taskTrailer } from './pr/body.ts';
+import type { PrHost } from './pr/host.ts';
+import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
+import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
+import { agentEvent, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
+import { redact, writePrivate } from './redact.ts';
+import { readState, writeState } from './state-file.ts';
+import type { Activity, Agent, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
+import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, hasChanges, head, removeDetachedWorktree } from './worktree.ts';
+
+export interface RunnerDeps {
+  config: Config;
+  exec: Exec;
+  queue: Queue;
+  activity: Activity;
+  lessons: Lessons;
+  agent: Agent;
+  devices: DeviceProvider[];
+  /** The devices in `proof.devices`, each filmed after the fix. */
+  deviceChecks?: DeviceProvider[];
+  host: PrHost;
+  /** Where tasks come from: GitHub issues. */
+  sources: Source[];
+  dryRun: boolean;
+  /** Aborted on Ctrl-C. Work stops without failing the task, and resumes on the next start. */
+  signal?: AbortSignal;
+}
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function asFixSummary(data: unknown, text: string): FixSummary {
+  const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  return {
+    regression: parseRegression(d.regression),
+    wrong: str(d.wrong),
+    changed: str(d.changed) || text.trim().slice(0, 2000),
+    tested: str(d.tested),
+    notChecked: Array.isArray(d.notChecked) ? d.notChecked.filter((n): n is string => typeof n === 'string') : [],
+  };
+}
+
+/** The phases of a task, in order. The last one finished is saved in the task's progress.json. */
+const PHASES = ['started', 'filmed-before', 'planned', 'fixed', 'tested', 'filmed-after', 'checked-devices', 'pushed', 'pr-opened'] as const;
+type Phase = (typeof PHASES)[number];
+
+interface Filmed {
+  videos: Video[];
+  notChecked: string[];
+}
+
+/** The plan made before fixing. `needsApproval`: bigger than `plan.threshold`, so a person approves it first. */
+export interface PlanRecord extends Plan {
+  at: string;
+  needsApproval: boolean;
+  posted?: boolean;
+}
+
+export interface Progress {
+  phase: Phase;
+  /** The commit the task branch starts from. */
+  base: string;
+  fix?: string;
+  summary?: FixSummary;
+  before?: Filmed;
+  plan?: PlanRecord;
+  tests?: TestResult;
+  regression?: Check;
+  after?: Filmed;
+  /** The after-state on each device in `proof.devices`. */
+  deviceChecks?: Check[];
+  links?: Record<string, string>;
+  pr?: PullRequest;
+}
+
+class Stopped extends Error {}
+
+/** Films the app before the fix from the base commit, in a throwaway worktree with no branch. */
+async function filmBefore(d: RunnerDeps, task: Task, base: string, outDir: string): Promise<Filmed> {
+  const wanted = d.devices.some((x) => d.config.proof[x.platform]);
+  const path = join(d.config.stateDir, 'before', task.id);
+  if (!wanted) return recordPhase(d, { task, worktree: path, outDir, phase: 'before' });
+  await createDetachedWorktree(d.exec, { repoDir: d.config.repoDir, path, commit: base });
+  try {
+    return await recordPhase(d, { task, worktree: path, outDir, phase: 'before' });
+  } finally {
+    await removeDetachedWorktree(d.exec, d.config.repoDir, path);
+  }
+}
+
+/** No device reproduced the problem, and at least one said so plainly. A failed build or recording proves nothing either way. */
+function notReproduced(before: Filmed): boolean {
+  const tried = before.videos.filter((v) => v.reproduced !== undefined);
+  return tried.length > 0 && !before.videos.some((v) => v.reproduced === true || (!v.attempt && v.reproduced === undefined));
+}
+
+/** Asks the AI engineer for a plan and a size estimate, without changing any files. */
+async function makePlan(d: RunnerDeps, task: Task, worktree: string, runDir: string, timeoutMs = d.config.agent.minutes * 60_000): Promise<PlanRecord> {
+  const prompt = planPrompt({ task, rules: await readRepoRules(worktree), lessons: await d.lessons.read(worktree) });
+  await d.activity.log('agent.started', { task: task.id, step: 'plan', agent: d.agent.name });
+  const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs, schema: PLAN_SCHEMA, model: d.config.agent.models.plan });
+  await writePrivate(join(runDir, 'plan.txt'), result.text || result.error || '');
+  await d.activity.log('agent.finished', agentEvent(task.id, 'plan', result));
+  // Planning must never change the code.
+  await discardChanges(d.exec, worktree);
+  if (d.signal?.aborted) throw new Stopped();
+  if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped before finishing the plan');
+  const data = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
+  const lines = Number(data.estimatedLines);
+  if (!Number.isFinite(lines) || lines < 0) throw new Error('The AI engineer gave no size estimate for the plan');
+  const plan: PlanRecord = {
+    plan: typeof data.plan === 'string' && data.plan.trim() ? data.plan.trim() : result.text.trim().slice(0, 4000),
+    files: Array.isArray(data.files) ? data.files.filter((f): f is string => typeof f === 'string') : [],
+    estimatedLines: Math.round(lines),
+    at: new Date().toISOString(),
+    needsApproval: lines > d.config.plan.threshold,
+  };
+  await d.activity.log('plan.made', { task: task.id, estimatedLines: plan.estimatedLines, threshold: d.config.plan.threshold, needsApproval: plan.needsApproval });
+  return plan;
+}
+
+function planNote(d: RunnerDeps, task: Task, plan: PlanRecord): string {
+  const canApproveThere = !!d.sources.find((s) => s.name === task.source)?.approval;
+  return [
+    `Gridbuild planned this before writing any code. It looks bigger than usual (about ${plan.estimatedLines} lines changed; the limit is ${d.config.plan.threshold}), so it is waiting for a go-ahead.`,
+    `Plan:\n${plan.plan}`,
+    plan.files.length ? `Files: ${plan.files.join(', ')}` : '',
+    `To go ahead, ${canApproveThere ? `someone with write access adds the \`${d.config.approval.label}\` label or replies \`approve\`, or ` : ''}run \`gridbuild approve ${task.id}\` on the machine running Gridbuild.`,
+  ].filter(Boolean).join('\n\n');
+}
+
+async function notReproducedNote(d: RunnerDeps, task: Task, before: Filmed): Promise<string> {
+  const tried = before.videos.filter((v) => v.reproduced === false || v.attempt);
+  let links: Record<string, string> = {};
+  try {
+    links = await d.host.publishProof(task.id, tried.map((v) => v.file));
+  } catch (err) {
+    await d.activity.log('proof.publish-failed', { task: task.id, error: message(err) });
+  }
+  const lines = tried.map((v) => {
+    const device = d.devices.find((x) => x.platform === v.platform)?.name ?? v.platform;
+    const link = links[basename(v.file)];
+    const end = (text: string) => text.trim().replace(/[.\s]+$/, '');
+    return [
+      `- ${device}: ${v.steps?.length ? v.steps.map(end).join('; ') : 'opened the app and followed the task'}.`,
+      v.reason ? ` What happened: ${end(v.reason)}.` : '',
+      link ? ` Video of the attempt: ${link}` : '',
+    ].join('');
+  });
+  return [
+    'Gridbuild could not reproduce this, so it did not try a fix or open a pull request.',
+    `What it tried:\n${lines.join('\n')}`,
+    `If it still happens, add the exact steps (and the device or app version) here, then run \`gridbuild once ${task.id}\` to try again.`,
+  ].join('\n\n');
+}
+
+/** Works one claimed task end to end, resuming from its last finished phase. Returns the PR, or undefined. */
+export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequest | undefined> {
+  const { config, exec, activity } = d;
+  const task = item.task;
+  const runDir = join(config.stateDir, 'runs', task.id);
+  const proofDir = join(runDir, 'proof');
+  const progressFile = join(runDir, 'progress.json');
+  await mkdir(runDir, { recursive: true });
+  // Every AI engineer run in this task counts against `limits.perTaskUsd`.
+  const budget: TaskBudget = taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: taskSpend(await activity.read(), task.id) });
+  d = { ...d, agent: budget.agent };
+  // On a public repo, one run of a task has a time limit too, checked between steps.
+  const clock = taskClock(config);
+  const timeHit = () => clock?.hit();
+  /** A step's own limit, cut to the time the task has left. */
+  const stepMs = () => Math.min(config.agent.minutes * 60_000, Math.max(clock?.remainingMs() ?? Infinity, 1000));
+
+  /** A note a person needs to read, posted on the issue. A dry run keeps it in the run folder instead. */
+  const report = async (text: string) => {
+    const source = d.sources.find((s) => s.name === task.source);
+    try {
+      if (d.dryRun) await writeFile(join(runDir, 'issue-note.md'), redact(text) + '\n');
+      else if (source?.report) await source.report(task, redact(text));
+    } catch (err) {
+      await activity.log('report.failed', { task: task.id, error: message(err) });
+    }
+  };
+
+  let saved: Progress | null = null;
+  let unreadable: string | undefined;
+  try {
+    saved = ((await readState(progressFile)) as Progress | undefined) ?? null;
+  } catch (err) {
+    unreadable = message(err);
+  }
+  await activity.log('task.claimed', { task: task.id, title: task.title, attempt: item.attempts, resumeFrom: saved?.phase });
+  try {
+    // A damaged progress file: never guess where the task was.
+    if (unreadable) throw new Error(`Can't tell where this task stopped: ${unreadable}`);
+    if (budget.hit()) throw new SpendingCapHit();
+    const p: Progress = saved ?? { phase: 'started', base: await baseCommit(exec, config.repoDir, config.baseBranch, !d.dryRun) };
+    const finished = (phase: Phase) => PHASES.indexOf(p.phase) >= PHASES.indexOf(phase);
+    const persist = () => writeState(progressFile, p);
+    const save = async (phase: Phase, update: Partial<Progress> = {}) => {
+      // A phase cut short by Ctrl-C, or by the task's spending limit, is never recorded as finished.
+      if (d.signal?.aborted) throw new Stopped();
+      if (budget.hit()) throw new SpendingCapHit();
+      if (timeHit()) throw new TaskTimeLimit();
+      Object.assign(p, update, { phase });
+      await persist();
+    };
+
+    const wt = await createWorktree(exec, { repoDir: config.repoDir, stateDir: config.stateDir, taskId: task.id, baseRef: p.base });
+    await activity.log('worktree.ready', { task: task.id, branch: wt.branch, path: wt.path, base: p.base });
+    if (!saved) await save('started');
+
+    if (!finished('filmed-before')) {
+      const before = await filmBefore(d, task, p.base, proofDir);
+      if (d.signal?.aborted) throw new Stopped();
+      if (budget.hit()) throw new SpendingCapHit();
+      if (timeHit()) throw new TaskTimeLimit();
+      // Never guess at a fix for a bug nobody could make happen. Not saved as filmed, so `once` films again.
+      if (notReproduced(before)) {
+        const reason = 'The AI engineer could not reproduce the problem, so it did not try a fix.';
+        await report(await notReproducedNote(d, task, before));
+        await d.queue.notReproduced(task.id, reason);
+        await activity.log('task.not-reproduced', {
+          task: task.id,
+          tried: before.videos.filter((v) => v.reproduced === false || v.attempt).map((v) => ({ platform: v.platform, file: v.file, steps: v.steps, reason: v.reason })),
+        });
+        return undefined;
+      }
+      await save('filmed-before', { before });
+    }
+
+    if (!finished('planned')) {
+      const plan = config.plan.check && (await head(exec, wt.path)) === p.base ? await makePlan(d, task, wt.path, runDir, stepMs()) : undefined;
+      await save('planned', { plan });
+    }
+    // A bigger task waits for a person to approve its plan before any code is written.
+    if (p.plan?.needsApproval && !(item.planApproved && item.planApproved.at >= p.plan.at)) {
+      const planFile = join(runDir, 'plan.md');
+      if (!p.plan.posted) {
+        const note = planNote(d, task, p.plan);
+        // Kept on this machine too, for tasks with no issue to post on, such as a task file.
+        await writePrivate(planFile, redact(note) + '\n');
+        await report(note);
+        p.plan.posted = true;
+        await persist();
+      }
+      const reason = `Plan of about ${p.plan.estimatedLines} lines (over ${config.plan.threshold}) is waiting for approval: read ${planFile}, then \`gridbuild approve ${task.id}\`.`;
+      await d.queue.awaitPlanApproval(task.id, reason);
+      await activity.log('plan.proposed', { task: task.id, estimatedLines: p.plan.estimatedLines, threshold: config.plan.threshold });
+      return undefined;
+    }
+
+    if (!finished('fixed')) {
+      // Never reset or clean a worktree with work in it: an interrupted fix waits for a person.
+      if (await hasChanges(exec, wt.path)) {
+        const reason = `An earlier fix was interrupted and left uncommitted changes in ${wt.path}. Gridbuild left them as they are. Look at them, commit or discard them, then run \`gridbuild once ${task.id}\` again.`;
+        await d.queue.needsAttention(task.id, reason);
+        await activity.log('task.needs-attention', { task: task.id, reason });
+        return undefined;
+      }
+      let summary: FixSummary | undefined;
+      if ((await head(exec, wt.path)) !== p.base) {
+        await activity.log('fix.found', { task: task.id, note: 'the branch already has commits beyond the base; using them as the fix' });
+      } else {
+        const prompt = fixPrompt({
+          task,
+          rules: await readRepoRules(wt.path),
+          lessons: await d.lessons.read(wt.path),
+          test: config.test,
+          branch: wt.branch,
+          plan: p.plan?.plan,
+        });
+        await activity.log('agent.started', { task: task.id, step: 'fix', agent: d.agent.name });
+        const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: stepMs(), schema: FIX_SCHEMA });
+        await writePrivate(join(runDir, 'agent.txt'), result.text || result.error || '');
+        await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
+        if (d.signal?.aborted) throw new Stopped();
+        if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
+
+        const commitMessage = `${prTitle(task)}\n\n${taskTrailer(task.id, d.config.pr.attribution)}${task.url ? `\n${task.url}` : ''}`;
+        if (!(await commitCode(exec, wt.path, commitMessage))) {
+          throw new Error(`The AI engineer made no changes. It said: ${firstLine(result.text) || '(nothing)'}`);
+        }
+        summary = asFixSummary(result.data, result.text);
+      }
+      // The fix is committed, so only leftovers go.
+      await discardChanges(exec, wt.path);
+      const fix = await head(exec, wt.path);
+      // Kept even when a limit or Ctrl-C stops the task right here: a resume finds the commit, not the summary.
+      summary ??= p.fix === fix ? p.summary : undefined;
+      Object.assign(p, { fix, summary });
+      await persist();
+      await save('fixed');
+      await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix });
+    } else if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
+      throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
+    }
+
+    if (!finished('tested')) {
+      await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
+      const tests = await runTests(d, { worktree: wt.path, outDir: proofDir });
+      if (tests) await activity.log('tests.finished', { task: task.id, passed: tests.passed, code: tests.code });
+      const regression = await verifyRegression(d, {
+        test: p.summary?.regression, base: p.base, fix: p.fix, tests, worktree: wt.path,
+        outDir: proofDir, timeoutMs: stepMs(),
+      });
+      await activity.log('regression.finished', { task: task.id, state: regression.state, reason: regression.reason });
+      await save('tested', { tests, regression });
+    }
+
+    if (!finished('filmed-after')) await save('filmed-after', { after: await recordPhase(d, { task, worktree: wt.path, outDir: proofDir, phase: 'after' }) });
+    if (!finished('checked-devices')) {
+      await save('checked-devices', { deviceChecks: await checkDevices(d, { task, worktree: wt.path, outDir: proofDir, devices: d.deviceChecks ?? [] }) });
+    }
+
+    if (!finished('pushed')) {
+      await d.host.push({ branch: wt.branch, worktree: wt.path });
+      await save('pushed');
+      await activity.log('branch.pushed', { task: task.id, branch: wt.branch, dryRun: d.dryRun || undefined });
+    }
+
+    if (!finished('pr-opened')) {
+      const before = p.before ?? { videos: [], notChecked: [] };
+      const after = p.after ?? { videos: [], notChecked: [] };
+      const videos = [...before.videos, ...after.videos];
+      const checks: Check[] = [...fixChecks(d, { tests: p.tests, after, outDir: proofDir }), p.regression ?? regressionCheck('NOT CHECKED', 'the task was tested before regression verification was available'), ...(p.deviceChecks ?? [])];
+      if (!p.links) {
+        p.links = await d.host.publishProof(task.id, [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])]);
+        await persist();
+      }
+      const body = redact(prBody({
+        task,
+        summary: p.summary,
+        tests: p.tests,
+        videos,
+        links: p.links,
+        notChecked: [...before.notChecked, ...after.notChecked],
+        attribution: d.config.pr.attribution,
+        aiAssisted: !!config.publicRepo,
+        checks,
+      }));
+      const tests = p.tests;
+      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: prTitle(task), body, draft: !!config.publicRepo?.draft || (!!tests && !tests.passed), labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
+      await save('pr-opened', { pr });
+      await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });
+    }
+
+    const pr = p.pr!;
+    await d.queue.done(task.id, pr);
+    await activity.log('task.done', { task: task.id, pr: pr.url });
+    return pr;
+  } catch (err) {
+    // Ctrl-C: the claim is given back and the next start resumes from the last finished phase.
+    if (err instanceof Stopped || d.signal?.aborted) return undefined;
+    // The spending limit: parked with its progress saved, so `once` goes on after the limit is raised.
+    const capHit = budget.hit();
+    if (capHit) {
+      await d.queue.needsAttention(task.id, capHit);
+      await activity.log('limits.task-cap', { task: task.id, limit: config.limits.perTaskUsd, reason: capHit });
+      await report(capHit);
+      return undefined;
+    }
+    // The time limit (public repos): parked like the spending cap, progress saved.
+    const late = timeHit();
+    if (late) {
+      await d.queue.needsAttention(task.id, late);
+      await activity.log('publicrepo.task-time', { task: task.id, limit: config.publicRepo?.taskMinutes, reason: late });
+      await report(late);
+      return undefined;
+    }
+    await d.queue.fail(task.id, message(err));
+    await activity.log('task.failed', { task: task.id, error: message(err) });
+    return undefined;
+  }
+}
+
+function slug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'task';
+}
+
+/** A task from a Markdown file: the first line is the title, the rest is the description. */
+export function fileTask(path: string): Task {
+  const lines = readFileSync(path, 'utf8').split('\n');
+  const first = lines.findIndex((l) => l.trim());
+  if (first < 0) throw new Error(`${path} is empty`);
+  return {
+    id: `file-${slug(basename(path, extname(path)))}`,
+    source: 'file',
+    ref: resolve(path),
+    title: lines[first].replace(/^#+\s*/, '').trim(),
+    body: lines.slice(first + 1).join('\n').trim(),
+  };
+}
+
+/** Finds a task from what the user typed after `gridbuild once`. */
+export async function resolveTask(d: RunnerDeps, ref: string): Promise<Task> {
+  if (existsSync(ref) && statSync(ref).isFile()) return fileTask(ref);
+  const known = (await d.queue.list()).find((i) => i.task.id === ref);
+  if (known) return known.task;
+
+  const m = /^(?:github:|#)?(\d+)$/.exec(ref);
+  if (!m) throw new Error(`Can't tell what "${ref}" is. Use a GitHub issue number (42) or a path to a .md file.`);
+  const github = d.sources.find((s) => s.name === 'github');
+  if (!github) throw new Error('GitHub is not set up');
+  const task = await github.get(m[1]);
+  if (!task) throw new Error(`No GitHub issue ${m[1]}`);
+  return task;
+}
+
+/** `gridbuild once <task>`: work one task now. */
+export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest | undefined> {
+  const task = await resolveTask(d, ref);
+  await checkApprovals(d);
+  const existing = (await d.queue.list()).find((i) => i.task.id === task.id);
+  if (existing?.state === 'done') throw new Error(`Task ${task.id} is already done: ${existing.pr?.url}`);
+  if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
+  if (await d.queue.add(task)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
+  const capped = monthCapMessage(d.config, await d.activity.read());
+  if (capped) throw new Error(capped);
+  const prCap = await openPrCap(d);
+  if (prCap) throw new Error(prCap);
+  const item = await d.queue.claim(task.id);
+  if (!item) throw new Error(`Task ${task.id} is being worked on by another Gridbuild process`);
+  return workTask(d, item);
+}
