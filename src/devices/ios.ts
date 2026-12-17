@@ -1,0 +1,165 @@
+// iOS Simulator through `xcrun simctl`. Every call has a timeout: simctl can hang when
+// CoreSimulator is stuck, and doctor must say so instead of hanging too.
+import { firstLine, run, start, type Exec, type Start } from '../exec.ts';
+import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
+import type { DeviceProvider } from '../types.ts';
+
+const LIST_TIMEOUT_MS = 15_000;
+const RECORD_LIMIT_MS = 15 * 60_000;
+
+interface SimDevice {
+  udid: string;
+  name: string;
+  state: string;
+  isAvailable?: boolean;
+  /** Like "com.apple.CoreSimulator.SimRuntime.iOS-17-5". */
+  runtime?: string;
+}
+
+export function parseSimctlDevices(json: string): SimDevice[] {
+  const data = JSON.parse(json) as { devices: Record<string, SimDevice[]> };
+  return Object.entries(data.devices)
+    .filter(([runtime]) => runtime.includes('iOS'))
+    .flatMap(([runtime, list]) => list.map((d) => ({ ...d, runtime })))
+    .filter((d) => d.isAvailable !== false);
+}
+
+/** True when the simulator's runtime is iOS `os` ("17" matches 17.x, "17.5" only 17.5). */
+export function runsIos(device: SimDevice, os: string): boolean {
+  const v = `iOS-${os.trim().replace(/\./g, '-')}`;
+  return !!device.runtime && (device.runtime.endsWith(v) || device.runtime.includes(`${v}-`));
+}
+
+/** The content size for "large" text: the biggest size before the accessibility sizes. */
+const LARGE_TEXT = 'extra-extra-extra-large';
+
+export interface IosOptions {
+  device?: string;
+  /** Only a simulator on this iOS version, like "17.5". */
+  os?: string;
+  appearance?: 'light' | 'dark';
+  textSize?: 'default' | 'large';
+  /** The name shown in notes and the pull request. */
+  name?: string;
+  exec?: Exec;
+  start?: Start;
+  /** Defaults to this machine's; only a Mac can run the iOS Simulator. */
+  platform?: NodeJS.Platform;
+}
+
+export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
+  const exec = opts.exec ?? run;
+  const startProc = opts.start ?? start;
+  /** What to put back in `release`. */
+  let changed: { udid: string; booted: boolean; ui: [string, string][] } | undefined;
+
+  async function list(): Promise<SimDevice[]> {
+    const r = await exec('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], { timeoutMs: LIST_TIMEOUT_MS });
+    if (r.code === 127) throw new Error('xcrun not found. Install Xcode, then run `sudo xcode-select -s /Applications/Xcode.app`.');
+    if (r.timedOut) {
+      throw new Error(
+        `\`xcrun simctl\` did not answer within ${LIST_TIMEOUT_MS / 1000} seconds, so CoreSimulator is probably stuck. ` +
+          'Quit Simulator and Xcode, run `killall -9 com.apple.CoreSimulator.CoreSimulatorService`, then try again (a restart also fixes it).',
+      );
+    }
+    if (r.code !== 0) throw new Error(`\`xcrun simctl list\` failed: ${firstLine(r.stderr)}`);
+    return parseSimctlDevices(r.stdout);
+  }
+
+  function pick(all: SimDevice[]): SimDevice | undefined {
+    const devices = opts.os ? all.filter((d) => runsIos(d, opts.os!)) : all;
+    if (opts.device) return devices.find((d) => d.udid === opts.device || d.name === opts.device);
+    return devices.find((d) => d.state === 'Booted') ?? devices.find((d) => d.name.startsWith('iPhone'));
+  }
+
+  function missing(): string {
+    const what = `${opts.device ? `simulator named "${opts.device}"` : 'iPhone simulator'}${opts.os ? ` on iOS ${opts.os}` : ''}`;
+    if (!opts.os) return `No ${what}. Run \`xcrun simctl list devices\` to see the names.`;
+    return `No ${what}. Add the iOS ${opts.os} runtime in Xcode > Settings > Components, then add the simulator in Xcode > Window > Devices and Simulators.`;
+  }
+
+  async function ui(udid: string, setting: string, value?: string): Promise<string> {
+    const r = await exec('xcrun', ['simctl', 'ui', udid, setting, ...(value ? [value] : [])], { timeoutMs: 30_000 });
+    if (r.code !== 0) throw new Error(`\`xcrun simctl ui ${setting}\` failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr)}`);
+    return firstLine(r.stdout);
+  }
+
+  async function simctl(args: string[], timeoutMs: number): Promise<void> {
+    const r = await exec('xcrun', ['simctl', ...args], { timeoutMs });
+    if (r.code !== 0) throw new Error(`\`xcrun simctl ${args[0]}\` failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr)}`);
+  }
+
+  const unsupported = isMac(opts.platform) ? undefined : IOS_NEEDS_MAC;
+
+  return {
+    platform: 'ios',
+    name: opts.name ?? 'iOS Simulator',
+    unsupported,
+
+    async check() {
+      if (unsupported) return [unsupported];
+      try {
+        const devices = await list();
+        if (!devices.length) return ['No iOS simulators are installed. Add one in Xcode > Settings > Components.'];
+        if (!pick(devices)) return [missing()];
+        return [];
+      } catch (err) {
+        return [(err as Error).message];
+      }
+    },
+
+    async prepare() {
+      if (unsupported) throw new Error(unsupported);
+      const device = pick(await list());
+      if (!device) throw new Error(opts.device || opts.os ? missing() : 'No iPhone simulator is installed');
+      const booted = device.state !== 'Booted';
+      if (booted) {
+        await simctl(['boot', device.udid], 120_000);
+        await simctl(['bootstatus', device.udid, '-b'], 300_000);
+      }
+      changed = { udid: device.udid, booted, ui: [] };
+      const wanted: [string, string | undefined][] = [
+        ['appearance', opts.appearance],
+        ['content_size', opts.textSize === 'large' ? LARGE_TEXT : opts.textSize === 'default' ? 'large' : undefined],
+      ];
+      for (const [setting, value] of wanted) {
+        if (!value) continue;
+        const was = await ui(device.udid, setting);
+        if (was !== value) {
+          await ui(device.udid, setting, value);
+          changed.ui.push([setting, was]);
+        }
+      }
+      return device.udid;
+    },
+
+    async release() {
+      const c = changed;
+      changed = undefined;
+      if (!c) return;
+      for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', c.udid, setting, was], { timeoutMs: 30_000 });
+      // A simulator booted only for this check is shut down again, so device checks don't pile up.
+      if (c.booted) await exec('xcrun', ['simctl', 'shutdown', c.udid], { timeoutMs: 60_000 });
+    },
+
+    async openUrl(deviceId, url) {
+      await simctl(['openurl', deviceId, url], 30_000);
+    },
+
+    async record(deviceId, file) {
+      const proc = startProc('xcrun', ['simctl', 'io', deviceId, 'recordVideo', '--codec=h264', '--force', file], { timeoutMs: RECORD_LIMIT_MS });
+      // simctl prints "Recording started" once frames are being written.
+      for (let waited = 0; waited < 10_000 && !/Recording started/i.test(proc.output()); waited += 250) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return {
+        async stop() {
+          const r = await proc.stop('SIGINT');
+          if (r.code !== 0 && !/Wrote video/i.test(r.stderr + r.stdout)) {
+            throw new Error(`iOS recording failed: ${firstLine(r.stderr) || `exit code ${r.code}`}`);
+          }
+        },
+      };
+    },
+  };
+}
