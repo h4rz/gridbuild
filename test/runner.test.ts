@@ -1,0 +1,176 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileActivity } from '../src/activity.ts';
+import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
+import { parseConfig } from '../src/config.ts';
+import { fileLessons } from '../src/lessons.ts';
+import type { PrHost } from '../src/pr/host.ts';
+import { fileQueue } from '../src/queue.ts';
+import { fileTask, resolveTask, runOnce, type RunnerDeps } from '../src/runner.ts';
+import type { Agent, Source, Task } from '../src/types.ts';
+import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
+
+const task: Task = { id: 'github-3', source: 'github', ref: '3', title: 'Fix the typo', body: 'Helo should be Hello' };
+
+function recordingHost(): PrHost & { opened: unknown[] } {
+  const opened: unknown[] = [];
+  return {
+    opened,
+    async publishProof() { return {}; },
+    async open(req) { opened.push(req); return { url: 'https://github.com/example/app/pull/1', number: 1, branch: req.branch, worktree: req.worktree }; },
+    async push() {},
+  };
+}
+
+async function setup(agent: Agent, sources: Source[] = []) {
+  const repo = await fixtureRepo({ 'a.txt': 'Helo\n' });
+  const state = tempDir();
+  const config = parseConfig({ stateDir: state, proof: { ios: { run: 'true' } } }, repo);
+  const host = recordingHost();
+  const deps: RunnerDeps = {
+    config, exec: gitAndFakes(), queue: fileQueue(state), activity: fileActivity(state), lessons: fileLessons(state),
+    agent, devices: [fakeDevice('ios', ['simctl hung']), fakeDevice('android')], host, sources, dryRun: false,
+  };
+  return { deps, host, repo, state };
+}
+
+test('runner: a run with no changes fails the task and opens no pull request', async () => {
+  const source: Source = { name: 'github', get: async () => task };
+  const { deps, host } = await setup(fakeAgent(() => ({ text: 'I could not find the screen.' })), [source]);
+  assert.equal(await runOnce(deps, '3'), undefined);
+  const [item] = await deps.queue.list();
+  assert.equal(item.state, 'failed');
+  assert.match(item.error ?? '', /made no changes. It said: I could not find the screen/);
+  assert.equal(host.opened.length, 0);
+});
+
+test('runner: an agent error fails the task; a device problem only becomes a Not checked note', async () => {
+  const { deps } = await setup(fakeAgent((job) => (job.schema ? { ok: false, error: 'Claude Code stopped: error_max_turns' } : {})));
+  await deps.queue.add(task);
+  assert.equal(await runOnce(deps, 'github-3'), undefined);
+  assert.match((await deps.queue.list())[0].error ?? '', /error_max_turns/);
+  const skipped = (await deps.activity.read()).find((e) => e.type === 'proof.skipped');
+  assert.match(String(skipped?.reason), /simctl hung/);
+});
+
+test('runner: opens the PR, notes missing videos, and never works a done task again', async () => {
+  const agent = fakeAgent((job) => {
+    if (job.schema === FIX_SCHEMA) writeFiles(job.cwd, { 'a.txt': 'Hello\n' });
+    return { data: job.schema === FIX_SCHEMA ? { wrong: 'Typo', changed: 'Fixed', tested: 'Read it', notChecked: [] } : undefined };
+  });
+  const { deps, host } = await setup(agent);
+  await deps.queue.add(task);
+  const pr = await runOnce(deps, 'github-3');
+  assert.equal(pr?.url, 'https://github.com/example/app/pull/1');
+  const body = (host.opened[0] as { body: string; draft: boolean }).body;
+  assert.match(body, /^Fixes #3/);
+  assert.match(body, /iOS Simulator before video: simctl hung/);
+  assert.match(body, /Android Emulator: no `proof.android.run` command/);
+  await assert.rejects(runOnce(deps, 'github-3'), /already done/);
+});
+
+function hostWith(o: { openFails?: number; pushes?: string[]; opened?: { body: string }[] } = {}): PrHost {
+  let openFails = o.openFails ?? 0;
+  return {
+    async publishProof() { return {}; },
+    async open(req) {
+      if (openFails-- > 0) throw new Error('gh pr create failed: network is down');
+      o.opened?.push(req);
+      return { url: 'https://github.com/example/app/pull/2', number: 2, branch: req.branch, worktree: req.worktree };
+    },
+    async push(pr) { o.pushes?.push(pr.branch); },
+  };
+}
+
+test('runner: films "before" from the base commit in its own worktree, saves each phase, and resumes without redoing work', async () => {
+  const repo = await fixtureRepo({ 'a.txt': 'Helo\n' });
+  const state = tempDir();
+  const seen: Record<string, { text: string; cwd: string }> = {};
+  const agent = fakeAgent((job) => {
+    if (job.schema === FIX_SCHEMA) {
+      writeFiles(job.cwd, { 'a.txt': 'Hello\n' });
+      return { data: { wrong: 'A typo.', changed: `Fixed it. Debug token was ghp_${'x'.repeat(36)}`, tested: 'Read it.', notChecked: [] } };
+    }
+    if (job.schema === PLAN_SCHEMA) return {};
+    const phase = job.prompt.includes('before the fix') ? 'before' : 'after';
+    seen[phase] = { text: readFileSync(join(job.cwd, 'a.txt'), 'utf8'), cwd: job.cwd };
+    assert.equal(job.schema, DRIVE_SCHEMA);
+    return { data: phase === 'after' ? { shown: false, note: 'a sign-in screen got in the way' } : { shown: true, note: 'Shows Helo.' } };
+  });
+  const pushes: string[] = [];
+  const opened: { body: string }[] = [];
+  const deps: RunnerDeps = {
+    config: parseConfig({ stateDir: state, proof: { android: { run: 'true' } } }, repo), exec: gitAndFakes(), queue: fileQueue(state),
+    activity: fileActivity(state), lessons: fileLessons(state), agent, devices: [fakeDevice('android')], host: hostWith({ openFails: 1, pushes, opened }), sources: [], dryRun: false,
+  };
+  await deps.queue.add(task);
+  assert.equal(await runOnce(deps, 'github-3'), undefined, 'opening the PR failed the first time');
+  const progressFile = join(state, 'runs', 'github-3', 'progress.json');
+  const saved = JSON.parse(readFileSync(progressFile, 'utf8'));
+  assert.equal(saved.phase, 'pushed');
+  assert.equal(saved.base, await gitIn(repo, 'rev-parse', 'main'));
+  assert.equal(saved.fix, await gitIn(join(state, 'worktrees', 'github-3'), 'rev-parse', 'HEAD'));
+
+  assert.equal(seen.before.text, 'Helo\n', 'before is filmed on the base commit');
+  assert.equal(seen.after.text, 'Hello\n');
+  assert.notEqual(seen.before.cwd, join(state, 'worktrees', 'github-3'));
+  assert.ok(!existsSync(seen.before.cwd), 'the before worktree is removed after filming');
+
+  const jobs = agent.jobs.length;
+  const pr = await runOnce(deps, 'github-3');
+  assert.equal(pr?.url, 'https://github.com/example/app/pull/2');
+  assert.equal(agent.jobs.length, jobs, 'no new fix and no new filming on resume');
+  assert.deepEqual(pushes, ['gridbuild/github-3'], 'pushed once');
+  assert.equal(JSON.parse(readFileSync(progressFile, 'utf8')).phase, 'pr-opened');
+
+  const body = opened[0].body;
+  assert.ok(!body.includes('ghp_'), 'tokens never reach the PR body');
+  assert.match(body, /Debug token was \[redacted\]/);
+  assert.match(body, /\[android-after\.mp4\]\(android-after\.mp4\) \(attempt only, see Not checked\)/);
+  assert.match(body, /- Android Emulator after video: the AI engineer could not show the fix \(a sign-in screen got in the way\)/);
+  const tests = (await deps.activity.read()).filter((e) => e.type === 'proof.failed');
+  assert.equal(tests.length, 1);
+});
+
+test('runner: a fix interrupted with uncommitted changes waits for a person, and its worktree is left alone', async () => {
+  const stop = new AbortController();
+  const agent = fakeAgent((job) => {
+    if (job.schema !== FIX_SCHEMA) return {};
+    writeFiles(job.cwd, { 'a.txt': 'Hel\n' });
+    stop.abort(); // Ctrl-C while the AI engineer works
+    return { ok: false, error: 'Claude Code gave no result: stopped' };
+  });
+  const { deps, state } = await setup(agent);
+  deps.host = hostWith();
+  await deps.queue.add(task);
+  assert.equal(await runOnce({ ...deps, signal: stop.signal }, 'github-3'), undefined);
+  assert.equal((await deps.queue.list())[0].state, 'claimed', 'stopping is not a failure');
+  await deps.queue.release('github-3');
+
+  assert.equal(await runOnce(deps, 'github-3'), undefined);
+  const [item] = await deps.queue.list();
+  assert.equal(item.state, 'needs-attention');
+  assert.match(item.error ?? '', /interrupted and left uncommitted changes .*gridbuild once github-3/);
+  const wt = join(state, 'worktrees', 'github-3');
+  assert.equal(readFileSync(join(wt, 'a.txt'), 'utf8'), 'Hel\n', 'the half-done work is untouched');
+  assert.ok((await deps.activity.read()).some((e) => e.type === 'task.needs-attention'));
+
+  // A person finishes the work by hand and commits it; `once` carries on from there.
+  writeFiles(wt, { 'a.txt': 'Hello\n' });
+  await gitIn(wt, 'commit', '-qam', 'Finish the fix by hand');
+  assert.ok(await runOnce(deps, 'github-3'));
+  assert.equal(agent.jobs.filter((j) => j.schema === FIX_SCHEMA).length, 1, 'the AI engineer did not start over');
+});
+
+test('runner: once understands issue numbers and task files', async () => {
+  const seen: string[] = [];
+  const github: Source = { name: 'github', get: async (ref) => { seen.push(ref); return { ...task, id: `github-${ref}` }; } };
+  const { deps, state } = await setup(fakeAgent(() => ({})), [github]);
+  for (const ref of ['42', '#43', 'github:44']) await resolveTask(deps, ref);
+  assert.deepEqual(seen, ['42', '43', '44']);
+  await assert.rejects(resolveTask(deps, 'APP-7'), /Can't tell what "APP-7" is. Use a GitHub issue number \(42\) or a path to a \.md file/);
+  writeFiles(state, { 'My Task.md': '\n# Fix the login button\n\nIt does nothing.\n' });
+  assert.deepEqual(fileTask(join(state, 'My Task.md')), { id: 'file-my-task', source: 'file', ref: join(state, 'My Task.md'), title: 'Fix the login button', body: 'It does nothing.' });
+});
