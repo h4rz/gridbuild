@@ -1,0 +1,105 @@
+import { existsSync } from 'node:fs';
+import { lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import type { RegressionTest } from '../agent/prompt.ts';
+import { discardChanges, hasChanges, head } from '../worktree.ts';
+import type { Exec } from '../exec.ts';
+import type { Check, CheckState } from './checks.ts';
+import { runTests, type ProofContext, type TestResult } from './proof.ts';
+
+export function parseRegression(value: unknown): RegressionTest | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { name, files } = value as Partial<RegressionTest>;
+  if (typeof name !== 'string' || !name.trim() || name.length > 200 || /[\r\n]/.test(name)) return undefined;
+  if (!Array.isArray(files) || !files.length || files.length > 20 || !files.every((p) =>
+    typeof p === 'string' && !isAbsolute(p) && !p.includes('\0') && p.split('/').every((part) => part && !['.', '..', '.git'].includes(part.toLowerCase())),
+  )) return undefined;
+  return { name: name.trim(), files: [...new Set(files)] };
+}
+
+export function regressionCheck(state: CheckState, reason: string): Check {
+  return { name: 'Regression test', state, reason };
+}
+
+/** Recognize a named TAP or verbose Jest test, ignoring suite summaries and skipped tests. */
+async function namedResult(run: TestResult, name: string): Promise<'pass' | 'fail' | undefined> {
+  const lines = stripVTControlCharacters(await readFile(run.file, 'utf8')).split('\n');
+  const results = new Set<'pass' | 'fail'>();
+  for (const line of lines) {
+    const tap = /^\s*(not ok|ok) \d+ - (.+)$/.exec(line);
+    if (tap?.[2].trim() === name) results.add(tap[1] === 'ok' ? 'pass' : 'fail');
+    const jest = /^\s*(✓|✕|√|×) (.+?)(?: \(\d+ ms\))?\s*$/.exec(line);
+    if (jest?.[2] === name) results.add(jest[1] === '✓' || jest[1] === '√' ? 'pass' : 'fail');
+  }
+  return results.size === 1 ? [...results][0] : undefined;
+}
+
+const pendingRestore = (outDir: string) => join(outDir, '.regression-in-progress');
+
+/** Also called before testing on resume, in case the process stopped during the base run. */
+export async function restoreRegression(exec: Exec, o: { worktree: string; outDir: string; fix?: string }): Promise<void> {
+  const marker = pendingRestore(o.outDir);
+  if (!existsSync(marker)) return;
+  if (await head(exec, o.worktree) !== o.fix) throw new Error('The regression run changed HEAD. Restore the saved fix before continuing.');
+  await discardChanges(exec, o.worktree);
+  if (await head(exec, o.worktree) !== o.fix || await hasChanges(exec, o.worktree)) {
+    throw new Error('Could not restore a clean checkout of the saved fix after the regression run.');
+  }
+  await rm(marker);
+}
+
+export async function verifyRegression(ctx: ProofContext, o: {
+  test?: RegressionTest; base: string; fix?: string; tests?: TestResult; worktree: string;
+  outDir: string; timeoutMs: number;
+}): Promise<Check> {
+  const check = regressionCheck;
+  const test = parseRegression(o.test);
+  if (!test) return check('NOT CHECKED', 'no changed regression test and exact test name were reported');
+  if (!o.tests) return check('NOT CHECKED', 'no test command is set in gridbuild.json');
+  if (o.tests.timedOut) return check('NOT CHECKED', 'the test command timed out on the fix');
+  const { exec } = ctx;
+  let restore = false;
+  try {
+    if (await head(exec, o.worktree) !== o.fix) return check('NOT CHECKED', 'the worktree moved past the saved fix');
+    if (await hasChanges(exec, o.worktree)) return check('NOT CHECKED', 'the fix checkout has uncommitted changes');
+    const stat = await exec('git', ['diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', o.base, o.fix!, '--'], { cwd: o.worktree });
+    const changed = new Set(stat.stdout.split('\0'));
+    if (stat.code || test.files.some((file) => !changed.has(file))) {
+      return check('FAIL', 'the reported test files must all be added or changed by the fix');
+    }
+    const root = await realpath(o.worktree);
+    for (const file of test.files) {
+      const path = resolve(root, file);
+      if (!(await lstat(path)).isFile() || await realpath(path) !== path) {
+        return check('FAIL', 'the reported test files must be regular files in the worktree');
+      }
+    }
+
+    const fixed = await namedResult(o.tests, test.name);
+    if (fixed === 'fail') return check('FAIL', 'the named test failed on the fix');
+    if (fixed !== 'pass') return check('NOT CHECKED', 'the test output did not show the named test passing on the fix');
+
+    const paths = test.files.map((file) => `:(exclude,literal)${file}`);
+    const git = (args: string[], input?: string) => exec('git', args, { cwd: o.worktree, input });
+    // Apply the base versions in place so the test can use this checkout's installed dependencies.
+    // Applying to the index also lets Git refuse collisions with existing untracked files.
+    const patch = await git(['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames', o.fix!, o.base, '--', ...paths]);
+    if (patch.code || !patch.stdout) return check('NOT CHECKED', 'could not read a patch for the non-test changes');
+    await writeFile(pendingRestore(o.outDir), '', { flag: 'wx' });
+    restore = true;
+    const applied = await git(['apply', '--index', '--binary', '--whitespace=nowarn'], patch.stdout);
+    const matchesBase = !applied.code && (await git(['diff', '--cached', '--quiet', o.base, '--', ...paths])).code === 0;
+    if (!matchesBase) return check('NOT CHECKED', 'could not restore the non-test files to the base');
+    const base = await runTests(ctx, { worktree: o.worktree, outDir: o.outDir, name: 'regression-base.txt', timeoutMs: o.timeoutMs, cleanup: false });
+    if (!base || base.timedOut) return check('NOT CHECKED', 'the test command did not finish on the base');
+    const before = await namedResult(base, test.name);
+    if (before === 'pass') return check('FAIL', 'the named test also passed on the base');
+    if (before !== 'fail' || base.passed) return check('NOT CHECKED', 'the test output did not show the named test failing on the base');
+    return check('PASS', 'the named test failed on the base and passed on the fix');
+  } catch {
+    return check('NOT CHECKED', 'could not prepare the base files or read the test output');
+  } finally {
+    if (restore) await restoreRegression(exec, o);
+  }
+}
