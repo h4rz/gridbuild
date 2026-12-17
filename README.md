@@ -1,0 +1,221 @@
+<p align="center"><img src="docs/assets/logo.svg" width="64" height="64" alt="Gridbuild logo"></p>
+
+<h1 align="center">Gridbuild</h1>
+
+<p align="center">An AI engineer for your mobile app, on your own machine. Give it a GitHub issue: it reproduces the bug, fixes it, runs your tests, films the app before and after on iOS and Android, and opens a pull request.</p>
+
+<p align="center"><a href="https://gridbuild.iterelle.tech">Website</a> · <a href="https://gridbuild.iterelle.tech/demo/gridbuild-demo.mp4">Watch the demo</a> · <a href="https://github.com/bluesky-social/social-app/pull/12433">See a merged pull request</a></p>
+
+<a href="https://gridbuild.iterelle.tech/demo/gridbuild-demo.mp4"><img src="docs/assets/demo.jpg" alt="Demo video: Gridbuild takes a GitHub issue, films the bug on the Android emulator, fixes it, runs the tests and opens a pull request with before and after video."></a>
+
+<p align="center"><a href="https://gridbuild.iterelle.tech/demo/gridbuild-demo.mp4"><b>▶ Watch the 74-second demo</b></a> (no sound). A real run on October 31, 2026: an open Android bug in Bluesky's app, fixed on our fork for $7.05 of AI.</p>
+
+| Before | After |
+|---|---|
+| <img src="docs/assets/android-before.jpg" width="240" alt="Before: the Supported sites list on Android is cut off and won't scroll"> | <img src="docs/assets/android-after.jpg" width="240" alt="After: the Supported sites list scrolls to the end"> |
+| The list won't scroll, so most sites stay cut off. | Fixed: the list scrolls to the end. Recorded by Gridbuild on the Android emulator. |
+
+Gridbuild is free and open source (MIT). Everything here runs on your own machine, with your own AI account.
+
+**Status:** pre-release. Expect rough edges on your first run.
+
+## How it works
+
+You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file that describes the task). Gridbuild then:
+
+1. Makes a fresh git worktree on a `gridbuild/<task>` branch.
+2. Films the app before the fix while the coding agent tries to make the bug happen. If it can't, it stops and says on the issue what it tried.
+3. Asks the coding agent for a plan and a size estimate. A big change waits for you to approve the plan.
+4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`.
+5. Runs your tests and films the app again after the fix.
+6. Opens a pull request with what was wrong, what changed, how it was tested, the before and after videos, and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
+
+It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
+
+## Try it without any accounts
+
+```sh
+node test/dry-run.ts
+```
+
+This runs a whole task on a small throwaway repo with a pretend AI engineer and pretend devices, and prints where to find the branch, the pull request text and the videos. Nothing leaves your machine.
+
+## Quick start
+
+You need Node 24 or newer. There is nothing to install: Gridbuild has no dependencies.
+
+```sh
+git clone https://github.com/h4rz/gridbuild.git
+alias gridbuild="node $PWD/gridbuild/src/cli.ts"
+
+cd ~/code/your-app
+gridbuild init                  # writes gridbuild.json
+gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, an iOS tap tool, and who can merge
+gridbuild once 42 --dry-run     # works issue #42 but writes the pull request to a local folder
+gridbuild once 42               # the same, and opens a real pull request
+gridbuild once task.md          # a task from a Markdown file: the first line is the title
+gridbuild status                # tasks, what waits for approval, pull requests, AI spend and recent activity
+gridbuild approve <task id>     # lets a big task's plan go ahead
+gridbuild lessons               # lessons written while filming, waiting for you; then `lessons approve [n...]` or `lessons drop [n...]`
+```
+
+## Settings
+
+`gridbuild.json` lives in your app's repo. Secrets never go in it; Gridbuild refuses to start if they do.
+
+```json
+{
+  "baseBranch": "main",
+  "test": "npm test",
+  "proof": {
+    "deepLink": "yourapp://settings",
+    "seconds": 90,
+    "ios": { "run": "npx expo run:ios --configuration Release --no-bundler --device \"$GRIDBUILD_DEVICE_ID\"" },
+    "android": { "run": "npx expo run:android --variant release --no-bundler" }
+  }
+}
+```
+
+- **GitHub:** issues are read with `gh`, and pull requests go to the repo behind `origin`. If you set `"github": { "repo": "owner/name" }`, it must be that same repo (forks are not supported yet).
+- **Proof:** each `run` command builds the app, installs it on the device and opens it, then exits. `$GRIDBUILD_DEVICE_ID` holds the simulator or emulator id. While the device records, the coding agent moves through the app to show the problem, then the fix, within `seconds`. Set `deepLink` to start on the right screen. On iOS the coding agent needs a way to tap, such as an MCP server, idb or Maestro; `gridbuild doctor` warns when it finds none. Leave a platform out to skip its video. See [Device checks](#device-checks) for more devices.
+- **Coding agent:** `agent.provider` is `"claude"` (Claude Code, the default) or `"codex"` (OpenAI's Codex CLI). Also `agent.model`, `agent.minutes` (default 45), `agent.args` and `agent.env`. Permission prompts are off by default, because no one is there to answer them; set `agent.args` to change that. See [Models and accounts](#models-and-accounts) and [Security](#security).
+- **Plans:** `plan.check` (default `true`) asks for a plan before any code is written; `plan.threshold` (default `200`) is the estimated lines changed above which the plan waits for you. See [Big tasks](#big-tasks).
+- **Approvals:** `approval.label` (default `gridbuild-approved`) is the GitHub label that approves a plan; `approval.allowedUsers` adds people who may approve besides those with write access.
+- **Spending limits:** `"limits": { "perTaskUsd": 10, "perMonthUsd": 300 }`. See [Spending limits](#spending-limits).
+- **Public repos:** `"publicRepo": {}`. See [Public repos](#public-repos).
+- **Lessons:** `lessons.max` (default 30) caps Gridbuild's own notes. See [When it can't reproduce the bug](#when-it-cant-reproduce-the-bug).
+- **Attribution:** each pull request ends with "Opened by Gridbuild" and each commit with "Gridbuild task <id>". Set `"pr": { "attribution": false }` to leave the name out.
+
+Videos go on a separate `gridbuild-proof` branch and the pull request links to them, so they never show up in the fix. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
+
+Stop Gridbuild mid-task with Ctrl-C, and the next `gridbuild once` carries on from the last finished step without fixing or filming again. If it was stopped in the middle of a fix, Gridbuild leaves the half-done changes alone and marks the task as needing attention; `gridbuild status` says where they are.
+
+## Models and accounts
+
+```json
+{
+  "agent": {
+    "provider": "claude",
+    "models": { "plan": "opus", "write": "sonnet" },
+    "allowedModels": ["opus", "sonnet"],
+    "companyAccountOnly": true,
+    "env": ["ANTHROPIC_API_KEY"]
+  }
+}
+```
+
+- **A model per step:** `agent.models.plan` plans the fix and `agent.models.write` does the rest (the fix and the filming). Each defaults to `agent.model`.
+- **Allowed models:** with `agent.allowedModels` set, Gridbuild won't start with a model outside the list, or with no model set.
+- **Company AI account only:** with `"companyAccountOnly": true`, Gridbuild won't start on a personal subscription or OpenRouter. The coding agent needs an API key or your company's gateway in `agent.env`: `ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` for Claude Code, `OPENAI_API_KEY` (or `CODEX_API_KEY`) or `OPENAI_BASE_URL` for Codex.
+- **Cost by model:** `gridbuild status` adds up cost and tokens per model. Codex reports only tokens, so its cost shows as not reported.
+
+## When it can't reproduce the bug
+
+Before fixing anything, Gridbuild films each device while the coding agent tries to make the bug happen. If no device shows it, Gridbuild stops: no fix, no pull request. It posts on the issue what it tried, step by step, with links to the attempt videos, and marks the task `not-reproduced`. Add better steps and run `gridbuild once <task id>` again.
+
+If filming itself went wrong, such as a missing tap tool, the coding agent writes a short lesson so Gridbuild does better next time. It wrote that after reading issue text anyone could have written, so the lesson waits in `lessons-pending.md` until you read it: `gridbuild lessons` lists them, `gridbuild lessons approve [n...]` keeps them, `gridbuild lessons drop [n...]` deletes them. Lessons live in Gridbuild's state folder, never in your repo.
+
+## Big tasks
+
+The coding agent first reads the code and writes a short plan with an estimate of the lines it will change. Over `plan.threshold`, Gridbuild posts the plan on the issue (and keeps it in `runs/<task id>/plan.md`) and waits. Approve it with `gridbuild approve <task id>`, or on GitHub with the `gridbuild-approved` label or an `approve` reply from someone with write access. Then run `gridbuild once <task id>` and the coding agent follows the plan. Set `"plan": { "check": false }` to skip planning.
+
+## Spending limits
+
+```json
+{ "limits": { "perTaskUsd": 10, "perMonthUsd": 300 } }
+```
+
+Both are in US dollars, counted from the cost of each AI run in the activity log. Leave either out for no limit.
+
+- **Per task:** each run may spend only what is left, and Claude Code stops itself there. Once the task reaches the limit, Gridbuild stops it, keeps what it has done, and says so on the issue. Raise the limit and run `gridbuild once <task id>` to carry on.
+- **Per month:** once this month's spend reaches the limit, `gridbuild once` won't start a new task until next month or until you raise it.
+
+Codex reports tokens, not dollars, so its runs count as unknown cost and the limits can't count them. Use your OpenAI usage limits for Codex.
+
+## Regression tests
+
+Gridbuild asks for a test that reproduces the bug and stays in the pull request. It runs your configured test command on the fix, then temporarily restores the other changed files to their original versions in the same checkout. This keeps the reported tests and any installed dependencies in place for the base run. The Checks table shows what happened to the same named test on both versions.
+
+Use a reporter that prints individual test names, such as TAP (`node --test --test-reporter=tap`) or Jest with `--verbose`. A skipped test or setup error can show as NOT CHECKED. The base run's full output is saved locally as `regression-base.txt`.
+
+## Public repos
+
+Public GitHub repos get these safeguards automatically. Set `publicRepo` to change the defaults or apply them to a private repo. If GitHub visibility cannot be read, Gridbuild waits unless you configure `publicRepo` explicitly.
+
+```json
+{ "publicRepo": { "draft": true, "maxOpenPrs": 3, "taskMinutes": 90 } }
+```
+
+Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull requests. The `ai-assisted` label, disclosure line and default task time limit still apply. Failing tests still make a draft.
+
+- **Drafts:** pull requests open as drafts, so a maintainer decides when each is ready. Failing tests always make a draft.
+- **Disclosure:** every pull request gets the `ai-assisted` label and a line saying an AI engineer wrote it, even with attribution off.
+- **Cap on open pull requests:** at `maxOpenPrs` open Gridbuild pull requests, no new task starts until one is merged or closed.
+- **Time limit:** one run of a task may take `taskMinutes`. A task that goes over stops, keeps what it has done, and carries on with a fresh clock on the next `gridbuild once`.
+- **Only maintainers approve.** A plan approval on GitHub counts only from someone with write access (or in `approval.allowedUsers`).
+- **Branches stay in your repo.** Gridbuild never opens a pull request from a fork.
+
+## Device checks
+
+List more devices to film the after-state on: other sizes, dark mode, large text, an older iOS.
+
+```json
+{
+  "proof": {
+    "devices": [
+      { "name": "iPad", "platform": "ios", "device": "iPad Air 11-inch (M3)" },
+      { "name": "iOS 17", "platform": "ios", "device": "iPhone 15", "os": "17.5" },
+      { "name": "Dark mode", "platform": "ios", "appearance": "dark" },
+      { "name": "Large text", "platform": "android", "textSize": "large" }
+    ]
+  }
+}
+```
+
+`device` is a simulator name (iOS) or AVD name (Android); leave it out to use the platform's proof device. `os` picks an iOS version. `appearance` is `light` or `dark`, and `textSize` is `default` or `large`; Gridbuild puts them back afterwards. A device that isn't installed is NOT CHECKED with the reason. The results are a Devices table in the pull request.
+
+## Security
+
+- **Who can steer it.** You choose the task on your machine. On GitHub, only people with write access (or in `approval.allowedUsers`) can approve a plan.
+- **Untrusted text.** Issue text reaches the coding agent marked as untrusted data, with instructions to use it only to understand the problem.
+- **What it gets from your environment.** The coding agent and the build and test commands get only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TERM`, `DEVELOPER_DIR`, `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `JAVA_HOME`, plus what you list in `agent.env`. `GH_TOKEN`, `GITHUB_TOKEN`, `GOOGLE_*`, `AWS_*` and `SSH_AUTH_SOCK` are always left out. `gh` and `gcloud` see empty config folders, and git has no credential helper. Gridbuild's own `git` and `gh` calls keep your full environment.
+- **What it publishes.** Pull requests and issue notes have secrets removed first. Full build and test logs stay on your machine.
+- **Who can merge.** Give Gridbuild a GitHub account that can't merge on its own: protect the base branch with a required review. `gridbuild doctor` warns when it can.
+- **What it can still reach.** This is not a security boundary. With permission prompts off, the coding agent runs as your user and can read what you can. Run Gridbuild under its own user, signed in to `gh` with a token that can only reach this repo.
+
+Your code goes only to the AI provider you already use, on your own account.
+
+## Linux (Android only)
+
+Gridbuild also runs on Linux for Android-only apps. iOS needs a Mac: on Linux every iOS check shows as NOT CHECKED with "iOS needs a Mac". `gridbuild init` leaves iOS out, and `gridbuild doctor` skips Xcode.
+
+You need a JDK 17 or newer, the Android SDK (platform-tools, emulator, build tools and a system image, with `ANDROID_HOME` set or in `~/Android/Sdk`), an AVD, and KVM (`/dev/kvm` readable and writable by your user). With no display, the emulator starts with no window. `gridbuild doctor` checks each of these.
+
+## Requirements
+
+- Node 24 or newer
+- A Mac with Xcode and the iOS Simulator (or Linux, for [Android only](#linux-android-only))
+- Android Studio with an emulator, for Android apps
+- [Claude Code](https://code.claude.com/docs) or the [Codex CLI](https://developers.openai.com/codex), signed in with your own account
+- [GitHub CLI](https://cli.github.com) (`gh`), signed in
+
+Run `gridbuild doctor` to check them all.
+
+## Usage counts
+
+Gridbuild sends anonymous usage counts so the project can see how it's used: which command ran, how it ended, whether a pull request came out, the coding agent (Claude Code or Codex), your OS, and the Gridbuild and Node versions, with a random id made on first run and kept in `~/.config/gridbuild/telemetry-id`. It never sends code, repo or issue names, paths, issue text or anything you typed. Your code still goes to the AI provider you use, as it would without Gridbuild.
+
+Turn it off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`. The code is in `src/telemetry.ts`.
+
+## Development
+
+```sh
+npm test
+node test/dry-run.ts
+```
+
+The tests use stand-ins for every outside tool, so they never call GitHub, Claude, Codex or a simulator.
+
+## License
+
+[MIT](LICENSE)
