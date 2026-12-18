@@ -74,12 +74,14 @@ test('regression: reads the named test from vitest verbose output, colours and p
     ' RUN  v5.1.2 /app',
     " \x1b[32m✓\x1b[39m |unit| src/lib/mermaidSvg.test.ts > mermaidSvgForNative > turns Pele's CSS variables into attributes 6ms",
     ' × src/b.test.ts > shows the label 12ms',
+    ' ✓  react  src/c.test.tsx > renders the badge 3ms',
     ' ✓ src/b.test.ts > shows the label twice',
   ].join('\n'));
   const result = { passed: true, file } as Parameters<typeof namedResult>[0];
   assert.equal(await namedResult(result, "turns Pele's CSS variables into attributes"), 'pass');
   assert.equal(await namedResult(result, "mermaidSvgForNative > turns Pele's CSS variables into attributes"), 'pass');
   assert.equal(await namedResult(result, 'shows the label'), 'fail');
+  assert.equal(await namedResult(result, 'renders the badge'), 'pass');
   assert.equal(await namedResult(result, 'missing'), undefined);
 });
 

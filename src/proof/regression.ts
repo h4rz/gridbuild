@@ -31,8 +31,8 @@ export async function namedResult(run: TestResult, name: string): Promise<'pass'
     if (tap?.[2].trim() === name) results.add(tap[1] === 'ok' ? 'pass' : 'fail');
     const jest = /^\s*(✓|✕|√|×) (.+?)(?: \(\d+ ms\))?\s*$/.exec(line);
     if (jest?.[2] === name) results.add(jest[1] === '✓' || jest[1] === '√' ? 'pass' : 'fail');
-    // vitest --reporter=verbose: `✓ |project| file.test.ts > suite > name 6ms`
-    const vitest = /^\s*(✓|×) (?:\|[^|]+\| )?\S+ > (.+?)(?: \d+(?:\.\d+)?m?s)?\s*$/.exec(line);
+    // vitest --reporter=verbose: `✓ |project| file.test.ts > suite > name 6ms`; in colour the project is a badge, ` unit `.
+    const vitest = /^\s*(✓|×)\s+(?:\|[^|]+\|\s+|\S+\s{2,})?\S+ > (.+?)(?: \d+(?:\.\d+)?m?s)?\s*$/.exec(line);
     if (vitest && (vitest[2] === name || vitest[2].split(' > ').pop() === name)) results.add(vitest[1] === '✓' ? 'pass' : 'fail');
     // Swift Testing: `✔ Test "name" passed after 0.8 seconds.` (or `Test name()` without a display name)
     const swift = /^\s*[✔✘] Test (?:"(.+)"|(\S+)) (passed|failed) after /.exec(line);
