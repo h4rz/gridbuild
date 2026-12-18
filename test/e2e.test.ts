@@ -26,12 +26,12 @@ test('dry run: worktree branch, PR body with checks, and the proof folder', asyn
   assert.match(body, /`node --test --test-reporter=tap` passed/);
   assert.match(body, /All 4 checks passed\./);
   assert.match(body, /\| Tests \| PASS \|/);
-  assert.match(body, /\[ios-before\.mp4\]\(proof\/ios-before\.mp4\)/);
+  assert.match(body, /<img src="proof\/ios-before\.gif" width="270" alt="ios-before">/);
   assert.match(body, /\| Regression test \| PASS: the named test failed on the base and passed on the fix \|/);
   assert.match(readFileSync(join(r.runDir, 'proof', 'regression-base.txt'), 'utf8'), /not ok 1 - spells the greeting correctly/);
   assert.match(readFileSync(join(r.runDir, 'proof', 'tests.txt'), 'utf8'), /^ok 1 - spells the greeting correctly$/m);
   const proof = readdirSync(join(r.runDir, 'proof'));
-  for (const f of ['ios-before.mp4', 'ios-after.mp4', 'android-before.mp4', 'android-after.mp4', 'tests.txt']) assert.ok(proof.includes(f), f);
+  for (const f of ['ios-before.gif', 'ios-after.gif', 'android-before.gif', 'android-after.gif', 'tests.txt']) assert.ok(proof.includes(f), f);
   assert.match(readFileSync(join(r.runDir, 'branch.txt'), 'utf8'), /^branch: gridbuild\/file-fix-greeting\nbase: main\n/);
   assert.match(readFileSync(join(r.runDir, 'diff.patch'), 'utf8'), /-export const greeting = \(name\) => `Helo/);
 

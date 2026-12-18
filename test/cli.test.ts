@@ -69,7 +69,7 @@ test('doctor: a hung simctl and a missing Android SDK are reported quickly and c
   const exec = gitAndFakes((cmd, args) => {
     if (cmd === 'xcrun') return { code: 124, timedOut: true };
     if (cmd === 'gh' && args[0] === 'auth') return { code: 1, stderr: 'not logged in' };
-    if (cmd === 'gh' || cmd === 'claude') return { stdout: `${cmd} 1.0.0\n` };
+    if (cmd === 'gh' || cmd === 'claude' || cmd === 'ffmpeg') return { stdout: `${cmd} 1.0.0\n` };
     return { code: 127, stderr: `command not found: ${cmd}` };
   });
   const began = Date.now();

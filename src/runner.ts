@@ -14,6 +14,7 @@ import { prBody, prTitle, taskTrailer } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
+import { gifImage, toGif } from './proof/gif.ts';
 import { deviceSession, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { redact, writePrivate } from './redact.ts';
@@ -170,11 +171,29 @@ function planNote(d: RunnerDeps, task: Task, plan: PlanRecord): string {
   ].filter(Boolean).join('\n\n');
 }
 
+/**
+ * Publishes a GIF of each video, so it plays inline on GitHub; the full videos stay on this machine.
+ * The links are keyed by the video's file name. A video ffmpeg can't convert gets no link.
+ */
+async function publishGifs(d: RunnerDeps, taskId: string, videos: string[]): Promise<Record<string, string>> {
+  const gifs: [string, string][] = [];
+  for (const video of videos) {
+    try {
+      gifs.push([basename(video), await toGif(d.exec, video)]);
+    } catch (err) {
+      await d.activity.log('proof.gif-failed', { task: taskId, file: video, error: message(err) });
+    }
+  }
+  if (!gifs.length) return {};
+  const links = await d.host.publishProof(taskId, gifs.map(([, gif]) => gif));
+  return Object.fromEntries(gifs.flatMap(([name, gif]) => (links[basename(gif)] ? [[name, links[basename(gif)]]] : [])));
+}
+
 async function notReproducedNote(d: RunnerDeps, task: Task, before: Filmed): Promise<string> {
   const tried = before.videos.filter((v) => v.reproduced === false || v.attempt);
   let links: Record<string, string> = {};
   try {
-    links = await d.host.publishProof(task.id, tried.map((v) => v.file));
+    links = await publishGifs(d, task.id, tried.map((v) => v.file));
   } catch (err) {
     await d.activity.log('proof.publish-failed', { task: task.id, error: message(err) });
   }
@@ -185,7 +204,7 @@ async function notReproducedNote(d: RunnerDeps, task: Task, before: Filmed): Pro
     return [
       `- ${device}: ${v.steps?.length ? v.steps.map(end).join('; ') : 'opened the app and followed the task'}.`,
       v.reason ? ` What happened: ${end(v.reason)}.` : '',
-      link ? ` Video of the attempt: ${link}` : '',
+      link ? `\n\n  ${gifImage(basename(v.file), link)}` : '',
     ].join('');
   });
   return [
@@ -416,7 +435,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const videos = [...before.videos, ...after.videos];
       const checks: Check[] = [...fixChecks(d, { tests: p.tests, after, outDir: proofDir }), p.regression ?? regressionCheck('NOT CHECKED', 'the task was tested before regression verification was available'), ...(p.deviceChecks ?? [])];
       if (!p.links) {
-        p.links = await d.host.publishProof(task.id, [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])]);
+        p.links = await publishGifs(d, task.id, [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])]);
         await persist();
       }
       const body = redact(prBody({
@@ -434,10 +453,6 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: prTitle(task), body, draft: !!config.publicRepo?.draft || (!!tests && !tests.passed), labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
       await save('pr-opened', { pr });
       await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });
-      const toAttach = [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])];
-      if (d.host.attachByHand && toAttach.length) {
-        await activity.log('pr.attach-videos', { task: task.id, url: pr.url, files: toAttach, next: 'Drag these videos into the draft pull request, check the diff, then mark it ready for review.' });
-      }
     }
 
     const pr = p.pr!;

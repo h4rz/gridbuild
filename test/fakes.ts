@@ -30,7 +30,14 @@ export function fakeExec(handler: Handler): Exec & { calls: Call[] } {
 
 /** Real git, fakes for everything else. */
 export function gitAndFakes(handler: Handler = () => undefined): Exec & { calls: Call[] } {
-  return fakeExec((cmd, args, opts) => (cmd === 'git' || cmd === '/bin/sh' ? run(cmd, args, opts) : handler(cmd, args, opts)));
+  return fakeExec((cmd, args, opts) => (cmd === 'git' || cmd === '/bin/sh' ? run(cmd, args, opts) : handler(cmd, args, opts) ?? fakeFfmpeg(cmd, args)));
+}
+
+/** A pretend ffmpeg: writes the GIF it was asked for, so filming tests need no real video. */
+export function fakeFfmpeg(cmd: string, args: string[]): { code: number } | undefined {
+  if (cmd !== 'ffmpeg') return undefined;
+  writeFileSync(args[args.length - 1], `placeholder gif from ${args[args.indexOf('-i') + 1]}\n`);
+  return { code: 0 };
 }
 
 export function tempDir(prefix = 'gridbuild-test-'): string {

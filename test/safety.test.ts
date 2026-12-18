@@ -141,7 +141,7 @@ test('not reproduced: stops before any fix, posts what it tried with the attempt
   assert.equal(agent.jobs.length, 2, 'only the two before videos');
   const [note] = source.reports;
   assert.match(note, /could not reproduce this, so it did not try a fix or open a pull request/);
-  assert.match(note, /- iOS Simulator: Opened Settings; Tapped Supported sites; Scrolled down\. What happened: the list scrolled to the end\. Video of the attempt: https:\/\/github\.com\/example\/app\/blob\/gridbuild-proof\/ios-before\.mp4/);
+  assert.match(note, /- iOS Simulator: Opened Settings; Tapped Supported sites; Scrolled down\. What happened: the list scrolled to the end\.\n\n  <img src="https:\/\/github\.com\/example\/app\/blob\/gridbuild-proof\/ios-before\.gif" width="270" alt="ios-before">/);
   assert.match(note, /- Android Emulator: .*every site was visible/);
   assert.match(note, /`gridbuild once github-7`/);
   const event = (await deps.activity.read()).find((e) => e.type === 'task.not-reproduced');

@@ -32,8 +32,6 @@ export interface PrHost {
    * in this repo, or, from a fork, every pull request you have open on the upstream repo.
    */
   openPrs?(): Promise<number>;
-  /** The videos stay on this machine for you to drag into the pull request (from a fork). */
-  attachByHand?: boolean;
 }
 
 /** Videos live on this branch, never in the fix diff. */
@@ -41,8 +39,8 @@ export const PROOF_BRANCH = 'gridbuild-proof';
 
 /**
  * With `fork`, the branch is in your fork and the pull request goes to the upstream repo, always as a
- * draft, with no labels (you can't add them there) and no proof branch: you attach the videos, check
- * the diff and mark it ready yourself.
+ * draft, with no labels (you can't add them there). The GIFs go on the proof branch in your fork, never
+ * upstream. You check the diff and mark it ready yourself.
  */
 export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir: string; repo?: string; publicRepo?: boolean; fork?: Fork; exec?: Exec }): PrHost {
   const exec = opts.exec ?? run;
@@ -80,11 +78,10 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
 
   const fork = opts.fork;
   return {
-    attachByHand: !!fork,
-
     async publishProof(taskId, files) {
-      if (!files.length || fork) return {};
-      repoUrl ??= await gh(['repo', 'view', await repo(), '--json', 'url', '--jq', '.url']);
+      if (!files.length) return {};
+      // `origin` is your repo, or your fork when contributing upstream: nothing is ever added to someone else's repo.
+      repoUrl ??= await gh(['repo', 'view', fork?.fork ?? (await repo()), '--json', 'url', '--jq', '.url']);
       // Commit the files onto the proof branch with a private index, without touching any checkout.
       const localRef = 'refs/gridbuild/proof';
       const fetched = await exec('git', ['fetch', 'origin', `+refs/heads/${PROOF_BRANCH}:${localRef}`], { cwd: opts.repoDir, timeoutMs: 120_000 });
@@ -103,7 +100,8 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       } finally {
         await rm(index, { force: true });
       }
-      return Object.fromEntries(files.map((f) => [basename(f), `${repoUrl}/blob/${PROOF_BRANCH}/${taskId}/${basename(f)}`]));
+      // `?raw=true` serves the file itself, so GitHub shows it inline.
+      return Object.fromEntries(files.map((f) => [basename(f), `${repoUrl}/blob/${PROOF_BRANCH}/${taskId}/${basename(f)}?raw=true`]));
     },
 
     async open(req) {

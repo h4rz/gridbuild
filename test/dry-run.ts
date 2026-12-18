@@ -16,7 +16,7 @@ import { fileLessons } from '../src/lessons.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
-import { fakeAgent, fakeDevice, fixtureRepo, gitIn, tempDir } from './fakes.ts';
+import { fakeAgent, fakeDevice, fakeFfmpeg, fixtureRepo, gitIn, tempDir } from './fakes.ts';
 
 export async function dryRunDemo(opts: { echo?: (line: string) => void } = {}) {
   const state = tempDir('gridbuild-state-');
@@ -69,7 +69,8 @@ export async function dryRunDemo(opts: { echo?: (line: string) => void } = {}) {
   const config = await loadConfig(repo);
   const deps: RunnerDeps = {
     config,
-    exec: run,
+    // The fake devices write placeholder videos, so a pretend ffmpeg makes the GIFs.
+    exec: async (cmd, args, o) => (cmd === 'ffmpeg' ? { stdout: '', stderr: '', timedOut: false, ...fakeFfmpeg(cmd, args)! } : run(cmd, args, o)),
     queue: fileQueue(config.stateDir),
     activity: fileActivity(config.stateDir, opts.echo),
     lessons: fileLessons(config.stateDir),

@@ -82,7 +82,7 @@ test('checks: PASS, FAIL or NOT CHECKED with the reason; device checks get their
   const links = { 'ios-after-dark.mp4': 'https://github.com/example/app/blob/gridbuild-proof/t/ios-after-dark.mp4' };
   const devices = devicesSection([pass, ipad, dark], links);
   assert.match(devices, /\| iPad \| NOT CHECKED: No simulator named "iPad Air" on iOS 17\.5\. \| - \|/);
-  assert.match(devices, /\| Dark \\\| mode \| PASS \| \[ios-after-dark\.mp4\]\(https:\/\/github\.com\/[^)]+\) \|/);
+  assert.match(devices, /\| Dark \\\| mode \| PASS \| <img src="https:\/\/github\.com\/[^"]+" width="270" alt="ios-after-dark"> \|/);
   assert.equal(devicesSection([pass], links), '');
 });
 
@@ -104,14 +104,14 @@ test('runner: the PR lists every check and the device checks, and publishes only
   assert.match(body, /## Checks\n\n5 of 7 checks passed\./);
   assert.match(body, /\| Tests \| PASS \|/);
   assert.match(body, /\| iOS Simulator video \| PASS \|/);
-  assert.match(body, /## Devices\n\n\| Device \| Result \| Video \|\n\|---\|---\|---\|\n\| iPad \| PASS \| \[ios-after-ipad\.mp4\]/);
+  assert.match(body, /## Devices\n\n\| Device \| Result \| Video \|\n\|---\|---\|---\|\n\| iPad \| PASS \| <img src="[^"]+\/ios-after-ipad\.gif"/);
   assert.match(body, /\| iOS 16 \| NOT CHECKED: No simulator named "iPhone SE" on iOS 16\.4\. Add the iOS 16\.4 runtime/);
-  assert.match(body, /\| Android tablet \| PASS \| \[android-after-android-tablet\.mp4\]/);
+  assert.match(body, /\| Android tablet \| PASS \| <img src="[^"]+\/android-after-android-tablet\.gif"/);
   assert.doesNotMatch(body, /Gridbuild proof|install/);
-  // Published: the videos only, never logs or test output.
+  // Published: a GIF of each video only, never the videos, logs or test output.
   const names = p.published.map((f) => f.split('/').pop()!);
-  for (const f of ['ios-before.mp4', 'ios-after.mp4', 'ios-after-ipad.mp4', 'android-after-android-tablet.mp4']) assert.ok(names.includes(f), f);
-  assert.ok(names.every((f) => f.endsWith('.mp4')), names.join(', '));
+  for (const f of ['ios-before.gif', 'ios-after.gif', 'ios-after-ipad.gif', 'android-after-android-tablet.gif']) assert.ok(names.includes(f), f);
+  assert.ok(names.every((f) => f.endsWith('.gif')), names.join(', '));
   // Each device check put its settings back, and the missing one was never prepared.
   assert.deepEqual([...ipad.released, ...old.released, ...tablet.released], ['iPad', 'Android tablet']);
 });

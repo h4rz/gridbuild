@@ -26,7 +26,7 @@ test('body: has every section, the video links, test results and what was not ch
   assert.match(body, /^Fixes #14/);
   assert.match(body, /`npm test` passed\./);
   assert.match(body, /42 passing/);
-  assert.match(body, /\| iOS Simulator \| \[ios-before\.mp4\]\(https:\/\/l\/ios-before\.mp4\) \| \[ios-after\.mp4\]/);
+  assert.match(body, /\| iOS Simulator \| <img src="https:\/\/l\/ios-before\.mp4" width="270" alt="ios-before"> \| <img src="https:\/\/l\/ios-after\.mp4"/);
   assert.match(body, /\| Android Emulator \| not recorded \| not recorded \|/);
   assert.match(body, /- Slow networks\n- Android Emulator before video/);
   assert.equal(prTitle({ ...task, title: 'x'.repeat(150) }).length, 100);
@@ -34,7 +34,7 @@ test('body: has every section, the video links, test results and what was not ch
 
 test('body: a video that does not show the change is labelled an attempt', () => {
   const body = prBody({ task, videos: [{ platform: 'android', phase: 'after', file: '/p/android-after.mp4', attempt: true }], links: {}, notChecked: ['Android Emulator after video: the AI engineer could not show the fix (login wall). The video is only an attempt.'] });
-  assert.match(body, /\| Android Emulator \| not recorded \| `android-after\.mp4` \(attempt only, see Not checked\) \|/, 'no link: the file name to attach');
+  assert.match(body, /\| Android Emulator \| not recorded \| `android-after\.mp4`<br>\(attempt only, see Not checked\) \|/, 'no GIF: the video stays on this machine');
   assert.match(body, /## Not checked\n\n- Android Emulator after video: the AI engineer could not show the fix/);
 });
 
@@ -99,7 +99,7 @@ test('github host: proof goes to the gridbuild-proof branch, never the fix branc
   await assert.rejects(githubHost({ repoDir: repo, baseBranch: 'main', stateDir: state, exec }).publishProof('x', [join(proofDir, 'ios-before.mp4')]), /Set "github.repo"/);
   const host = githubHost({ repoDir: repo, baseBranch: 'main', stateDir: state, repo: 'example/app', exec });
   const links = await host.publishProof('github-14', [join(proofDir, 'ios-before.mp4'), join(proofDir, 'ios-after.mp4')]);
-  assert.equal(links['ios-after.mp4'], `https://github.com/example/app/blob/${PROOF_BRANCH}/github-14/ios-after.mp4`);
+  assert.equal(links['ios-after.mp4'], `https://github.com/example/app/blob/${PROOF_BRANCH}/github-14/ios-after.mp4?raw=true`);
   assert.equal(await gitIn(remote, 'ls-tree', '-r', '--name-only', PROOF_BRANCH), 'github-14/ios-after.mp4\ngithub-14/ios-before.mp4');
   // A second task adds to the proof branch instead of replacing it.
   writeFiles(proofDir, { 'x.mp4': 'video-3' });

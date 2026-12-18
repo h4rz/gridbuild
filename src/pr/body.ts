@@ -3,6 +3,7 @@
 import { basename } from 'node:path';
 import type { FixSummary } from '../agent/prompt.ts';
 import { checksSection, devicesSection, type Check } from '../proof/checks.ts';
+import { gifImage } from '../proof/gif.ts';
 import { testLine, type TestResult, type Video } from '../proof/proof.ts';
 import type { Task } from '../types.ts';
 
@@ -49,8 +50,8 @@ export function prBody(o: {
     const v = o.videos.find((x) => x.platform === platform && x.phase === phase);
     if (!v) return 'not recorded';
     const name = basename(v.file);
-    // No link when the videos are attached by hand: name the file to drag in.
-    return `${o.links[name] ? `[${name}](${o.links[name]})` : `\`${name}\``}${v.attempt ? ' (attempt only, see Not checked)' : ''}`;
+    // No link when its GIF could not be made or published: name the video, which stays on this machine.
+    return `${o.links[name] ? gifImage(name, o.links[name]) : `\`${name}\``}${v.attempt ? '<br>(attempt only, see Not checked)' : ''}`;
   };
 
   const tested = [s?.tested?.trim() || 'The AI engineer did not describe its own checks.', '', `Tests: ${testLine(o.tests)}`];

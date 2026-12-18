@@ -2,6 +2,7 @@
 // device in `proof.devices`. Each one is PASS, FAIL or NOT CHECKED, with the reason.
 import { basename, join } from 'node:path';
 import type { DeviceProvider, Task } from '../types.ts';
+import { gifImage } from './gif.ts';
 import { recordPhase, videoName, type ProofContext, type TestResult, type Video } from './proof.ts';
 
 export type CheckState = 'PASS' | 'FAIL' | 'NOT CHECKED';
@@ -102,7 +103,7 @@ export function checksSection(checks: Check[]): string {
 
 /** The `proof.devices` table, or '' when none are set. */
 export function devicesSection(checks: Check[], links: Record<string, string>): string {
-  const link = (file: string) => (links[basename(file)] ? `[${basename(file)}](${links[basename(file)]})` : `\`${basename(file)}\``);
+  const link = (file: string) => (links[basename(file)] ? gifImage(basename(file), links[basename(file)]) : `\`${basename(file)}\``);
   const rows = checks.filter((c) => c.device).map((c) => `| ${cell(c.name)} | ${result(c)} | ${c.video ? link(c.video) : '-'} |`);
   return rows.length ? ['| Device | Result | Video |', '|---|---|---|', ...rows].join('\n') : '';
 }

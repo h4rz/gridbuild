@@ -198,7 +198,7 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
       if (!repo) return { name: 'GitHub repo', status: 'skip', detail: 'pull requests go to the repo behind origin' };
       const { problem, fork } = await checkRepo(exec, o.repoDir, repo);
       if (problem) return { name: 'GitHub repo', status: 'problem', detail: problem };
-      return { name: 'GitHub repo', status: 'ok', detail: fork ? `${repo}, through your fork ${fork.fork}: draft pull requests, videos attached by hand` : `${repo}, the same as origin` };
+      return { name: 'GitHub repo', status: 'ok', detail: fork ? `${repo}, through your fork ${fork.fork}: draft pull requests, with the GIFs kept in your fork` : `${repo}, the same as origin` };
     })(),
 
     (async () => {
@@ -219,6 +219,15 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
         return { name, status: 'warn', detail: `none found, so on iOS the AI engineer can open links and take screenshots but not tap or type. ${install}.` };
       }
       return { name, status: 'warn', detail: `none found, so on Android the AI engineer taps at screen positions with adb. ${install}.` };
+    })(),
+
+    (async () => {
+      const name = 'ffmpeg';
+      if (!config || (!config.proof.ios && !config.proof.android)) return { name, status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
+      const v = await version('ffmpeg', ['-version']);
+      return v
+        ? { name, status: 'ok', detail: `${v.replace(/ Copyright.*/, '')}, turns each video into the GIF shown in the pull request` }
+        : { name, status: 'problem', detail: `not found, so pull requests can't show the videos. Install it: ${isMac(platform) ? '`brew install ffmpeg`' : '`sudo apt install ffmpeg`'}.` };
     })(),
 
     (async () => {

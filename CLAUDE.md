@@ -21,7 +21,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/exec.ts`: runs every outside command with a timeout, killing its whole process group.
 - `src/doctor.ts`: `gridbuild doctor`, all checks in parallel, each with a timeout; on Linux it checks Java and the Android build tools, and skips Xcode and iOS.
 - `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
-- `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts with the videos attached by hand).
+- `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts).
 - `src/worktree.ts`: one git worktree per task on `gridbuild/<task id>`, kept in the state folder, and the commits.
 - `src/queue.ts`: the tasks on this machine and their state (`queue.json`), and the state folder's lock.
 - `src/state-file.ts`: JSON files in the state folder, written whole (temporary file, then rename) and read with a clear error when damaged.
@@ -31,8 +31,8 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/platform.ts`: which machine this is. iOS needs a Mac; Android also runs on Linux.
 - `src/agent/`: `claude.ts` and `codex.ts` behind the `Agent` interface; `account.ts` (which AI account and models are used, and the company-account-only rules); `prompt.ts` builds the plan, fix and film prompts.
 - `src/devices/`: `ios.ts` and `android.ts` behind the `DeviceProvider` interface, `checks.ts` (the extra devices in `proof.devices`), and `tools.ts` (agent-device and Argent, found at start: the filming prompt has agent-device tap and type and Argent show a React Native app's components, logs and requests; without them, simctl and adb). On Linux the iOS provider is `unsupported` ("iOS needs a Mac") and shows as NOT CHECKED.
-- `src/proof/`: before/after recording and test results (`proof.ts`), and the PASS / FAIL / NOT CHECKED checks in the PR body (`checks.ts`).
-- `src/pr/`: PR body (`body.ts`), GitHub through `gh` with videos on the `gridbuild-proof` branch (`host.ts`), and the `--dry-run` folder (`dryrun.ts`).
+- `src/proof/`: before/after recording and test results (`proof.ts`), GIFs of the videos with `ffmpeg` (`gif.ts`), and the PASS / FAIL / NOT CHECKED checks in the PR body (`checks.ts`).
+- `src/pr/`: PR body (`body.ts`), GitHub through `gh` with GIFs of the videos on the `gridbuild-proof` branch of your repo or fork, never upstream (`host.ts`), and the `--dry-run` folder (`dryrun.ts`).
 - `src/lessons.ts`: Gridbuild's own process lessons in `lessons.md` in the state folder, never in the target repo. Lessons the AI engineer writes while filming wait in `lessons-pending.md` until `gridbuild lessons approve`. Prompts show `lessons.md` as Gridbuild's notes, not as the repo's rules.
 - `src/activity.ts`: an append-only activity log (JSON lines).
 - `src/redact.ts`: removes secrets from everything published (PR body, issue notes) and from the activity log.
