@@ -55,7 +55,9 @@ function videosBlock(o: BodyInput): string {
     // No link when its GIF could not be made or published: name the video, which stays on this machine.
     return `${o.links[name] ? gifImage(name, o.links[name]) : `\`${name}\``}${v.attempt ? '<br>(attempt only, see Not checked)' : ''}`;
   };
-  return ['| | Before | After |', '|---|---|---|', ...PLATFORMS.map(([p, name]) => `| ${name} | ${cell(p, 'before')} | ${cell(p, 'after')} |`)].join('\n');
+  // A platform with no video at all (not set up) gets no row; Not checked says why.
+  const shown = PLATFORMS.filter(([p]) => o.videos.some((v) => v.platform === p));
+  return ['| | Before | After |', '|---|---|---|', ...(shown.length ? shown : PLATFORMS).map(([p, name]) => `| ${name} | ${cell(p, 'before')} | ${cell(p, 'after')} |`)].join('\n');
 }
 
 function testOutputBlock(tests?: TestResult): string {

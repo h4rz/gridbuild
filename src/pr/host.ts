@@ -125,8 +125,8 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       const bodyFile = join(req.runDir, 'pr-body.md');
       await writeFile(bodyFile, req.body);
       if (existing[0]?.url) {
-        // Refresh the description, so proof filmed after a resume shows up on the PR.
-        await gh(['pr', 'edit', String(existing[0].number), '--repo', target, '--body-file', bodyFile, ...attachArgs(req.body), ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
+        // Refresh the title and description, so proof filmed after a resume shows up on the PR.
+        await gh(['pr', 'edit', String(existing[0].number), '--repo', target, '--title', req.title, '--body-file', bodyFile, ...attachArgs(req.body), ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
         return toPr(existing[0].url, existing[0].number);
       }
       const head = fork ? `${fork.owner}:${req.branch}` : req.branch;

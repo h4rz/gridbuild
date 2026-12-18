@@ -28,7 +28,7 @@ test('body: has every section, the video links, test results and what was not ch
   assert.match(body, /`npm test` passed\./);
   assert.match(body, /42 passing/);
   assert.match(body, /\| iOS Simulator \| !\[ios-before\]\(https:\/\/l\/ios-before\.mp4\) \| !\[ios-after\]\(https:\/\/l\/ios-after\.mp4\)/);
-  assert.match(body, /\| Android Emulator \| not recorded \| not recorded \|/);
+  assert.doesNotMatch(body, /\| Android Emulator \|/, 'no row for a platform with no videos');
   assert.match(body, /- Slow networks\n- Android Emulator before video/);
   assert.equal(prTitle({ ...task, title: 'x'.repeat(150) }).length, 100);
 });
@@ -113,7 +113,7 @@ test('github host: in your own repo the GIFs are attached with gh, never pushed,
   assert.equal(exec.calls.filter((c) => c.args[1] === 'create').length, 1);
   // ...and refreshes its description with the latest proof.
   const edit = exec.calls.find((c) => c.args[1] === 'edit');
-  assert.deepEqual(edit?.args.slice(0, 5), ['pr', 'edit', '7', '--repo', 'example/app']);
+  assert.deepEqual(edit?.args.slice(0, 7), ['pr', 'edit', '7', '--repo', 'example/app', '--title', 'Settings crash']);
   const list = exec.calls.find((c) => c.args[1] === 'list');
   assert.deepEqual(list?.args.slice(2, 8), ['--repo', 'example/app', '--head', 'gridbuild/github-14', '--state', 'all']);
   assert.equal(await gitIn(remote, 'ls-tree', '-r', '--name-only', wt.branch), 'a.txt', 'no videos in the fix branch');
