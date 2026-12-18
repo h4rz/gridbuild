@@ -339,7 +339,7 @@ export function parseConfig(raw: unknown, repoDir: string, identity = repoDir): 
     proof: {
       seconds: p.seconds ?? 90,
       buildMinutes: p.buildMinutes ?? 20,
-      retries: p.retries === 0 ? 0 : positiveInt(p.retries, 'proof.retries') ?? 1,
+      retries: p.retries === 0 ? 0 : positiveInt(p.retries, 'proof.retries') ?? 3,
       deepLink: p.deepLink || undefined,
       ios: platform(p.ios, 'proof.ios'),
       android: platform(p.android, 'proof.android'),
@@ -383,6 +383,8 @@ export function starterConfig(opts: {
   android?: boolean;
   /** The coding agent `gridbuild init` set up. */
   provider?: 'claude' | 'codex';
+  /** How many times to try the fix again when the after video shows it not working. */
+  retries?: number;
 }): object {
   const config: Record<string, unknown> = {
     baseBranch: opts.baseBranch,
@@ -391,6 +393,7 @@ export function starterConfig(opts: {
     proof: {
       seconds: 90,
       deepLink: '',
+      ...(opts.retries === undefined ? {} : { retries: opts.retries }),
       ...(opts.expo
         ? {
             ...(opts.ios === false ? {} : { ios: { run: 'npx expo run:ios --configuration Release --no-bundler --device "$GRIDBUILD_DEVICE_ID"' } }),

@@ -49,7 +49,7 @@ test('init: with Codex picked, installs and signs in only Codex, offers Argent u
   const repo = tempDir();
   writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'jest' }, dependencies: { expo: '^54.0.0', 'react-native': '0.81.0' } }));
   const { exec, terminal, ran } = machine();
-  const ask = scripted([1, 0]);
+  const ask = scripted([1, 0, 2]);
   const lines: string[] = [];
   await setup({ repoDir: repo, exec, terminal, ask, interactive: true, write: (l) => lines.push(l), platform: 'darwin', env: {}, devices: devices() });
 
@@ -59,6 +59,7 @@ test('init: with Codex picked, installs and signs in only Codex, offers Argent u
   const config = JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8'));
   assert.equal(config.agent.provider, 'codex');
   assert.ok(config.proof.ios && config.proof.android);
+  assert.equal(config.proof.retries, 1, 'the retries picked (Once) are written');
   const said = lines.join('\n');
   assert.match(said, /Nothing is installed or changed until you say so/);
   assert.match(said, /Still to do:\n {2}- Android: No Android virtual devices/);
@@ -87,7 +88,7 @@ test('init: an existing gridbuild.json is kept, and its coding agent is used wit
   const ask = scripted([]);
   const lines: string[] = [];
   await setup({ repoDir: repo, exec, terminal, ask, interactive: true, write: (l) => lines.push(l), platform: 'darwin', env: {}, devices: devices() });
-  assert.deepEqual(ask.asked.filter((q) => /coding agent|which devices/i.test(q)), []);
+  assert.deepEqual(ask.asked.filter((q) => /coding agent|which devices|try again/i.test(q)), []);
   assert.equal(readFileSync(file, 'utf8'), text);
   assert.match(lines.join('\n'), /Coding agent: Codex, from your gridbuild\.json[\s\S]*Kept your gridbuild\.json/);
 });

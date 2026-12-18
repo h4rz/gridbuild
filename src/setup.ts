@@ -150,7 +150,7 @@ export async function readRepo(exec: Exec, repoDir: string): Promise<Repo> {
 }
 
 /** Writes a starter gridbuild.json. Returns false when one is already there: it is never overwritten. */
-export function writeStarter(repoDir: string, repo: Repo, opts: { ios: boolean; android: boolean; provider?: Provider }): boolean {
+export function writeStarter(repoDir: string, repo: Repo, opts: { ios: boolean; android: boolean; provider?: Provider; retries?: number }): boolean {
   const file = join(repoDir, CONFIG_FILE);
   if (existsSync(file)) return false;
   const config = starterConfig({ baseBranch: repo.baseBranch, hasTestScript: repo.hasTestScript, expo: repo.expo, ...opts });
@@ -280,6 +280,13 @@ export async function setup(o: SetupOptions): Promise<void> {
     android = choice !== 1;
   }
 
+  // How hard to try when the fix doesn't work on the device.
+  let retries: number | undefined;
+  if (!existing) {
+    const counts = [3, 2, 1, 0];
+    retries = counts[await ask.choose('\nWhen the after video shows the fix not working, how many times should the AI engineer try again? Each try costs another fix and video.', ['3 times (recommended)', '2 times', 'Once', "Don't try again"], 0)];
+  }
+
   const devices = o.devices ?? [iosSimulator({ exec, platform }), androidEmulator({ exec, platform })];
   let m = await look(exec, o.env ?? process.env, mac, devices, { ios, android });
   const { items, manual } = offers(m, { mac, provider, ios, reactNative: repo.reactNative });
@@ -317,7 +324,7 @@ export async function setup(o: SetupOptions): Promise<void> {
     todo.push(`${AGENTS[provider].name} isn't on your PATH yet: open a new terminal and run \`gridbuild init\` again.`);
   }
 
-  const wrote = writeStarter(o.repoDir, repo, { ios, android, provider });
+  const wrote = writeStarter(o.repoDir, repo, { ios, android, provider, retries });
   write(wrote ? `\nWrote ${CONFIG_FILE} (coding agent: ${AGENTS[provider].name}).` : `\nKept your ${CONFIG_FILE}.`);
 
   const left = [...todo, ...manual];
