@@ -186,3 +186,30 @@ test('runner: when the app itself does not build before the fix, the task stops 
   assert.match(item.error ?? '', /The app did not build before the fix \(iOS Simulator before video: the app did not build and launch \(exit code 65\).*Fix the `run` command/);
   assert.equal((deps.agent as ReturnType<typeof fakeAgent>).jobs.length, 0, 'no plan, no fix');
 });
+
+test('runner: when the after video shows the fix not working, the AI engineer gets what the device showed and tries again', async () => {
+  let afters = 0;
+  let fixes = 0;
+  const agent = fakeAgent((job) => {
+    if (job.schema === FIX_SCHEMA) {
+      fixes++;
+      writeFiles(job.cwd, { 'a.txt': `Hello ${fixes}\n` });
+      return { data: { wrong: 'A typo.', changed: fixes === 1 ? 'First try.' : 'Fixed it for real.', tested: 'Read it.', notChecked: [] } };
+    }
+    if (job.schema === DRIVE_SCHEMA && job.prompt.includes('after the fix')) {
+      afters++;
+      return { data: afters === 1 ? { shown: false, note: 'The typo is still on screen' } : { shown: true, note: 'Shows Hello' } };
+    }
+    if (job.schema === DRIVE_SCHEMA) return { data: { shown: true, reproduced: true, note: 'Shows Helo' } };
+    return { data: { plan: 'Fix it', files: ['a.txt'], estimatedLines: 1 } };
+  });
+  const { deps, host } = await setup(agent);
+  deps.devices = [fakeDevice('ios')];
+  await deps.queue.add(task);
+  assert.ok(await runOnce(deps, 'github-3'));
+  const again = agent.jobs.filter((j) => j.schema === FIX_SCHEMA)[1];
+  assert.match(again.prompt, /## Your fix didn't work on the device[\s\S]*The typo is still on screen/);
+  assert.equal(afters, 2);
+  assert.match(host.opened[0].body, /Fixed it for real\./);
+  assert.doesNotMatch(host.opened[0].body, /could not show the fix/);
+});

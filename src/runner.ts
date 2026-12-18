@@ -84,6 +84,8 @@ export interface Progress {
   tests?: TestResult;
   regression?: Check;
   after?: Filmed;
+  /** How many times the AI engineer tried again after the after video showed the fix not working. */
+  retries?: number;
   /** The after-state on each device in `proof.devices`. */
   deviceChecks?: Check[];
   links?: Record<string, string>;
@@ -327,7 +329,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
     }
 
-    if (!finished('tested')) {
+    const test = async () => {
       await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
       const tests = await runTests(d, { worktree: wt.path, outDir: proofDir });
       if (tests) await activity.log('tests.finished', { task: task.id, passed: tests.passed, code: tests.code });
@@ -337,9 +339,36 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       });
       await activity.log('regression.finished', { task: task.id, state: regression.state, reason: regression.reason });
       await save('tested', { tests, regression });
-    }
+    };
+    const filmAfter = async () => save('filmed-after', { after: await recordPhase(d, { task, worktree: wt.path, outDir: proofDir, phase: 'after' }) });
+    if (!finished('tested')) await test();
+    if (!finished('filmed-after')) await filmAfter();
 
-    if (!finished('filmed-after')) await save('filmed-after', { after: await recordPhase(d, { task, worktree: wt.path, outDir: proofDir, phase: 'after' }) });
+    // The after video shows the fix doesn't work: tell the AI engineer what the device showed, and let it try again.
+    while (!finished('checked-devices') && (p.retries ?? 0) < config.proof.retries) {
+      const seen = (p.after?.notChecked ?? []).filter((n) => / after video: the AI engineer could not show the fix/.test(n));
+      if (!seen.length) break;
+      p.retries = (p.retries ?? 0) + 1;
+      await persist();
+      const prompt = fixPrompt({
+        task, rules: await readRepoRules(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
+        plan: p.plan?.plan, retry: seen.join('\n'),
+      });
+      await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
+      const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: stepMs(), schema: FIX_SCHEMA });
+      await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), result.text || result.error || '');
+      await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, result));
+      if (d.signal?.aborted) throw new Stopped();
+      if (!result.ok || !(await commitCode(exec, wt.path, `${prTitle(task)}: make the fix work on the device\n\n${taskTrailer(task.id, d.config.pr.attribution)}`))) {
+        await discardChanges(exec, wt.path);
+        break;
+      }
+      await discardChanges(exec, wt.path);
+      Object.assign(p, { fix: await head(exec, wt.path), summary: asFixSummary(result.data, result.text) });
+      await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix, retry: p.retries });
+      await test();
+      await filmAfter();
+    }
     if (!finished('checked-devices')) {
       await save('checked-devices', { deviceChecks: await checkDevices(d, { task, worktree: wt.path, outDir: proofDir, devices: d.deviceChecks ?? [] }) });
     }

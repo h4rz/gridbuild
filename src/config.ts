@@ -91,6 +91,8 @@ export interface Config {
   proof: {
     seconds: number;
     buildMinutes: number;
+    /** When the after video shows the fix not working, how many more times the AI engineer tries before the PR opens. */
+    retries: number;
     deepLink?: string;
     ios?: PlatformProof;
     android?: PlatformProof;
@@ -337,6 +339,7 @@ export function parseConfig(raw: unknown, repoDir: string, identity = repoDir): 
     proof: {
       seconds: p.seconds ?? 90,
       buildMinutes: p.buildMinutes ?? 20,
+      retries: p.retries === 0 ? 0 : positiveInt(p.retries, 'proof.retries') ?? 1,
       deepLink: p.deepLink || undefined,
       ios: platform(p.ios, 'proof.ios'),
       android: platform(p.android, 'proof.android'),

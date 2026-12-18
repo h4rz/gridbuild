@@ -86,7 +86,7 @@ export const FIX_SCHEMA = {
   required: ['wrong', 'changed', 'tested', 'notChecked', 'regression'],
 };
 
-export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; test?: string; branch: string; plan?: string; review?: string }): string {
+export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; test?: string; branch: string; plan?: string; review?: string; retry?: string }): string {
   return [
     o.review
       ? `You are an AI engineer on a mobile app team. You already fixed the task below on branch ${o.branch} in this git worktree, and opened a pull request. A reviewer asked for changes: make them.`
@@ -95,6 +95,7 @@ export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; t
     taskSection(o.task),
     rulesSection(o.rules, o.lessons),
     o.plan?.trim() ? `## Your plan (posted on the issue; follow it, and say in your summary where you had to change it)\n\n${o.plan.trim()}` : '',
+    o.retry ? `## Your fix didn't work on the device\n\nYour fix is committed on this branch, but filming the app after it showed this:\n\n${o.retry}\n\nFind out why: check that your change is in the code path the app really uses, and that the build picks it up. Then change the code so it works on the device. Your summary covers the whole change on the branch.` : '',
     o.review ? `## The review (newer comments override older ones; your earlier fix is already committed on this branch)\n\n${untrusted('pull request review', o.review)}` : '',
     [
       '## How to work',
