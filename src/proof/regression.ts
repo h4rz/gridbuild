@@ -23,7 +23,7 @@ export function regressionCheck(state: CheckState, reason: string): Check {
 }
 
 /** Recognize a named TAP or verbose Jest test, ignoring suite summaries and skipped tests. */
-async function namedResult(run: TestResult, name: string): Promise<'pass' | 'fail' | undefined> {
+export async function namedResult(run: TestResult, name: string): Promise<'pass' | 'fail' | undefined> {
   const lines = stripVTControlCharacters(await readFile(run.file, 'utf8')).split('\n');
   const results = new Set<'pass' | 'fail'>();
   for (const line of lines) {
@@ -31,6 +31,12 @@ async function namedResult(run: TestResult, name: string): Promise<'pass' | 'fai
     if (tap?.[2].trim() === name) results.add(tap[1] === 'ok' ? 'pass' : 'fail');
     const jest = /^\s*(✓|✕|√|×) (.+?)(?: \(\d+ ms\))?\s*$/.exec(line);
     if (jest?.[2] === name) results.add(jest[1] === '✓' || jest[1] === '√' ? 'pass' : 'fail');
+    // vitest --reporter=verbose: `✓ |project| file.test.ts > suite > name 6ms`
+    const vitest = /^\s*(✓|×) (?:\|[^|]+\| )?\S+ > (.+?)(?: \d+(?:\.\d+)?m?s)?\s*$/.exec(line);
+    if (vitest && (vitest[2] === name || vitest[2].split(' > ').pop() === name)) results.add(vitest[1] === '✓' ? 'pass' : 'fail');
+    // Swift Testing: `✔ Test "name" passed after 0.8 seconds.` (or `Test name()` without a display name)
+    const swift = /^\s*[✔✘] Test (?:"(.+)"|(\S+)) (passed|failed) after /.exec(line);
+    if (swift && (swift[1] ?? swift[2]) === name) results.add(swift[3] === 'passed' ? 'pass' : 'fail');
   }
   return results.size === 1 ? [...results][0] : undefined;
 }
