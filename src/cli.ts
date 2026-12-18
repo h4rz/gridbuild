@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `gridbuild` command: init, doctor, once <task>, approve <task>, status, lessons.
+// The `gridbuild` command: init, doctor, once <task>, watch, approve <task>, status, lessons.
 import { readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -25,6 +25,7 @@ import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
 import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
 import { runOnce, type RunnerDeps } from './runner.ts';
+import { watch } from './watch.ts';
 import { defaultAsk, readRepo, setup, terminalAsk, writeStarter } from './setup.ts';
 import { sendUsage, telemetryEnabled, type UsageEvent } from './telemetry.ts';
 import type { ActivityEvent, Agent } from './types.ts';
@@ -40,6 +41,9 @@ Commands:
                  the Android Emulator, the device tools, and who can merge to the base branch
   once <task>    Fix one task now: a GitHub issue number (42), or a Markdown file
                  describing the task
+  watch          Keep working the repo's issues labelled "gridbuild", oldest first, while
+                 this machine is free, and update its pull requests when a review asks
+                 for changes. Several machines can watch one repo (--once: look one time and stop)
   approve <id>   Let a bigger task's plan go ahead
   status         Show tasks, pull requests, AI spend and recent activity
   lessons        List the lessons the AI engineer wrote while filming, waiting for review
@@ -88,7 +92,7 @@ function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
   };
 }
 
-/** For `once`: checks where PRs go, takes the state folder's lock, and gives it back after. */
+/** For `once` and `watch`: checks where PRs go, takes the state folder's lock, and gives it back after. */
 async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
   const { problem, fork } = await checkRepo(run, config.repoDir, config.github.repo);
   if (problem) throw new ConfigError(problem);
@@ -252,7 +256,7 @@ async function status(config: Config): Promise<number> {
   return 0;
 }
 
-const COMMANDS = ['init', 'doctor', 'once', 'approve', 'status', 'lessons', 'help'];
+const COMMANDS = ['init', 'doctor', 'once', 'watch', 'approve', 'status', 'lessons', 'help'];
 
 /** What this run reports to anonymous usage counts; `main` fills it in. */
 export type Usage = Partial<UsageEvent> & { off?: boolean };
@@ -263,7 +267,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { 'dry-run': { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
     err(`${(e as Error).message}\n\n${HELP}`);
@@ -319,6 +323,13 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           return 0;
         });
       }
+      case 'watch':
+        return await work(await loadConfig(repoDir), dryRun, async (deps) => {
+          usage.provider = deps.config.agent.provider;
+          out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
+          await watch(deps, { once: !!values.once });
+          return stop.signal.aborted ? 130 : 0;
+        });
       default:
         err(`Unknown command "${command}".\n\n${HELP}`);
         return 2;

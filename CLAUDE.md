@@ -6,14 +6,16 @@ This repo is public. Keep every file fit for that: no secrets, private paths, cu
 
 ## What it does
 
-`gridbuild once <issue>`, `--dry-run`, `doctor`, interactive `init`, `status`, `approve`, `lessons`; iOS Simulator and Android emulator on a Mac, Android-only on Linux; Claude Code or Codex with a model per step; plan approval, stopping when a bug can't be reproduced, public-repo guard rails, spending limits, lessons and redaction.
+`gridbuild once <issue>`, `watch` (a labelled backlog shared by several machines), `--dry-run`, `doctor`, interactive `init`, `status`, `approve`, `lessons`; iOS Simulator and Android emulator on a Mac, Android-only on Linux; Claude Code or Codex with a model per step; plan approval, stopping when a bug can't be reproduced, public-repo guard rails, spending limits, lessons and redaction.
 
 ## Language and layout
 
 TypeScript on Node 24, run directly (Node strips the types, so there's no build step; use only erasable syntax: no enums, namespaces or parameter properties, and `import type` for types). No runtime dependencies: shell out to `git`, `gh`, `claude`, `codex`, `xcrun simctl` and `adb`/`emulator` with `child_process`, always through `src/exec.ts` with a timeout; test with `node --test`.
 
-- `src/cli.ts`: the `gridbuild` command (`init`, `doctor`, `once <task>`, `approve`, `status`, `lessons`, `--dry-run`).
+- `src/cli.ts`: the `gridbuild` command (`init`, `doctor`, `once <task>`, `watch`, `approve`, `status`, `lessons`, `--dry-run`).
 - `src/setup.ts`: `gridbuild init`: asks for the coding agent and platforms, installs only what the user ticks, signs in, and writes `gridbuild.json`. Without a terminal it writes only a starter file (`--yes` takes every default).
+- `src/watch.ts`: `gridbuild watch`: claims the oldest issue with the watch label by creating its branch on GitHub (only one machine can), works it with `once`, labels it `gridbuild-working`, `-failed` or `-blocked`, and updates its own pull requests when someone with write access asks for changes.
+- `src/busy.ts`: whether the machine is busy with its own work (Xcode or Gradle builds, CI jobs, `watch.busy`), so `watch` waits.
 - `src/config.ts`: reads `gridbuild.json` in the target repo; secrets come from environment variables, never the file.
 - `src/types.ts`: the plug-point interfaces and the `Task` type.
 - `src/exec.ts`: runs every outside command with a timeout, killing its whole process group.

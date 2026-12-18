@@ -99,6 +99,16 @@ export interface Config {
   };
   /** Explicit public-repo settings. When omitted, GitHub visibility determines the defaults. */
   publicRepo?: PublicRepoConfig;
+  /** `gridbuild watch`: works open issues with this label, one at a time. */
+  watch: {
+    label: string;
+    /** How often to look for work, in minutes. */
+    minutes: number;
+    /** More processes that mean this Mac is busy with its own work (regular expressions matched against the command line). */
+    busy: string[];
+    /** Most times Gridbuild updates one pull request after a review asks for changes. */
+    reviewRounds: number;
+  };
   limits: {
     /** Most AI spend on one task, in US dollars. The task stops there and waits for you. */
     perTaskUsd?: number;
@@ -263,6 +273,18 @@ function deviceChecks(value: unknown): DeviceCheckConfig[] {
 }
 
 /** `identity` comes from `repoIdentity`; without it the repo path stands in. */
+function busyPatterns(v: unknown): string[] {
+  const list = strings(v, 'watch.busy');
+  for (const pattern of list) {
+    try {
+      new RegExp(pattern);
+    } catch {
+      throw new ConfigError(`"watch.busy" has a pattern that isn't a valid regular expression: ${pattern}`);
+    }
+  }
+  return list;
+}
+
 export function parseConfig(raw: unknown, repoDir: string, identity = repoDir): Config {
   const c = obj(raw, CONFIG_FILE);
   const secrets = findSecrets(c);
@@ -321,6 +343,12 @@ export function parseConfig(raw: unknown, repoDir: string, identity = repoDir): 
       devices: deviceChecks(p.devices),
     },
     publicRepo: publicRepo(c.publicRepo),
+    watch: {
+      label: typeof obj(c.watch, 'watch').label === 'string' && c.watch.label ? c.watch.label : 'gridbuild',
+      minutes: positiveNumber(c.watch?.minutes, 'watch.minutes') ?? 5,
+      busy: busyPatterns(c.watch?.busy),
+      reviewRounds: positiveInt(c.watch?.reviewRounds, 'watch.reviewRounds') ?? 2,
+    },
     limits: {
       perTaskUsd: positiveNumber(obj(c.limits, 'limits').perTaskUsd, 'limits.perTaskUsd'),
       perMonthUsd: positiveNumber(c.limits?.perMonthUsd, 'limits.perMonthUsd'),

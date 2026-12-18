@@ -86,13 +86,16 @@ export const FIX_SCHEMA = {
   required: ['wrong', 'changed', 'tested', 'notChecked', 'regression'],
 };
 
-export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; test?: string; branch: string; plan?: string }): string {
+export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; test?: string; branch: string; plan?: string; review?: string }): string {
   return [
-    `You are an AI engineer on a mobile app team. Fix the task below in this git worktree, on branch ${o.branch}.`,
+    o.review
+      ? `You are an AI engineer on a mobile app team. You already fixed the task below on branch ${o.branch} in this git worktree, and opened a pull request. A reviewer asked for changes: make them.`
+      : `You are an AI engineer on a mobile app team. Fix the task below in this git worktree, on branch ${o.branch}.`,
     UNTRUSTED_NOTE,
     taskSection(o.task),
     rulesSection(o.rules, o.lessons),
     o.plan?.trim() ? `## Your plan (posted on the issue; follow it, and say in your summary where you had to change it)\n\n${o.plan.trim()}` : '',
+    o.review ? `## The review (newer comments override older ones; your earlier fix is already committed on this branch)\n\n${untrusted('pull request review', o.review)}` : '',
     [
       '## How to work',
       '- Find the cause first, then make the smallest change that fixes it. Match the code around it.',

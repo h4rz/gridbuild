@@ -54,6 +54,7 @@ gridbuild doctor                # checks git, gh, the coding agent, Xcode and An
 gridbuild once 42 --dry-run     # works issue #42 but writes the pull request to a local folder
 gridbuild once 42               # the same, and opens a real pull request
 gridbuild once task.md          # a task from a Markdown file: the first line is the title
+gridbuild watch                 # keeps working issues labelled `gridbuild`, one at a time
 gridbuild status                # tasks, what waits for approval, pull requests, AI spend and recent activity
 gridbuild approve <task id>     # lets a big task's plan go ahead
 gridbuild lessons               # lessons written while filming, waiting for you; then `lessons approve [n...]` or `lessons drop [n...]`
@@ -154,6 +155,22 @@ Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull 
 - **Time limit:** one run of a task may take `taskMinutes`. A task that goes over stops, keeps what it has done, and carries on with a fresh clock on the next `gridbuild once`.
 - **Only maintainers approve.** A plan approval on GitHub counts only from someone with write access (or in `approval.allowedUsers`).
 - **Branches stay in your repo.** Gridbuild never opens a pull request from a fork, except from your own fork when you contribute to someone else's repo.
+
+## Working through a backlog
+
+`gridbuild watch` keeps going on its own: every few minutes it looks for open issues labelled `gridbuild` and works the oldest one, the same way `gridbuild once` does. Looking costs no AI; the coding agent starts only when there is an issue to work and the machine is free.
+
+- **It waits for you.** While Xcode or Gradle is building, a GitHub Actions or Jenkins job is running, or a process you list in `watch.busy` is, it starts nothing. Its own builds don't count.
+- **Several machines, one backlog.** Run `gridbuild watch` on each. A machine claims an issue by creating its branch, `gridbuild/github-<n>`, on GitHub, and only one can create it. The issue gets the `gridbuild-working` label until its pull request is open.
+- **When it stops.** A task that fails gets `gridbuild-failed`; one that needs you (it couldn't reproduce the bug, or hit a limit) gets `gridbuild-blocked`, with a note on the issue. Remove the label and a machine tries again. Issues that already have an open pull request are skipped.
+- **Reviews.** When someone with write access asks for changes on one of its pull requests, it makes them on the same branch, runs the tests, films the app again, pushes, and says on the pull request what changed. After `watch.reviewRounds` rounds (2 by default) it leaves the rest to a person.
+- A plan waiting for approval goes on once approved, and Ctrl-C stops it: the task in progress carries on at the next start.
+
+```json
+"watch": { "label": "gridbuild", "minutes": 5, "busy": ["ffmpeg"], "reviewRounds": 2 }
+```
+
+`watch` needs a repo you can push to. From a fork, use `gridbuild once` for each issue.
 
 ## Contributing to someone else's repo
 
