@@ -19,27 +19,6 @@ Gridbuild is free and open source (MIT). Everything here runs on your own machin
 
 **Status:** pre-release. Expect rough edges on your first run.
 
-## How it works
-
-You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file that describes the task). Gridbuild then:
-
-1. Makes a fresh git worktree on a `gridbuild/<task>` branch.
-2. Films the app before the fix while the coding agent tries to make the bug happen. If it can't, it stops and says on the issue what it tried.
-3. Asks the coding agent for a plan and a size estimate. A big change waits for you to approve the plan.
-4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`.
-5. Runs your tests and films the app again after the fix.
-6. Opens a pull request with what was wrong, what changed, how it was tested, the before and after videos, and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
-
-The coding agent reads the issue's comments too, so a later decision in the thread counts. If someone already has an open pull request for the issue, Gridbuild stops before doing anything. It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
-
-## Try it without any accounts
-
-```sh
-node test/dry-run.ts
-```
-
-This runs a whole task on a small throwaway repo with a pretend AI engineer and pretend devices, and prints where to find the branch, the pull request text and the videos. Nothing leaves your machine.
-
 ## Quick start
 
 You need Node 24 or newer. There is nothing to install: Gridbuild has no dependencies.
@@ -47,6 +26,7 @@ You need Node 24 or newer. There is nothing to install: Gridbuild has no depende
 ```sh
 git clone https://github.com/h4rz/gridbuild.git
 alias gridbuild="node $PWD/gridbuild/src/cli.ts"
+node gridbuild/test/dry-run.ts  # a whole task on a throwaway repo, with a pretend AI engineer and devices: no accounts needed
 
 cd ~/code/your-app
 gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, writes gridbuild.json
@@ -59,6 +39,19 @@ gridbuild status                # tasks, what waits for approval, pull requests,
 gridbuild approve <task id>     # lets a big task's plan go ahead
 gridbuild lessons               # lessons written while filming, waiting for you; then `lessons approve [n...]` or `lessons drop [n...]`
 ```
+
+## How it works
+
+You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file that describes the task). Gridbuild then:
+
+1. Makes a fresh git worktree on a `gridbuild/<task>` branch.
+2. Films the app before the fix while the coding agent tries to make the bug happen. If it can't, it stops and says on the issue what it tried.
+3. Asks the coding agent for a plan and a size estimate. A big change waits for you to approve the plan.
+4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`.
+5. Runs your tests and films the app again after the fix.
+6. Opens a pull request with what was wrong, what changed, how it was tested, the before and after videos, and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
+
+The coding agent reads the issue's comments too, so a later decision in the thread counts. If someone already has an open pull request for the issue, Gridbuild stops before doing anything. It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
 
 ## Settings
 
