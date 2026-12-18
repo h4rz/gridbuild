@@ -111,7 +111,9 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       const serial = await running(avd);
       if (!serial) continue;
       const booted = await exec(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], { timeoutMs: 15_000 });
-      if (booted.stdout.trim() === '1') return serial;
+      if (booted.stdout.trim() !== '1') continue;
+      // Storage mounts a little after boot; recordings and test files go to /sdcard.
+      if ((await exec(adb, ['-s', serial, 'shell', 'ls', '/sdcard/'], { timeoutMs: 15_000 })).code === 0) return serial;
     }
     throw new Error(`The Android emulator "${avd}" did not finish booting within 5 minutes`);
   }
