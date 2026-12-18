@@ -8,6 +8,7 @@ import { loadConfig, PUBLIC_REPO_DEFAULTS, type Config } from './config.ts';
 import { firstLine, run, type Exec } from './exec.ts';
 import { androidEmulator, androidSdkDir, buildToolsProblem } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
+import { describeDeviceTools, findDeviceTools } from './devices/tools.ts';
 import { fileLessons, LEGACY_LESSONS_PATH } from './lessons.ts';
 import { IOS_NEEDS_MAC, isLinux, isMac } from './platform.ts';
 import type { DeviceProvider } from './types.ts';
@@ -201,16 +202,23 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
     })(),
 
     (async () => {
-      if (!isMac(platform)) return { name: 'iOS tap tool', status: 'skip', detail: `NOT CHECKED: ${IOS_NEEDS_MAC}` };
-      if (!config?.proof.ios) return { name: 'iOS tap tool', status: 'skip', detail: 'no proof.ios in gridbuild.json' };
-      const found = await iosTapTools(exec, config.agent.command);
-      return found.length
-        ? { name: 'iOS tap tool', status: 'ok', detail: found.join(', ') }
-        : {
-            name: 'iOS tap tool',
-            status: 'warn',
-            detail: 'none found, so on iOS the AI engineer can open links and take screenshots but not tap or type. Install idb (https://fbidb.io) or Maestro (https://maestro.dev), or add a simulator MCP server to the coding agent.',
-          };
+      const name = 'Device tools';
+      if (!config || (!config.proof.ios && !config.proof.android)) return { name, status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
+      const ios = !!config.proof.ios && isMac(platform);
+      const android = !!config.proof.android;
+      if (!ios && !android) return { name, status: 'skip', detail: `NOT CHECKED: ${IOS_NEEDS_MAC}` };
+      const tools = await findDeviceTools(exec);
+      if (tools.agentDevice) {
+        return { name, status: 'ok', detail: tools.argent ? describeDeviceTools(tools) : `${describeDeviceTools(tools)}. For a React Native app, add Argent (\`npx argent@latest init\`) to also see its components, console logs and requests.` };
+      }
+      const install = 'Install agent-device (`npm install -g agent-device`) so the AI engineer taps and types by what is on screen';
+      if (tools.argent) return { name, status: 'ok', detail: describeDeviceTools(tools) };
+      if (ios) {
+        const found = await iosTapTools(exec, config.agent.command);
+        if (found.length) return { name, status: 'ok', detail: `${found.join(', ')} on iOS. ${install}.` };
+        return { name, status: 'warn', detail: `none found, so on iOS the AI engineer can open links and take screenshots but not tap or type. ${install}.` };
+      }
+      return { name, status: 'warn', detail: `none found, so on Android the AI engineer taps at screen positions with adb. ${install}.` };
     })(),
 
     (async () => {

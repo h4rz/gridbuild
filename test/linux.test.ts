@@ -133,8 +133,8 @@ test('linux: doctor checks adb, the emulator, an AVD, /dev/kvm, Java and build t
   const by = Object.fromEntries(results.map((r) => [r.name, r]));
   assert.equal(by['iOS Simulator'].status, 'warn', 'proof.ios is set, so it is flagged, but it does not fail');
   assert.match(by['iOS Simulator'].detail, /NOT CHECKED: iOS needs a Mac, so proof\.ios is not filmed on this machine/);
-  assert.equal(by['iOS tap tool'].status, 'skip');
-  assert.match(by['iOS tap tool'].detail, /iOS needs a Mac/);
+  assert.equal(by['Device tools'].status, 'warn', 'Android is filmed here, and no device tool is installed');
+  assert.match(by['Device tools'].detail, /on Android the AI engineer taps at screen positions with adb\. Install agent-device/);
   assert.equal(by['Android Emulator'].status, 'ok');
   assert.match(by.Java.detail, /openjdk version "17/);
   assert.equal(by['Android build tools'].status, 'ok');

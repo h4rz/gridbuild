@@ -50,7 +50,7 @@ alias gridbuild="node $PWD/gridbuild/src/cli.ts"
 
 cd ~/code/your-app
 gridbuild init                  # writes gridbuild.json
-gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, an iOS tap tool, and who can merge
+gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, device tools, and who can merge
 gridbuild once 42 --dry-run     # works issue #42 but writes the pull request to a local folder
 gridbuild once 42               # the same, and opens a real pull request
 gridbuild once task.md          # a task from a Markdown file: the first line is the title
@@ -77,7 +77,7 @@ gridbuild lessons               # lessons written while filming, waiting for you
 ```
 
 - **GitHub:** issues are read with `gh`, and pull requests go to the repo behind `origin`. If you set `"github": { "repo": "owner/name" }`, it must be that same repo, or `origin` must be your fork of it (see [Contributing to someone else's repo](#contributing-to-someone-elses-repo)).
-- **Proof:** each `run` command builds the app, installs it on the device and opens it, then exits. `$GRIDBUILD_DEVICE_ID` holds the simulator or emulator id. While the device records, the coding agent moves through the app to show the problem, then the fix, within `seconds`. Set `deepLink` to start on the right screen. On iOS the coding agent needs a way to tap, such as an MCP server, idb or Maestro; `gridbuild doctor` warns when it finds none. Leave a platform out to skip its video. See [Device checks](#device-checks) for more devices.
+- **Proof:** each `run` command builds the app, installs it on the device and opens it, then exits. `$GRIDBUILD_DEVICE_ID` holds the simulator or emulator id. While the device records, the coding agent moves through the app to show the problem, then the fix, within `seconds`. Set `deepLink` to start on the right screen. See [Tapping through the app](#tapping-through-the-app) for the tools it uses. Leave a platform out to skip its video. See [Device checks](#device-checks) for more devices.
 - **Coding agent:** `agent.provider` is `"claude"` (Claude Code, the default) or `"codex"` (OpenAI's Codex CLI). Also `agent.model`, `agent.minutes` (default 45), `agent.args` and `agent.env`. Permission prompts are off by default, because no one is there to answer them; set `agent.args` to change that. See [Models and accounts](#models-and-accounts) and [Security](#security).
 - **Plans:** `plan.check` (default `true`) asks for a plan before any code is written; `plan.threshold` (default `200`) is the estimated lines changed above which the plan waits for you. See [Big tasks](#big-tasks).
 - **Approvals:** `approval.label` (default `gridbuild-approved`) is the GitHub label that approves a plan; `approval.allowedUsers` adds people who may approve besides those with write access.
@@ -173,6 +173,16 @@ Then set `"github": { "repo": "owner/app" }` in `gridbuild.json`. Gridbuild read
 
 Read the project's contributing guide first: many only take bug fixes, and some ban accounts that send automated pull requests.
 
+## Tapping through the app
+
+To film the problem and the fix, the coding agent has to move through your app. Gridbuild checks which tools you have at the start of each run and tells the coding agent what to use each one for:
+
+- **[agent-device](https://github.com/callstack/agent-device)** (`npm install -g agent-device`): taps, types and reads the screen by its elements, on iOS and Android. Recommended. On iOS, Gridbuild sets up its test runner before the app opens, so that one-time wait isn't taken from the filming time.
+- **[Argent](https://github.com/software-mansion/argent)** (`npx argent@latest init`): for a React Native app, also shows the app's components, console logs and network requests, which helps when a problem isn't visible on screen. With agent-device installed too, Argent is used only for this. Without it, Argent also taps and types. Argent sends its own usage data unless you run `argent telemetry disable`.
+- **Neither:** on Android, the coding agent taps at screen positions with `adb`. On iOS, it needs another way to tap, such as an MCP server, idb or Maestro.
+
+`gridbuild doctor` shows what it found.
+
 ## Device checks
 
 List more devices to film the after-state on: other sizes, dark mode, large text, an older iOS.
@@ -216,6 +226,7 @@ You need a JDK 17 or newer, the Android SDK (platform-tools, emulator, build too
 - Android Studio with an emulator, for Android apps
 - [Claude Code](https://code.claude.com/docs) or the [Codex CLI](https://developers.openai.com/codex), signed in with your own account
 - [GitHub CLI](https://cli.github.com) (`gh`), signed in
+- [agent-device](https://github.com/callstack/agent-device), recommended, so the coding agent can tap through your app (see [Tapping through the app](#tapping-through-the-app))
 
 Run `gridbuild doctor` to check them all.
 

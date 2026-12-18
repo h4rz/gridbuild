@@ -12,6 +12,7 @@ import { approve, isWaiting, requestApproval } from './approval.ts';
 import { CONFIG_FILE, ConfigError, loadConfig, starterConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
+import { describeDeviceTools, findDeviceTools } from './devices/tools.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { isMac } from './platform.ts';
 import { doctor, formatDoctor } from './doctor.ts';
@@ -33,8 +34,8 @@ Usage: gridbuild <command> [options]
 
 Commands:
   init           Write a starter gridbuild.json in the repo
-  doctor         Check git, gh, the coding agent (Claude Code or Codex), the iOS Simulator
-                 and its tap tool, the Android Emulator, and who can merge to the base branch
+  doctor         Check git, gh, the coding agent (Claude Code or Codex), the iOS Simulator,
+                 the Android Emulator, the device tools, and who can merge to the base branch
   once <task>    Fix one task now: a GitHub issue number (42), or a Markdown file
                  describing the task
   approve <id>   Let a bigger task's plan go ahead
@@ -96,6 +97,8 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
   try {
     if (!dryRun && !config.publicRepo) config = await withPublicRepoDefaults(config, run, await resolveRepo(run, config.repoDir, config.github.repo));
     const deps = buildDeps(config, dryRun);
+    deps.deviceTools = await findDeviceTools(run);
+    await deps.activity.log('device.tools', { use: describeDeviceTools(deps.deviceTools) });
     cleanups.push(async () => {
       for (const i of await deps.queue.list()) {
         if (i.state === 'claimed' && i.pid === process.pid) await deps.queue.release(i.task.id);

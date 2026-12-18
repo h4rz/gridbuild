@@ -27,7 +27,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/public-repo.ts`: guard rails for public repos (draft PRs, the `ai-assisted` label, a cap on open PRs, a time limit per task).
 - `src/platform.ts`: which machine this is. iOS needs a Mac; Android also runs on Linux.
 - `src/agent/`: `claude.ts` and `codex.ts` behind the `Agent` interface; `account.ts` (which AI account and models are used, and the company-account-only rules); `prompt.ts` builds the plan, fix and film prompts.
-- `src/devices/`: `ios.ts` and `android.ts` behind the `DeviceProvider` interface, and `checks.ts` (the extra devices in `proof.devices`). On Linux the iOS provider is `unsupported` ("iOS needs a Mac") and shows as NOT CHECKED.
+- `src/devices/`: `ios.ts` and `android.ts` behind the `DeviceProvider` interface, `checks.ts` (the extra devices in `proof.devices`), and `tools.ts` (agent-device and Argent, found at start: the filming prompt has agent-device tap and type and Argent show a React Native app's components, logs and requests; without them, simctl and adb). On Linux the iOS provider is `unsupported` ("iOS needs a Mac") and shows as NOT CHECKED.
 - `src/proof/`: before/after recording and test results (`proof.ts`), and the PASS / FAIL / NOT CHECKED checks in the PR body (`checks.ts`).
 - `src/pr/`: PR body (`body.ts`), GitHub through `gh` with videos on the `gridbuild-proof` branch (`host.ts`), and the `--dry-run` folder (`dryrun.ts`).
 - `src/lessons.ts`: Gridbuild's own process lessons in `lessons.md` in the state folder, never in the target repo. Lessons the AI engineer writes while filming wait in `lessons-pending.md` until `gridbuild lessons approve`. Prompts show `lessons.md` as Gridbuild's notes, not as the repo's rules.

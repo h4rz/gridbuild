@@ -2,6 +2,7 @@
 // They are agent-neutral; the adapter (claude.ts) only decides how to send them.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { agentDeviceTarget, NO_DEVICE_TOOLS, type DeviceTools } from '../devices/tools.ts';
 import type { Task } from '../types.ts';
 
 const MAX_FILE_CHARS = 15_000;
@@ -158,18 +159,12 @@ export function drivePrompt(o: {
   seconds: number;
   deepLink?: string;
   lessons?: string;
+  /** The device tools on this machine; Gridbuild gives each its job. */
+  tools?: DeviceTools;
+  /** The agent-device session for this recording. */
+  session?: string;
 }): string {
-  const tools = o.platform === 'ios'
-    ? [
-        `- Open a link: \`xcrun simctl openurl ${o.deviceId} <url>\``,
-        `- See the screen: \`xcrun simctl io ${o.deviceId} screenshot /tmp/gridbuild-screen.png\`, then read the image.`,
-        '- Tap and type with any simulator tool you have, such as an MCP server, idb or Maestro.',
-      ]
-    : [
-        `- Open a link: \`adb -s ${o.deviceId} shell am start -a android.intent.action.VIEW -d <url>\``,
-        `- See the screen: \`adb -s ${o.deviceId} exec-out screencap -p > /tmp/gridbuild-screen.png\`, then read the image.`,
-        `- Tap and type: \`adb -s ${o.deviceId} shell input tap <x> <y>\`, \`adb -s ${o.deviceId} shell input text <text>\`, \`adb -s ${o.deviceId} shell input keyevent BACK\`.`,
-      ];
+  const tools = driveTools(o.platform, o.deviceId, o.tools ?? NO_DEVICE_TOOLS, o.session ?? 'gridbuild');
   const open = `The app is already open${o.deepLink ? ` at ${o.deepLink}` : ''}.`;
   return [
     `The ${o.deviceName} (${o.deviceId}) is recording a video ${o.phase === 'before' ? 'before' : 'after'} the fix for the task below. ${open}`,
@@ -182,4 +177,41 @@ export function drivePrompt(o: {
       (o.phase === 'before' ? '\n- Say whether you reproduced the problem. If you reached the screen and followed the task but the problem did not happen, answer `reproduced: false` with the reason.' : '') +
       '\n- If filming itself went wrong (not the app), add a short `processLesson` so Gridbuild does better next time.',
   ].join('\n\n');
+}
+
+/** The tools section of the filming prompt: agent-device to drive the app, Argent to look behind the screen, else simctl or adb. */
+function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, session: string): string[] {
+  const link = platform === 'ios'
+    ? `- Open a link: \`xcrun simctl openurl ${id} <url>\``
+    : `- Open a link: \`adb -s ${id} shell am start -a android.intent.action.VIEW -d <url>\``;
+  const argentHelp = `\`argent run <tool> --help\` lists a tool's flags; the device id is ${id}.`;
+  const behindScreen = '- For a React Native app, Argent shows what is behind the screen: `argent run debugger-component-tree` (components and testIDs), `argent run debugger-log-registry` (console logs) and `argent run view-network-logs` (requests).';
+  if (t.agentDevice) {
+    const flags = `--session ${session} ${agentDeviceTarget(platform, id)}`;
+    return [
+      `- Tap, type and read the screen with agent-device. Add \`${flags}\` to every command.`,
+      `- Start with \`agent-device open <app id> --foreground ${flags}\`, which lists what is on screen as @refs. If you don't know the app's id, \`agent-device apps ${flags}\` lists them. The app is already open and recording: never add \`--relaunch\`, and don't run \`close\`; Gridbuild ends the session.`,
+      '- Then act with `press @e12 --settle`, `fill @e12 "text" --settle`, `scroll down --settle` and `back --settle`, using refs from the latest output, and run `snapshot -i` when you need fresh ones. `agent-device help <command>` gives the exact form of a command; `agent-device help debugging` shows how to read the app\'s logs and network requests.',
+      link,
+      ...(t.argent ? [`${behindScreen} ${argentHelp} Leave tapping and reading the screen to agent-device: on Android, Argent's screen tools would fight it for the device.`] : []),
+    ];
+  }
+  if (t.argent) {
+    return [
+      `- Tap, type and read the screen with Argent: \`argent run describe --udid ${id}\` lists what is on screen, \`argent run gesture-tap --udid ${id} --x 0.5 --y 0.5\` taps (positions run from 0 to 1 across the screen, not pixels), and \`argent run keyboard --udid ${id} --text "..."\` types. Add \`--capture\` to an action to see the screen once it settles.`,
+      link,
+      `${behindScreen} ${argentHelp}`,
+    ];
+  }
+  return platform === 'ios'
+    ? [
+        link,
+        `- See the screen: \`xcrun simctl io ${id} screenshot /tmp/gridbuild-screen.png\`, then read the image.`,
+        '- Tap and type with any simulator tool you have, such as an MCP server, idb or Maestro.',
+      ]
+    : [
+        link,
+        `- See the screen: \`adb -s ${id} exec-out screencap -p > /tmp/gridbuild-screen.png\`, then read the image.`,
+        `- Tap and type: \`adb -s ${id} shell input tap <x> <y>\`, \`adb -s ${id} shell input text <text>\`, \`adb -s ${id} shell input keyevent BACK\`.`,
+      ];
 }

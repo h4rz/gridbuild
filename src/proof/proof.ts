@@ -7,6 +7,7 @@ import { DRIVE_SCHEMA, drivePrompt } from '../agent/prompt.ts';
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
 import { redact, writePrivate } from '../redact.ts';
+import { deviceSession, endDeviceSession, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Task } from '../types.ts';
 import { discardChanges } from '../worktree.ts';
 
@@ -41,6 +42,8 @@ export interface ProofContext {
   activity: Activity;
   /** Gridbuild's lessons, so the AI engineer driving the app knows its device tips too. */
   lessons?: Lessons;
+  /** agent-device and Argent, when installed; found once at start. */
+  deviceTools?: DeviceTools;
 }
 
 export function videoName(platform: string, phase: string, label?: string): string {
@@ -78,6 +81,11 @@ export async function recordPhase(
     const step = `${device.platform}-${o.phase}${o.label ? `-${o.label}` : ''}`;
     try {
       const deviceId = await device.prepare();
+      // Before the build opens the app, so the runner agent-device starts doesn't cover it.
+      const tools = ctx.deviceTools ?? NO_DEVICE_TOOLS;
+      const session = deviceSession(o.task.id, step);
+      const warm = await warmUpDeviceTools(ctx.exec, tools, device.platform, deviceId, session);
+      if (warm) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: warm });
       const build = await shell(ctx.exec, setup.run, {
         cwd: o.worktree,
         timeoutMs: ctx.config.proof.buildMinutes * 60_000,
@@ -103,6 +111,8 @@ export async function recordPhase(
           seconds: ctx.config.proof.seconds,
           deepLink: ctx.config.proof.deepLink,
           lessons: await ctx.lessons?.read(o.worktree),
+          tools,
+          session,
         });
         const result = await ctx.agent.run({ prompt, cwd: o.worktree, timeoutMs: ctx.config.proof.seconds * 1000, schema: DRIVE_SCHEMA });
         await ctx.activity.log('agent.finished', agentEvent(o.task.id, `drive-${step}`, result));
@@ -121,6 +131,7 @@ export async function recordPhase(
           : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
       } finally {
         await recording.stop();
+        await endDeviceSession(ctx.exec, tools, session);
       }
       if (shown.ok) {
         videos.push({ platform: device.platform, phase: o.phase, file, ...tried });

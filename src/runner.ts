@@ -14,6 +14,7 @@ import { prBody, prTitle, taskTrailer } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
+import type { DeviceTools } from './devices/tools.ts';
 import { agentEvent, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
@@ -30,6 +31,8 @@ export interface RunnerDeps {
   devices: DeviceProvider[];
   /** The devices in `proof.devices`, each filmed after the fix. */
   deviceChecks?: DeviceProvider[];
+  /** agent-device and Argent, when installed; the filming prompt gives each its job. */
+  deviceTools?: DeviceTools;
   host: PrHost;
   /** Where tasks come from: GitHub issues. */
   sources: Source[];
