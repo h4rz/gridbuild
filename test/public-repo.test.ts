@@ -290,3 +290,10 @@ test('doctor and live runs share the automatic public repo defaults', async () =
   const found = (await doctor({ repoDir: repo, exec, devices: [] })).find((r) => r.name === 'Public repo');
   assert.equal(found?.status, 'ok');
 });
+
+test('host: a closed pull request for the branch is not edited or opened again', async () => {
+  const exec = ghFor({ labels: ['AI-Assisted'], existing: [{ url: 'https://github.com/example/app/pull/7', number: 7, state: 'CLOSED', isCrossRepository: false }] });
+  const { host, req } = await hostSetup(exec);
+  await assert.rejects(host.open(req), /The pull request for gridbuild\/github-5 is closed: https:\/\/github.com\/example\/app\/pull\/7\. Reopen it/);
+  assert.ok(!exec.calls.some((c) => c.args[0] === 'pr' && (c.args[1] === 'edit' || c.args[1] === 'create')));
+});

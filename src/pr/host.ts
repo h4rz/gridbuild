@@ -108,8 +108,12 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       const toPr = (url: string, n?: number) => ({ url, number: n ?? Number(url.split('/').pop()), branch: req.branch, worktree: req.worktree });
       // After a restart the PR may already exist; never open a second one for the branch.
       // Only a pull request from our own branch counts: anyone can open one from a fork with the same branch name.
-      const found = JSON.parse(await gh(['pr', 'list', '--repo', target, '--head', req.branch, '--state', 'all', '--json', 'url,number,isCrossRepository,headRepositoryOwner', '--limit', '10']) || '[]') as { url: string; number: number; isCrossRepository?: boolean; headRepositoryOwner?: { login?: string } }[];
-      const existing = found.filter((p) => fork ? p.isCrossRepository && p.headRepositoryOwner?.login?.toLowerCase() === fork.owner.toLowerCase() : !p.isCrossRepository);
+      const found = JSON.parse(await gh(['pr', 'list', '--repo', target, '--head', req.branch, '--state', 'all', '--json', 'url,number,state,isCrossRepository,headRepositoryOwner', '--limit', '10']) || '[]') as { url: string; number: number; state?: string; isCrossRepository?: boolean; headRepositoryOwner?: { login?: string } }[];
+      const ours = found.filter((p) => fork ? p.isCrossRepository && p.headRepositoryOwner?.login?.toLowerCase() === fork.owner.toLowerCase() : !p.isCrossRepository);
+      const existing = ours.filter((p) => !p.state || p.state === 'OPEN');
+      // A closed or merged pull request was someone's decision: don't edit it or open the same one again.
+      const ended = ours.find((p) => p.state && p.state !== 'OPEN');
+      if (!existing.length && ended) throw new Error(`The pull request for ${req.branch} is ${(ended.state ?? '').toLowerCase()}: ${ended.url}. Reopen it on GitHub to update it, then run Gridbuild again.`);
       const labels = fork ? [] : req.labels ?? [];
       if (labels.length) await ensureLabels(target, labels);
       const bodyFile = join(req.runDir, 'pr-body.md');
