@@ -60,12 +60,19 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
   let stdout = '';
   let stderr = '';
   let timedOut = false;
-  const child = spawn(cmd, args, {
-    cwd: opts.cwd,
-    env: opts.cleanEnv ? { ...opts.env } : { ...process.env, ...opts.env },
-    detached: true,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  let child: ChildProcess;
+  try {
+    child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      env: opts.cleanEnv ? { ...opts.env } : { ...process.env, ...opts.env },
+      detached: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    // Some failures, such as a symlink loop on PATH (ELOOP), throw instead of emitting 'error'.
+    const result = { code: 1, stdout: '', stderr: `${cmd}: ${(err as Error).message}`, timedOut: false };
+    return { child: undefined, done: Promise.resolve(result), output: () => result.stderr };
+  }
   live.add(child);
   const done = new Promise<RunResult>((resolve) => {
     let settled = false;
