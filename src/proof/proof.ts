@@ -11,6 +11,9 @@ import { deviceSession, endDeviceSession, NO_DEVICE_TOOLS, warmUpDeviceTools, ty
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Task } from '../types.ts';
 import { discardChanges } from '../worktree.ts';
 
+/** Extra time a filming run gets past `proof.seconds`, so one that runs a little long still reports what it saw. */
+const DRIVE_GRACE_SECONDS = 90;
+
 export interface Video {
   platform: 'ios' | 'android';
   phase: 'before' | 'after';
@@ -117,7 +120,8 @@ export async function recordPhase(
           tools,
           session,
         });
-        const result = await ctx.agent.run({ prompt, cwd: o.worktree, timeoutMs: ctx.config.proof.seconds * 1000, schema: DRIVE_SCHEMA });
+        // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
+        const result = await ctx.agent.run({ prompt, cwd: o.worktree, timeoutMs: (ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA });
         await ctx.activity.log('agent.finished', agentEvent(o.task.id, `drive-${step}`, result));
         const answer = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
         const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
