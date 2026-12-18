@@ -63,9 +63,11 @@ function commandEnv(ctx: Pick<ProofContext, 'config'>, extra: Record<string, str
 export async function recordPhase(
   ctx: ProofContext,
   o: { task: Task; worktree: string; outDir: string; phase: 'before' | 'after'; label?: string },
-): Promise<{ videos: Video[]; notChecked: string[] }> {
+): Promise<{ videos: Video[]; notChecked: string[]; buildFailed?: string[] }> {
   const videos: Video[] = [];
   const notChecked: string[] = [];
+  /** Platforms whose `run` command failed: the app itself didn't build, not the device. */
+  const buildFailed: string[] = [];
   await mkdir(o.outDir, { recursive: true });
 
   for (const device of ctx.devices) {
@@ -93,6 +95,7 @@ export async function recordPhase(
       });
       await writePrivate(join(o.outDir, `build-${step}.log`), build.stdout + build.stderr);
       if (build.code !== 0) {
+        buildFailed.push(device.platform);
         throw new Error(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
       }
 
@@ -150,7 +153,7 @@ export async function recordPhase(
     // Building and filming must never change the fix.
     await discardChanges(ctx.exec, o.worktree);
   }
-  return { videos, notChecked };
+  return { videos, notChecked, ...(buildFailed.length ? { buildFailed } : {}) };
 }
 
 /**

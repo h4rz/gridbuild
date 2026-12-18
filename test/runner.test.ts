@@ -174,3 +174,15 @@ test('runner: once understands issue numbers and task files', async () => {
   writeFiles(state, { 'My Task.md': '\n# Fix the login button\n\nIt does nothing.\n' });
   assert.deepEqual(fileTask(join(state, 'My Task.md')), { id: 'file-my-task', source: 'file', ref: join(state, 'My Task.md'), title: 'Fix the login button', body: 'It does nothing.' });
 });
+
+test('runner: when the app itself does not build before the fix, the task stops before any AI spend and films again next time', async () => {
+  const { deps } = await setup(fakeAgent(() => ({})));
+  deps.config = parseConfig({ stateDir: deps.config.stateDir, proof: { ios: { run: 'exit 65' } } }, deps.config.repoDir);
+  deps.devices = [fakeDevice('ios')];
+  await deps.queue.add(task);
+  assert.equal(await runOnce(deps, 'github-3'), undefined);
+  const [item] = await deps.queue.list();
+  assert.equal(item.state, 'needs-attention');
+  assert.match(item.error ?? '', /The app did not build before the fix \(iOS Simulator before video: the app did not build and launch \(exit code 65\).*Fix the `run` command/);
+  assert.equal((deps.agent as ReturnType<typeof fakeAgent>).jobs.length, 0, 'no plan, no fix');
+});

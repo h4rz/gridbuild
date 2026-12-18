@@ -62,6 +62,8 @@ type Phase = (typeof PHASES)[number];
 interface Filmed {
   videos: Video[];
   notChecked: string[];
+  /** Platforms whose app build failed. */
+  buildFailed?: string[];
 }
 
 /** The plan made before fixing. `needsApproval`: bigger than `plan.threshold`, so a person approves it first. */
@@ -234,6 +236,14 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     if (!finished('filmed-before')) {
       const before = await filmBefore(d, task, p.base, proofDir);
       if (d.signal?.aborted) throw new Stopped();
+      // The app didn't build on any platform: the after video would fail the same way, so stop before paying for a fix.
+      const filming = d.devices.filter((x) => config.proof[x.platform] && !x.unsupported);
+      if (filming.length && !before.videos.length && filming.every((x) => before.buildFailed?.includes(x.platform))) {
+        const reason = `The app did not build before the fix (${before.notChecked.join('; ')}). Fix the \`run\` command in gridbuild.json, then run \`gridbuild once ${task.id}\` again.`;
+        await d.queue.needsAttention(task.id, reason);
+        await activity.log('task.needs-attention', { task: task.id, reason });
+        return undefined;
+      }
       if (budget.hit()) throw new SpendingCapHit();
       if (timeHit()) throw new TaskTimeLimit();
       // Never guess at a fix for a bug nobody could make happen. Not saved as filmed, so `once` films again.
