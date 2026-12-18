@@ -432,6 +432,18 @@ export async function resolveTask(d: RunnerDeps, ref: string): Promise<Task> {
   return task;
 }
 
+/** A new task that someone already has an open pull request for: stop, so no one gets a second PR for one issue. */
+export async function refuseDuplicate(d: RunnerDeps, task: Task): Promise<void> {
+  const source = d.sources.find((s) => s.name === task.source);
+  let others: string[] = [];
+  try {
+    others = (await source?.openPullRequests?.(task)) ?? [];
+  } catch (err) {
+    await d.activity.log('prs.check-failed', { task: task.id, error: message(err) });
+  }
+  if (others.length) throw new Error(`${task.url ?? task.id} already has an open pull request: ${others.join(', ')}. Gridbuild won't open a second one.`);
+}
+
 /** `gridbuild once <task>`: work one task now. */
 export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest | undefined> {
   const task = await resolveTask(d, ref);
@@ -439,6 +451,7 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   const existing = (await d.queue.list()).find((i) => i.task.id === task.id);
   if (existing?.state === 'done') throw new Error(`Task ${task.id} is already done: ${existing.pr?.url}`);
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
+  if (!existing) await refuseDuplicate(d, task);
   if (await d.queue.add(task)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
   const capped = monthCapMessage(d.config, await d.activity.read());
   if (capped) throw new Error(capped);

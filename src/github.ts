@@ -127,6 +127,12 @@ export function githubSource(opts: { repoDir: string; repo?: string; allowedUser
     async get(ref) {
       return issueToTask(JSON.parse(await gh(['issue', 'view', ref, '--json', FIELDS, '--repo', await repoName()])));
     },
+    // Someone else's open pull request for this issue: Gridbuild doesn't open a second one.
+    async openPullRequests(task) {
+      const prs = JSON.parse(await gh(['pr', 'list', '--repo', await repoName(), '--state', 'open', '--search', `${task.ref} in:title,body`, '--json', 'url,title,body,headRefName', '--limit', '50'])) as { url: string; title?: string; body?: string; headRefName?: string }[];
+      const mentions = new RegExp(`(?:#|/issues/)${task.ref}(?!\\d)`);
+      return prs.filter((pr) => pr.headRefName !== `gridbuild/${task.id}` && (mentions.test(pr.title ?? '') || mentions.test(pr.body ?? ''))).map((pr) => pr.url);
+    },
     // Only notes a person must read (a plan, a bug it could not reproduce): the PR already links the issue.
     async report(task, message) {
       const r = await exec('gh', ['issue', 'comment', task.ref, '--repo', await repoName(), '--body-file', '-'], { cwd: opts.repoDir, timeoutMs: 60_000, input: message });

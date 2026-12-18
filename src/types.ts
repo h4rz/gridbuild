@@ -22,6 +22,8 @@ export interface Source {
   get(ref: string): Promise<Task | undefined>;
   /** Post a note a person needs to read: a plan waiting for approval, or a bug Gridbuild could not reproduce. */
   report?(task: Task, message: string): Promise<void>;
+  /** Other open pull requests that already fix this task, by URL. */
+  openPullRequests?(task: Task): Promise<string[]>;
   /** Who approved a waiting plan in the source since `since` (an ISO time), or undefined. Only people with write access count. */
   approval?(task: Task, since: string): Promise<string | undefined>;
 }
