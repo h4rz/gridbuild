@@ -77,6 +77,6 @@ export function prBody(o: {
     '## Not checked',
     notChecked.length ? notChecked.map((n) => `- ${n}`).join('\n') : '- Nothing the AI engineer knows of.',
     '---',
-    o.attribution === false ? `Task \`${o.task.id}\`.` : `Opened by [Gridbuild](${GRIDBUILD_URL}) for task \`${o.task.id}\`.`,
+    o.attribution === false ? `Task \`${o.task.id}\`.` : `Opened by [Gridbuild](${GRIDBUILD_URL}) for task \`${o.task.id}\`: a free, open-source AI engineer that reproduces mobile bugs, fixes them and films the fix on iOS and Android, on your own machine.`,
   ].filter(Boolean).join('\n\n');
 }

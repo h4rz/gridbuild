@@ -128,7 +128,7 @@ test('github host: proof goes to the gridbuild-proof branch, never the fix branc
 
 test('body: names and links Gridbuild by default, and leaves it out when attribution is off', () => {
   const on = prBody({ task, videos: [], links: {}, notChecked: [] });
-  assert.match(on, /Opened by \[Gridbuild\]\(https:\/\/gridbuild\.iterelle\.tech\) for task `github-14`\.$/);
+  assert.match(on, /Opened by \[Gridbuild\]\(https:\/\/gridbuild\.iterelle\.tech\) for task `github-14`: a free, open-source AI engineer that reproduces mobile bugs, fixes them and films the fix on iOS and Android, on your own machine\.$/);
   const off = prBody({ task, videos: [], links: {}, notChecked: [], attribution: false });
   assert.doesNotMatch(off, /Gridbuild\]|Opened by/);
   assert.match(off, /Task `github-14`\.$/);
