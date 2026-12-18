@@ -41,12 +41,27 @@ export function agentDeviceTarget(platform: 'ios' | 'android', deviceId: string)
  * Returns a problem to log, or undefined.
  */
 export async function warmUpDeviceTools(exec: Exec, t: DeviceTools, platform: 'ios' | 'android', deviceId: string, session: string): Promise<string | undefined> {
+  if (t.agentDevice) openSessions.add(session);
   if (!t.agentDevice || platform !== 'ios') return undefined;
   const r = await exec('agent-device', ['prepare', 'ios-runner', '--platform', 'ios', '--udid', deviceId, '--session', session], { timeoutMs: 6 * 60_000 });
   return r.code === 0 ? undefined : `\`agent-device prepare ios-runner\` failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`;
 }
 
+/** The agent-device sessions started and not yet ended, so stopping Gridbuild can end them. */
+const openSessions = new Set<string>();
+
 /** Ends the recording's agent-device session, so it doesn't hold the device. Best effort. */
 export async function endDeviceSession(exec: Exec, t: DeviceTools, session: string): Promise<void> {
+  openSessions.delete(session);
   if (t.agentDevice) await exec('agent-device', ['close', '--session', session], { timeoutMs: 30_000 });
+}
+
+/**
+ * For Ctrl-C: ends every session still open. A session left open keeps the device, and the next run's
+ * tools fail with "device in use". Call it before `shutdown`, which refuses new commands.
+ */
+export async function endOpenDeviceSessions(exec: Exec): Promise<void> {
+  const sessions = [...openSessions];
+  openSessions.clear();
+  await Promise.all(sessions.map((s) => exec('agent-device', ['close', '--session', s], { timeoutMs: 15_000 })));
 }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { fileActivity } from '../src/activity.ts';
 import { drivePrompt } from '../src/agent/prompt.ts';
 import { parseConfig } from '../src/config.ts';
-import { describeDeviceTools, findDeviceTools } from '../src/devices/tools.ts';
+import { describeDeviceTools, endDeviceSession, endOpenDeviceSessions, findDeviceTools, warmUpDeviceTools } from '../src/devices/tools.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fakeAgent, fakeDevice, fakeExec, tempDir } from './fakes.ts';
 
@@ -59,4 +59,18 @@ test('filming: on iOS, agent-device\'s runner is built before the app opens; eac
   const plain = fakeExec((cmd) => (['/bin/sh', 'git'].includes(cmd) ? {} : undefined));
   await recordPhase({ ...ctx, exec: plain, deviceTools: undefined }, { task, worktree: wt, outDir: tempDir(), phase: 'before' });
   assert.ok(!plain.calls.some((c) => c.cmd === 'agent-device'));
+});
+
+test('device tools: stopping Gridbuild ends the agent-device sessions still open, so the next run gets the device', async () => {
+  const exec = fakeExec(() => ({}));
+  const tools = { agentDevice: true, argent: false };
+  await warmUpDeviceTools(exec, tools, 'android', 'emulator-5554', 'gridbuild-a-android-before');
+  await warmUpDeviceTools(exec, tools, 'android', 'emulator-5554', 'gridbuild-a-fix-android');
+  await endDeviceSession(exec, tools, 'gridbuild-a-android-before');
+  exec.calls.length = 0;
+  await endOpenDeviceSessions(exec);
+  assert.deepEqual(exec.calls.map((c) => [c.cmd, ...c.args]), [['agent-device', 'close', '--session', 'gridbuild-a-fix-android']]);
+  exec.calls.length = 0;
+  await endOpenDeviceSessions(exec);
+  assert.equal(exec.calls.length, 0, 'each session is ended once');
 });

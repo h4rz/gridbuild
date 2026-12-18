@@ -12,7 +12,7 @@ import { approve, isWaiting, requestApproval } from './approval.ts';
 import { CONFIG_FILE, ConfigError, loadConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
-import { describeDeviceTools, findDeviceTools } from './devices/tools.ts';
+import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { isMac } from './platform.ts';
 import { doctor, formatDoctor } from './doctor.ts';
@@ -350,6 +350,7 @@ if (import.meta.main) {
       stopping = true;
       err('\nStopping (this can take up to 10 seconds). The task in progress resumes on the next start.');
       stop.abort();
+      try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
       await shutdown();
       for (const cleanup of cleanups) {
         try { await cleanup(); } catch (e) { err(`Cleanup failed: ${(e as Error).message}`); }
