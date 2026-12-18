@@ -86,7 +86,22 @@ export const FIX_SCHEMA = {
   required: ['wrong', 'changed', 'tested', 'notChecked', 'regression'],
 };
 
-export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; test?: string; branch: string; plan?: string; review?: string; retry?: string }): string {
+/** A device the AI engineer can build the app on and check its fix with, while it works. */
+export interface FixDevice {
+  name: string;
+  platform: 'ios' | 'android';
+  id: string;
+  /** The `run` command from gridbuild.json: builds, installs and opens the app. */
+  run: string;
+  /** The agent-device session for this device. */
+  session: string;
+}
+
+export function fixPrompt(o: {
+  task: Task; rules: RepoFile[]; lessons: string; test?: string; branch: string; plan?: string; review?: string; retry?: string;
+  /** Devices to check the fix on before finishing; leave out to work without one. */
+  devices?: FixDevice[]; tools?: DeviceTools; buildMinutes?: number;
+}): string {
   return [
     o.review
       ? `You are an AI engineer on a mobile app team. You already fixed the task below on branch ${o.branch} in this git worktree, and opened a pull request. A reviewer asked for changes: make them.`
@@ -97,6 +112,7 @@ export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; t
     o.plan?.trim() ? `## Your plan (posted on the issue; follow it, and say in your summary where you had to change it)\n\n${o.plan.trim()}` : '',
     o.retry ? `## Your fix didn't work on the device\n\nYour fix is committed on this branch, but filming the app after it showed this:\n\n${o.retry}\n\nFind out why: check that your change is in the code path the app really uses, and that the build picks it up. Then change the code so it works on the device. Write your summary for a reviewer who never saw the first try: what was wrong in the app, and the whole change on the branch.` : '',
     o.review ? `## The review (newer comments override older ones; your earlier fix is already committed on this branch)\n\n${untrusted('pull request review', o.review)}` : '',
+    o.devices?.length ? checkOnDevice(o.devices, o.tools ?? NO_DEVICE_TOOLS, o.buildMinutes ?? 20) : '',
     [
       '## How to work',
       '- Find the cause first, then make the smallest change that fixes it. Match the code around it.',
@@ -185,8 +201,21 @@ export function drivePrompt(o: {
   ].join('\n\n');
 }
 
+/** Lets the AI engineer build the app with its change and look, instead of finding out from the after video. */
+function checkOnDevice(devices: FixDevice[], tools: DeviceTools, buildMinutes: number): string {
+  return [
+    '## Check your fix on the device',
+    'Gridbuild films the app after your fix, and a fix that only passes tests often fails there. Before you finish, build the app with your change and look:',
+    ...devices.map((d) => `- ${d.name} (${d.id}): from this worktree, with \`GRIDBUILD_DEVICE_ID=${d.id}\` set, run:\n\n\`\`\`sh\n${d.run}\n\`\`\`\n\n  It builds, installs and opens the app, and can take up to ${buildMinutes} minutes: give the command that long.`),
+    '- Go to the screen from the task and check that the problem is gone. If it isn\'t, find out why, change the code, build and check again.',
+    '- If the app won\'t build for a reason that has nothing to do with your change, say so in notChecked and finish.',
+    '- Gridbuild commits every file git doesn\'t ignore: delete anything the build created that isn\'t part of your fix.',
+    ...devices.flatMap((d) => driveTools(d.platform, d.id, tools, d.session, false).map((l) => devices.length > 1 ? `${l} (${d.name})` : l)),
+  ].join('\n');
+}
+
 /** The tools section of the filming prompt: agent-device to drive the app, Argent to look behind the screen, else simctl or adb. */
-function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, session: string): string[] {
+function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, session: string, filming = true): string[] {
   const link = platform === 'ios'
     ? `- Open a link: \`xcrun simctl openurl ${id} <url>\``
     : `- Open a link: \`adb -s ${id} shell am start -a android.intent.action.VIEW -d <url>\``;
@@ -196,7 +225,7 @@ function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, ses
     const flags = `--session ${session} ${agentDeviceTarget(platform, id)}`;
     return [
       `- Tap, type and read the screen with agent-device. Add \`${flags}\` to every command.`,
-      `- Start with \`agent-device open <app id> --foreground ${flags}\`, which lists what is on screen as @refs. If you don't know the app's id, \`agent-device apps ${flags}\` lists them. The app is already open and recording: never add \`--relaunch\`, and don't run \`close\`; Gridbuild ends the session.`,
+      `- Start with \`agent-device open <app id> --foreground ${flags}\`, which lists what is on screen as @refs. If you don't know the app's id, \`agent-device apps ${flags}\` lists them. ${filming ? 'The app is already open and recording: never add `--relaunch`, and don\'t run `close`; Gridbuild ends the session.' : 'The build opens the app; run `open` again after each build. Don\'t run `close`; Gridbuild ends the session.'}`,
       '- Then act with `press @e12 --settle`, `fill @e12 "text" --settle`, `scroll down --settle` and `back --settle`, using refs from the latest output, and run `snapshot -i` when you need fresh ones. `agent-device help <command>` gives the exact form of a command; `agent-device help debugging` shows how to read the app\'s logs and network requests.',
       link,
       ...(t.argent ? [`${behindScreen} ${argentHelp} Leave tapping and reading the screen to agent-device: on Android, Argent's screen tools would fight it for the device.`] : []),

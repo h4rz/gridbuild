@@ -207,8 +207,14 @@ test('runner: when the after video shows the fix not working, the AI engineer ge
   deps.devices = [fakeDevice('ios')];
   await deps.queue.add(task);
   assert.ok(await runOnce(deps, 'github-3'));
-  const again = agent.jobs.filter((j) => j.schema === FIX_SCHEMA)[1];
+  const [first, again] = agent.jobs.filter((j) => j.schema === FIX_SCHEMA);
   assert.match(again.prompt, /## Your fix didn't work on the device[\s\S]*The typo is still on screen/);
+  // Both tries can build the app and look, with the build time on top of the step's time.
+  const id = await deps.devices[0].prepare();
+  for (const job of [first, again]) {
+    assert.match(job.prompt, new RegExp(`## Check your fix on the device[\\s\\S]*GRIDBUILD_DEVICE_ID=${id}[\\s\\S]*${deps.config.proof.ios!.run.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.equal(job.timeoutMs, (deps.config.agent.minutes + deps.config.proof.buildMinutes) * 60_000);
+  }
   assert.equal(afters, 2);
   assert.match(host.opened[0].body, /Fixed it for real\./);
   assert.doesNotMatch(host.opened[0].body, /could not show the fix/);

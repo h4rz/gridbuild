@@ -5,7 +5,7 @@ import { verifyRegression, regressionCheck, parseRegression, restoreRegression }
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
-import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, readRepoRules, type FixSummary, type Plan } from './agent/prompt.ts';
+import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, readRepoRules, type FixDevice, type FixSummary, type Plan } from './agent/prompt.ts';
 import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
 import { firstLine, type Exec } from './exec.ts';
@@ -14,7 +14,7 @@ import { prBody, prTitle, taskTrailer } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
-import type { DeviceTools } from './devices/tools.ts';
+import { deviceSession, endDeviceSession, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
@@ -107,6 +107,28 @@ async function filmBefore(d: RunnerDeps, task: Task, base: string, outDir: strin
   }
 }
 
+/**
+ * The devices the AI engineer can build the app on and check its fix with while it works. A device that
+ * won't start is left out: the after video still tries it.
+ */
+async function fixDevices(d: RunnerDeps, task: Task, step: string): Promise<FixDevice[]> {
+  const devices: FixDevice[] = [];
+  for (const device of d.devices) {
+    const setup = d.config.proof[device.platform];
+    if (!setup || device.unsupported) continue;
+    try {
+      const id = await device.prepare();
+      const session = deviceSession(task.id, `${step}-${device.platform}`);
+      const warm = await warmUpDeviceTools(d.exec, d.deviceTools ?? NO_DEVICE_TOOLS, device.platform, id, session);
+      if (warm) await d.activity.log('device.tools', { task: task.id, step, problem: warm });
+      devices.push({ name: device.name, platform: device.platform, id, run: setup.run, session });
+    } catch (err) {
+      await d.activity.log('device.skipped', { task: task.id, step, reason: (err as Error).message });
+    }
+  }
+  return devices;
+}
+
 /** No device reproduced the problem, and at least one said so plainly. A failed build or recording proves nothing either way. */
 function notReproduced(before: Filmed): boolean {
   const tried = before.videos.filter((v) => v.reproduced !== undefined);
@@ -188,7 +210,10 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   const clock = taskClock(config);
   const timeHit = () => clock?.hit();
   /** A step's own limit, cut to the time the task has left. */
-  const stepMs = () => Math.min(config.agent.minutes * 60_000, Math.max(clock?.remainingMs() ?? Infinity, 1000));
+  const stepMs = (extraMs = 0) => Math.min(config.agent.minutes * 60_000 + extraMs, Math.max(clock?.remainingMs() ?? Infinity, 1000));
+  /** A fix step that builds the app on the devices gets the build time on top. */
+  const fixMs = (devices: FixDevice[]) => stepMs(devices.length ? config.proof.buildMinutes * 60_000 : 0);
+  const endSessions = (devices: FixDevice[]) => Promise.all(devices.map((x) => endDeviceSession(exec, d.deviceTools ?? NO_DEVICE_TOOLS, x.session)));
 
   /**
    * A note a person needs to read, posted on the issue. A dry run keeps it in the run folder instead,
@@ -295,6 +320,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if ((await head(exec, wt.path)) !== p.base) {
         await activity.log('fix.found', { task: task.id, note: 'the branch already has commits beyond the base; using them as the fix' });
       } else {
+        const devices = await fixDevices(d, task, 'fix');
         const prompt = fixPrompt({
           task,
           rules: await readRepoRules(wt.path),
@@ -302,9 +328,10 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
           test: config.test,
           branch: wt.branch,
           plan: p.plan?.plan,
+          devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
         });
         await activity.log('agent.started', { task: task.id, step: 'fix', agent: d.agent.name });
-        const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: stepMs(), schema: FIX_SCHEMA });
+        const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA }).finally(() => endSessions(devices));
         await writePrivate(join(runDir, 'agent.txt'), result.text || result.error || '');
         await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
         if (d.signal?.aborted) throw new Stopped();
@@ -351,12 +378,13 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (!seen.length) break;
       p.retries = (p.retries ?? 0) + 1;
       await persist();
+      const devices = await fixDevices(d, task, `fix-again-${p.retries}`);
       const prompt = fixPrompt({
         task, rules: await readRepoRules(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
-        plan: p.plan?.plan, retry: seen.join('\n'),
+        plan: p.plan?.plan, retry: seen.join('\n'), devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
       });
       await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
-      const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: stepMs(), schema: FIX_SCHEMA });
+      const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA }).finally(() => endSessions(devices));
       await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), result.text || result.error || '');
       await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, result));
       if (d.signal?.aborted) throw new Stopped();
