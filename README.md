@@ -49,7 +49,7 @@ git clone https://github.com/h4rz/gridbuild.git
 alias gridbuild="node $PWD/gridbuild/src/cli.ts"
 
 cd ~/code/your-app
-gridbuild init                  # writes gridbuild.json
+gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, writes gridbuild.json
 gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, device tools, and who can merge
 gridbuild once 42 --dry-run     # works issue #42 but writes the pull request to a local folder
 gridbuild once 42               # the same, and opens a real pull request

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The `gridbuild` command: init, doctor, once <task>, approve <task>, status, lessons.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -9,14 +9,14 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { approve, isWaiting, requestApproval } from './approval.ts';
-import { CONFIG_FILE, ConfigError, loadConfig, starterConfig, type Config } from './config.ts';
+import { CONFIG_FILE, ConfigError, loadConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
 import { describeDeviceTools, findDeviceTools } from './devices/tools.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { isMac } from './platform.ts';
 import { doctor, formatDoctor } from './doctor.ts';
-import { run, shutdown } from './exec.ts';
+import { run, runInTerminal, shutdown } from './exec.ts';
 import { fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
@@ -25,6 +25,7 @@ import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
 import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
 import { runOnce, type RunnerDeps } from './runner.ts';
+import { defaultAsk, readRepo, setup, terminalAsk, writeStarter } from './setup.ts';
 import { sendUsage, telemetryEnabled, type UsageEvent } from './telemetry.ts';
 import type { ActivityEvent, Agent } from './types.ts';
 
@@ -33,7 +34,8 @@ const HELP = `Gridbuild: an AI engineer for your mobile app, on your own machine
 Usage: gridbuild <command> [options]
 
 Commands:
-  init           Write a starter gridbuild.json in the repo
+  init           Set up this machine and the repo: pick Claude Code or Codex, install what
+                 you tick, sign in, and write gridbuild.json (--yes takes every default)
   doctor         Check git, gh, the coding agent (Claude Code or Codex), the iOS Simulator,
                  the Android Emulator, the device tools, and who can merge to the base branch
   once <task>    Fix one task now: a GitHub issue number (42), or a Markdown file
@@ -110,33 +112,33 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
   }
 }
 
-async function init(repoDir: string): Promise<number> {
-  const file = join(repoDir, CONFIG_FILE);
-  if (existsSync(file)) {
-    err(`${file} already exists.`);
-    return 1;
-  }
-  const git = async (args: string[]) => {
-    const r = await run('git', args, { cwd: repoDir, timeoutMs: 15_000 });
-    return r.code === 0 ? r.stdout.trim() : '';
-  };
-  if (!(await git(['rev-parse', '--show-toplevel']))) {
+/**
+ * `gridbuild init`. In a terminal, it sets up this machine (see setup.ts), then runs doctor. With
+ * no one at the terminal it only writes a starter gridbuild.json, unless `--yes` takes every default.
+ */
+async function init(repoDir: string, yes: boolean): Promise<number> {
+  if ((await run('git', ['rev-parse', '--show-toplevel'], { cwd: repoDir, timeoutMs: 15_000 })).code !== 0) {
     err(`${repoDir} is not a git repository. Run init in your app's repo.`);
     return 1;
   }
-  const baseBranch = (await git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).replace(/^origin\//, '') || (await git(['branch', '--show-current'])) || 'main';
-  let pkg: { scripts?: Record<string, string>; dependencies?: Record<string, string> } = {};
-  try { pkg = JSON.parse(readFileSync(join(repoDir, 'package.json'), 'utf8')); } catch { /* not a JS project */ }
-  const config = starterConfig({ baseBranch, hasTestScript: !!pkg.scripts?.test, expo: !!pkg.dependencies?.expo, ios: isMac() });
-  writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
-  out(`Wrote ${file}.
+  const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  if (!interactive && !yes) {
+    const repo = await readRepo(run, repoDir);
+    const file = join(repoDir, CONFIG_FILE);
+    if (!writeStarter(repoDir, repo, { ios: isMac() && (repo.ios || !repo.android), android: repo.android || !repo.ios })) {
+      err(`${file} already exists.`);
+      return 1;
+    }
+    out(`Wrote ${file}.
 
-Next:
-  1. Check "test" and the proof.ios / proof.android "run" commands. Each run command
-     builds, installs and opens the app on the device, then exits. $GRIDBUILD_DEVICE_ID
-     holds the simulator or emulator id. Set "deepLink" to open the right screen.
-  2. Run \`gridbuild doctor\`.
-  3. Try one task without touching GitHub: \`gridbuild once <issue number> --dry-run\`.`);
+Run \`gridbuild init\` in a terminal to set up this machine too: it asks which coding agent to use,
+installs what you pick and signs you in. Or run \`gridbuild doctor\` to see what's missing.`);
+    return 0;
+  }
+  await setup({ repoDir, exec: run, terminal: runInTerminal, ask: interactive ? terminalAsk(out) : defaultAsk, interactive, write: out });
+  out(`\nWhere things stand (gridbuild doctor):\n`);
+  const results = await doctor({ repoDir });
+  out(formatDoctor(results));
   return 0;
 }
 
@@ -261,7 +263,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { 'dry-run': { type: 'boolean' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { 'dry-run': { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
     err(`${(e as Error).message}\n\n${HELP}`);
@@ -282,7 +284,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
   try {
     switch (command) {
       case 'init':
-        return await init(repoDir);
+        return await init(repoDir, !!values.yes);
       case 'doctor': {
         out(`Gridbuild doctor (${repoDir})\n`);
         const results = await doctor({ repoDir });

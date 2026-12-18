@@ -127,6 +127,27 @@ export const start: Start = (cmd, args, opts = {}) => {
   };
 };
 
+/** A command that talks to the person at the terminal, such as an installer or a sign-in. */
+export type Interactive = (cmd: string, args: string[], opts?: { timeoutMs?: number }) => Promise<number>;
+
+/**
+ * For `gridbuild init`: runs an installer or sign-in on this terminal, so it can ask its own
+ * questions. Not in its own process group, since only the terminal's foreground group may read
+ * from it; still killed after a timeout.
+ */
+export const runInTerminal: Interactive = (cmd, args, opts = {}) =>
+  new Promise((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(cmd, args, { stdio: 'inherit' });
+    } catch {
+      return resolve(127);
+    }
+    const timer = setTimeout(() => child.kill('SIGTERM'), opts.timeoutMs ?? 30 * 60_000);
+    child.on('error', () => { clearTimeout(timer); resolve(127); });
+    child.on('close', (code) => { clearTimeout(timer); resolve(code ?? 1); });
+  });
+
 /** Run a shell command line from gridbuild.json, such as the test or build command. */
 export function shell(exec: Exec, command: string, opts: RunOptions): Promise<RunResult> {
   return exec('/bin/sh', ['-c', command], opts);

@@ -342,17 +342,28 @@ export async function loadConfig(repoDir: string, exec: Exec = run): Promise<Con
 }
 
 /** The starter gridbuild.json written by `gridbuild init`. */
-export function starterConfig(opts: { baseBranch: string; hasTestScript: boolean; expo: boolean; /** False on Linux: iOS needs a Mac. */ ios?: boolean }): object {
+export function starterConfig(opts: {
+  baseBranch: string;
+  hasTestScript: boolean;
+  expo: boolean;
+  /** False on Linux (iOS needs a Mac), or when you film Android only. */
+  ios?: boolean;
+  /** False when you film iOS only. */
+  android?: boolean;
+  /** The coding agent `gridbuild init` set up. */
+  provider?: 'claude' | 'codex';
+}): object {
   const config: Record<string, unknown> = {
     baseBranch: opts.baseBranch,
     test: opts.hasTestScript ? 'npm test' : '',
+    ...(opts.provider ? { agent: { provider: opts.provider } } : {}),
     proof: {
       seconds: 90,
       deepLink: '',
       ...(opts.expo
         ? {
             ...(opts.ios === false ? {} : { ios: { run: 'npx expo run:ios --configuration Release --no-bundler --device "$GRIDBUILD_DEVICE_ID"' } }),
-            android: { run: 'npx expo run:android --variant release --no-bundler' },
+            ...(opts.android === false ? {} : { android: { run: 'npx expo run:android --variant release --no-bundler' } }),
           }
         : {}),
     },
