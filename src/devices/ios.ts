@@ -1,6 +1,6 @@
 // iOS Simulator through `xcrun simctl`. Every call has a timeout: simctl can hang when
 // CoreSimulator is stuck, and doctor must say so instead of hanging too.
-import { firstLine, run, start, type Exec, type Start } from '../exec.ts';
+import { firstLine, run, start, type Exec, type RunResult, type Start } from '../exec.ts';
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
 import type { DeviceProvider } from '../types.ts';
 
@@ -148,18 +148,23 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
 
     async record(deviceId, file) {
       const proc = startProc('xcrun', ['simctl', 'io', deviceId, 'recordVideo', '--codec=h264', '--force', file], { timeoutMs: RECORD_LIMIT_MS });
+      // simctl starts with a "Note:" about the display; the line that matters comes after it.
+      const failed = (r: RunResult) => {
+        const why = (r.stderr + r.stdout).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('Note:')).pop();
+        return new Error(`iOS recording failed: ${why || `exit code ${r.code}`}`);
+      };
+      let ended: RunResult | undefined;
+      void proc.done.then((r) => { ended = r; });
       // simctl prints "Recording started" once frames are being written.
       for (let waited = 0; waited < 10_000 && !/Recording started/i.test(proc.output()); waited += 250) {
+        // It quit without starting, such as when another recording holds the simulator: say so now, before anyone films.
+        if (ended) throw failed(ended);
         await new Promise((r) => setTimeout(r, 250));
       }
       return {
         async stop() {
           const r = await proc.stop('SIGINT');
-          if (r.code !== 0 && !/Wrote video/i.test(r.stderr + r.stdout)) {
-            // simctl starts with a "Note:" about the display; the line that matters comes after it.
-            const why = (r.stderr + r.stdout).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('Note:')).pop();
-            throw new Error(`iOS recording failed: ${why || `exit code ${r.code}`}`);
-          }
+          if (r.code !== 0 && !/Wrote video/i.test(r.stderr + r.stdout)) throw failed(r);
         },
       };
     },

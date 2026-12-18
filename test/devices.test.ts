@@ -97,3 +97,8 @@ test('ios: a failed recording says why, not the display note simctl prints first
   const rec = await iosSimulator({ platform: 'darwin', exec: fakeExec(() => ({ stdout: SIMS })), start }).record('AAA', '/tmp/x.mp4');
   await assert.rejects(rec.stop(), /^Error: iOS recording failed: Error: the device was shut down$/);
 });
+
+test('ios: a recorder that quits before it starts fails at once, before anyone films', async () => {
+  const { start } = fakeStart('Note: No display specified. Defaulting to display: X\nError: A recording is already in progress', 1);
+  await assert.rejects(iosSimulator({ platform: 'darwin', exec: fakeExec(() => ({ stdout: SIMS })), start }).record('AAA', '/tmp/x.mp4'), /^Error: iOS recording failed: Error: A recording is already in progress$/);
+});
