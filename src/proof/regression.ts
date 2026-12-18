@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { RegressionTest } from '../agent/prompt.ts';
 import { discardChanges, hasChanges, head } from '../worktree.ts';
@@ -101,7 +101,12 @@ export async function verifyRegression(ctx: ProofContext, o: {
     if (!base || base.timedOut) return check('NOT CHECKED', 'the test command did not finish on the base');
     const before = await namedResult(base, test.name);
     if (before === 'pass') return check('FAIL', 'the named test also passed on the base');
-    if (before !== 'fail' || base.passed) return check('NOT CHECKED', 'the test output did not show the named test failing on the base');
+    if (before !== 'fail' || base.passed) {
+      // A new test often uses code only the fix adds, so on the base it can't even build.
+      const output = stripVTControlCharacters(await readFile(base.file, 'utf8'));
+      const unbuilt = !base.passed && test.files.some((f) => new RegExp(`${basename(f).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\n]*error`).test(output));
+      return check('NOT CHECKED', unbuilt ? 'the test does not build on the base (it uses code the fix adds), so it could not be run there' : 'the test output did not show the named test failing on the base');
+    }
     return check('PASS', 'the named test failed on the base and passed on the fix');
   } catch {
     return check('NOT CHECKED', 'could not prepare the base files or read the test output');
