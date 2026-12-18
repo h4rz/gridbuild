@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { prBody, prTitle, taskTrailer } from '../src/pr/body.ts';
 import { githubHost, PROOF_BRANCH } from '../src/pr/host.ts';
 import { branchFor, commitCode, createWorktree } from '../src/worktree.ts';
-import { fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
+import { fakeExec, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const task = { id: 'github-14', source: 'github', ref: '14', title: 'Settings crash', body: '', url: 'https://github.com/example/app/issues/14' };
 
@@ -140,4 +140,12 @@ test('body: names and links Gridbuild by default, and leaves it out when attribu
 test('pr body: terminal color codes are stripped from the test output', () => {
   const body = prBody({ task, videos: [], links: {}, notChecked: [], tests: { command: 'vp test', passed: true, code: 0, timedOut: false, tail: '\x1b[32m✓\x1b[39m 1 passed\x1b[2K', file: '' } });
   assert.match(body, /```\n✓ 1 passed\n```/);
+});
+
+test('github: a rejected push says why, not git\'s "To <remote>" line', async () => {
+  const exec = fakeExec((cmd, args) => (cmd === 'git' && args[0] === 'push'
+    ? { code: 1, stderr: 'To github.com:me/app.git\n ! [rejected]        gridbuild/x -> gridbuild/x (non-fast-forward)\nerror: failed to push some refs to \'github.com:me/app.git\'\n' }
+    : {}));
+  const host = githubHost({ repoDir: tempDir(), baseBranch: 'main', stateDir: tempDir(), repo: 'me/app', exec });
+  await assert.rejects(host.push({ url: '', number: 1, branch: 'gridbuild/x', worktree: tempDir() }), /^Error: git push -u failed: ! \[rejected\] +gridbuild\/x -> gridbuild\/x \(non-fast-forward\)$/);
 });

@@ -58,7 +58,10 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
   async function cmd(command: string, args: string[], o: RunOptions = {}): Promise<string> {
     const r = await exec(command, args, { cwd: opts.repoDir, timeoutMs: 60_000, ...o });
     if (r.code !== 0) {
-      throw new Error(`${command} ${args.slice(0, 2).join(' ')} failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`);
+      // git push starts with a "To <remote>" line; the reason is on a later error or rejected line.
+      const out = r.stderr || r.stdout;
+      const why = out.split('\n').map((l) => l.trim()).find((l) => /^(error:|fatal:|! \[)/.test(l)) ?? firstLine(out);
+      throw new Error(`${command} ${args.slice(0, 2).join(' ')} failed${r.timedOut ? ' (timed out)' : ''}: ${why}`);
     }
     return r.stdout.trim();
   }
