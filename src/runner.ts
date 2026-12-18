@@ -14,7 +14,7 @@ import { prBody, prTitle, taskTrailer } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
-import { deviceSession, endDeviceSession, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
+import { deviceSession, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
@@ -118,7 +118,7 @@ async function fixDevices(d: RunnerDeps, task: Task, step: string): Promise<FixD
     if (!setup || device.unsupported) continue;
     try {
       const id = await device.prepare();
-      const session = deviceSession(task.id, `${step}-${device.platform}`);
+      const session = deviceSession(basename(d.config.stateDir), task.id, `${step}-${device.platform}`);
       const warm = await warmUpDeviceTools(d.exec, d.deviceTools ?? NO_DEVICE_TOOLS, device.platform, id, session);
       if (warm) await d.activity.log('device.tools', { task: task.id, step, problem: warm });
       devices.push({ name: device.name, platform: device.platform, id, run: setup.run, session });
@@ -240,6 +240,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     unreadable = message(err);
   }
   await activity.log('task.claimed', { task: task.id, title: task.title, attempt: item.attempts, resumeFrom: saved?.phase });
+  const leftover = await endLeftoverDeviceSessions(exec, d.deviceTools ?? NO_DEVICE_TOOLS, basename(config.stateDir), task.id);
+  if (leftover.length) await activity.log('device.tools', { task: task.id, ended: leftover.join(', ') });
   try {
     // A damaged progress file: never guess where the task was.
     if (unreadable) throw new Error(`Can't tell where this task stopped: ${unreadable}`);

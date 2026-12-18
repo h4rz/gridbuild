@@ -2,7 +2,7 @@
 // To reach the right screen, the AI engineer drives the device while it records,
 // within a time limit. An optional deep link opens the app on the right screen first.
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DRIVE_SCHEMA, drivePrompt } from '../agent/prompt.ts';
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
@@ -88,7 +88,7 @@ export async function recordPhase(
       const deviceId = await device.prepare();
       // Before the build opens the app, so the runner agent-device starts doesn't cover it.
       const tools = ctx.deviceTools ?? NO_DEVICE_TOOLS;
-      const session = deviceSession(o.task.id, step);
+      const session = deviceSession(basename(ctx.config.stateDir), o.task.id, step);
       const warm = await warmUpDeviceTools(ctx.exec, tools, device.platform, deviceId, session);
       if (warm) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: warm });
       const build = await shell(ctx.exec, setup.run, {

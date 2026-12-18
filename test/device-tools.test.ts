@@ -1,10 +1,11 @@
 // agent-device and Argent: found at start, each given its job in the filming prompt.
 import { test } from 'node:test';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { fileActivity } from '../src/activity.ts';
 import { drivePrompt } from '../src/agent/prompt.ts';
 import { parseConfig } from '../src/config.ts';
-import { describeDeviceTools, endDeviceSession, endOpenDeviceSessions, findDeviceTools, warmUpDeviceTools } from '../src/devices/tools.ts';
+import { describeDeviceTools, endDeviceSession, endLeftoverDeviceSessions, endOpenDeviceSessions, findDeviceTools, warmUpDeviceTools } from '../src/devices/tools.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fakeAgent, fakeDevice, fakeExec, tempDir } from './fakes.ts';
 
@@ -42,18 +43,18 @@ test('filming: on iOS, agent-device\'s runner is built before the app opens; eac
   const wt = tempDir();
   const exec = fakeExec((cmd) => (['agent-device', '/bin/sh', 'git'].includes(cmd) ? {} : undefined));
   const agent = fakeAgent(() => ({ data: { shown: true, reproduced: true, steps: ['Tapped Settings'] } }));
-  const config = parseConfig({ proof: { ios: { run: 'true' }, android: { run: 'true' } } }, wt);
+  const config = parseConfig({ stateDir: join(tempDir(), 'app-1234'), proof: { ios: { run: 'true' }, android: { run: 'true' } } }, wt);
   const ctx = { config, exec, agent, devices: [fakeDevice('ios'), fakeDevice('android')], activity: fileActivity(tempDir()), deviceTools: { agentDevice: true, argent: false } };
 
   const filmed = await recordPhase(ctx, { task, worktree: wt, outDir: tempDir(), phase: 'before' });
   assert.equal(filmed.videos.length, 2);
   const calls = exec.calls.map((c) => [c.cmd, ...c.args].join(' '));
-  const prepare = calls.indexOf('agent-device prepare ios-runner --platform ios --udid ios-fake-device --session gridbuild-github-7-ios-before');
+  const prepare = calls.indexOf('agent-device prepare ios-runner --platform ios --udid ios-fake-device --session gridbuild-app-1234-github-7-ios-before');
   assert.ok(prepare >= 0 && prepare < calls.findIndex((c) => c.startsWith('/bin/sh')), 'the runner is ready before the build opens the app');
   assert.ok(!calls.some((c) => c.startsWith('agent-device prepare') && c.includes('android')), 'Android needs no runner');
-  assert.deepEqual(calls.filter((c) => c.startsWith('agent-device close')), ['agent-device close --session gridbuild-github-7-ios-before', 'agent-device close --session gridbuild-github-7-android-before']);
-  assert.ok(agent.jobs[0].prompt.includes('--session gridbuild-github-7-ios-before --platform ios --udid ios-fake-device'));
-  assert.ok(agent.jobs[1].prompt.includes('--session gridbuild-github-7-android-before --platform android --serial android-fake-device'));
+  assert.deepEqual(calls.filter((c) => c.startsWith('agent-device close')), ['agent-device close --session gridbuild-app-1234-github-7-ios-before', 'agent-device close --session gridbuild-app-1234-github-7-android-before']);
+  assert.ok(agent.jobs[0].prompt.includes('--session gridbuild-app-1234-github-7-ios-before --platform ios --udid ios-fake-device'));
+  assert.ok(agent.jobs[1].prompt.includes('--session gridbuild-app-1234-github-7-android-before --platform android --serial android-fake-device'));
 
   // Without device tools, nothing extra runs.
   const plain = fakeExec((cmd) => (['/bin/sh', 'git'].includes(cmd) ? {} : undefined));
@@ -65,11 +66,11 @@ test('filming: a recording that fails to stop still ends its agent-device sessio
   const wt = tempDir();
   const exec = fakeExec((cmd) => (['agent-device', '/bin/sh', 'git'].includes(cmd) ? {} : undefined));
   const agent = fakeAgent(() => ({ data: { shown: true, reproduced: true } }));
-  const config = parseConfig({ proof: { ios: { run: 'true' } } }, wt);
+  const config = parseConfig({ stateDir: join(tempDir(), 'app-1234'), proof: { ios: { run: 'true' } } }, wt);
   const ios = Object.assign(fakeDevice('ios'), { async record() { return { async stop() { throw new Error('iOS recording failed: A recording is already in progress'); } }; } });
   const filmed = await recordPhase({ config, exec, agent, devices: [ios], activity: fileActivity(tempDir()), deviceTools: { agentDevice: true, argent: false } }, { task, worktree: wt, outDir: tempDir(), phase: 'before' });
   assert.equal(filmed.videos.length, 0);
-  assert.ok(exec.calls.some((c) => [c.cmd, ...c.args].join(' ') === 'agent-device close --session gridbuild-github-7-ios-before'));
+  assert.ok(exec.calls.some((c) => [c.cmd, ...c.args].join(' ') === 'agent-device close --session gridbuild-app-1234-github-7-ios-before'));
 });
 
 test('device tools: stopping Gridbuild ends the agent-device sessions still open, so the next run gets the device', async () => {
@@ -84,4 +85,16 @@ test('device tools: stopping Gridbuild ends the agent-device sessions still open
   exec.calls.length = 0;
   await endOpenDeviceSessions(exec);
   assert.equal(exec.calls.length, 0, 'each session is ended once');
+});
+
+test('device tools: a task starts by ending the sessions a stopped run of it left open, and only those', async () => {
+  const list = JSON.stringify({ sessions: [
+    { name: 'gridbuild-app-1234-github-7-ios-after' },
+    { name: 'gridbuild-app-1234-github-77-ios-before' },
+    { name: 'gridbuild-other-5678-github-7-ios-before' },
+  ] });
+  const exec = fakeExec((_cmd, args) => (args[0] === 'session' ? { stdout: list } : {}));
+  assert.deepEqual(await endLeftoverDeviceSessions(exec, { agentDevice: true, argent: false }, 'app-1234', 'github-7'), ['gridbuild-app-1234-github-7-ios-after']);
+  assert.deepEqual(exec.calls.slice(1).map((c) => [c.cmd, ...c.args]), [['agent-device', 'close', '--session', 'gridbuild-app-1234-github-7-ios-after']]);
+  assert.deepEqual(await endLeftoverDeviceSessions(fakeExec(() => ({ stdout: 'not json' })), { agentDevice: true, argent: false }, 'app-1234', 'github-7'), []);
 });

@@ -26,9 +26,32 @@ export function describeDeviceTools(t: DeviceTools): string {
   return 'none';
 }
 
-/** One agent-device session per recording, so the AI engineer never picks up another run's state. */
-export function deviceSession(task: string, step: string): string {
-  return `gridbuild-${task}-${step}`.replace(/[^A-Za-z0-9._-]+/g, '-');
+/**
+ * One agent-device session per recording, so the AI engineer never picks up another run's state.
+ * `repo` (the state folder's name) keeps two repos' tasks with the same id apart.
+ */
+export function deviceSession(repo: string, task: string, step: string): string {
+  return `gridbuild-${repo}-${task}-${step}`.replace(/[^A-Za-z0-9._-]+/g, '-');
+}
+
+/**
+ * Ends the sessions an earlier, stopped run of this task left open: one keeps the device, and every
+ * tap of the new run fails with "device in use". Returns the names it ended.
+ */
+export async function endLeftoverDeviceSessions(exec: Exec, t: DeviceTools, repo: string, task: string): Promise<string[]> {
+  if (!t.agentDevice) return [];
+  const r = await exec('agent-device', ['session', 'list'], { timeoutMs: 15_000 });
+  if (r.code !== 0) return [];
+  const prefix = deviceSession(repo, task, '');
+  let names: string[];
+  try {
+    const sessions: unknown = JSON.parse(r.stdout).sessions;
+    names = (Array.isArray(sessions) ? sessions : []).map((x) => x?.name).filter((n): n is string => typeof n === 'string' && n.startsWith(prefix));
+  } catch {
+    return [];
+  }
+  for (const name of names) await exec('agent-device', ['close', '--session', name], { timeoutMs: 30_000 });
+  return names;
 }
 
 export function agentDeviceTarget(platform: 'ios' | 'android', deviceId: string): string {
