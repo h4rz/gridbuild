@@ -98,6 +98,19 @@ Stop Gridbuild mid-task with Ctrl-C, and the next `gridbuild once` carries on fr
 }
 ```
 
+With Codex, for example GPT-6.3 Astra for both steps:
+
+```json
+{
+  "agent": {
+    "provider": "codex",
+    "models": { "plan": "gpt-6.3-astra", "write": "gpt-6.3-astra" }
+  }
+}
+```
+
+Codex's `/model` lists the models your sign-in can use. If Codex says a model isn't supported with your ChatGPT account, sign Codex in with an OpenAI API key instead, or add `"env": ["OPENAI_API_KEY"]`.
+
 - **A model per step:** `agent.models.plan` plans the fix and `agent.models.write` does the rest (the fix and the filming). Each defaults to `agent.model`.
 - **Allowed models:** with `agent.allowedModels` set, Gridbuild won't start with a model outside the list, or with no model set.
 - **Company AI account only:** with `"companyAccountOnly": true`, Gridbuild won't start on a personal subscription or OpenRouter. The coding agent needs an API key or your company's gateway in `agent.env`: `ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` for Claude Code, `OPENAI_API_KEY` (or `CODEX_API_KEY`) or `OPENAI_BASE_URL` for Codex.
