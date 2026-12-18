@@ -131,7 +131,7 @@ test('runner: films "before" from the base commit in its own worktree, saves eac
   assert.match(body, /`android-after\.mp4` \(attempt only, see Not checked\)/);
   assert.match(body, /- Android Emulator after video: the AI engineer could not show the fix \(a sign-in screen got in the way\)/);
   const tests = (await deps.activity.read()).filter((e) => e.type === 'proof.failed');
-  assert.equal(tests.length, 1);
+  assert.equal(tests.length, 1);  assert.equal(agent.jobs.filter((j) => j.schema === FIX_SCHEMA).length, 1, 'no second fix when something kept the AI engineer from looking');
 });
 
 test('runner: a fix interrupted with uncommitted changes waits for a person, and its worktree is left alone', async () => {
@@ -198,7 +198,7 @@ test('runner: when the after video shows the fix not working, the AI engineer ge
     }
     if (job.schema === DRIVE_SCHEMA && job.prompt.includes('after the fix')) {
       afters++;
-      return { data: afters === 1 ? { shown: false, note: 'The typo is still on screen' } : { shown: true, note: 'Shows Hello' } };
+      return { data: afters === 1 ? { shown: false, reproduced: true, note: 'The typo is still on screen' } : { shown: true, note: 'Shows Hello' } };
     }
     if (job.schema === DRIVE_SCHEMA) return { data: { shown: true, reproduced: true, note: 'Shows Helo' } };
     return { data: { plan: 'Fix it', files: ['a.txt'], estimatedLines: 1 } };

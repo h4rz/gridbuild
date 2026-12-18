@@ -20,11 +20,11 @@ export interface Video {
   file: string;
   /** The AI engineer could not show the change, so this video is only an attempt, not proof. */
   attempt?: boolean;
-  /** Before the fix: whether the problem happened on screen, when the AI engineer could tell. */
+  /** Whether the problem happened on screen (after the fix: still happened), when the AI engineer could tell. */
   reproduced?: boolean;
   /** What the AI engineer did on the device. */
   steps?: string[];
-  /** Why the problem did not happen, when `reproduced` is false. */
+  /** Before the fix, why the problem did not happen; after it, what still went wrong. */
   reason?: string;
 }
 
@@ -130,11 +130,17 @@ export async function recordPhase(
           tried.reproduced = answer.reproduced;
           if (!answer.reproduced) tried.reason = text(answer.reason) ?? note ?? 'the problem did not happen';
         }
+        // After the fix, only a video that failed to show the fix and saw the problem again counts as still broken.
+        if (result.ok && o.phase === 'after' && answer.shown === false && answer.reproduced === true) {
+          tried.reproduced = true;
+          tried.reason = text(answer.reason) ?? note ?? 'the problem still happened';
+        }
         if (Array.isArray(answer.steps)) tried.steps = answer.steps.filter((x): x is string => typeof x === 'string' && !!x.trim());
         await saveProcessLesson(ctx, o.task.id, step, text(answer.processLesson));
         shown = !result.ok
           ? { ok: false, why: result.error ?? 'the AI engineer stopped' }
           : tried.reproduced === false ? { ok: false, why: `it could not reproduce the problem: ${tried.reason}` }
+          : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
           : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
       } finally {
         await recording.stop();

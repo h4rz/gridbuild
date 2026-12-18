@@ -346,7 +346,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
 
     // The after video shows the fix doesn't work: tell the AI engineer what the device showed, and let it try again.
     while (!finished('checked-devices') && (p.retries ?? 0) < config.proof.retries) {
-      const seen = (p.after?.notChecked ?? []).filter((n) => / after video: the AI engineer could not show the fix/.test(n));
+      // Only when a device showed the problem still happening, not when something kept the AI engineer from looking.
+      const seen = (p.after?.videos ?? []).filter((v) => v.reproduced === true).map((v) => `${v.platform}: ${v.reason}`);
       if (!seen.length) break;
       p.retries = (p.retries ?? 0) + 1;
       await persist();

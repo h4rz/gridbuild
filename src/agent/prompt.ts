@@ -146,8 +146,8 @@ export const DRIVE_SCHEMA = {
   properties: {
     shown: { type: 'boolean', description: 'True if the video shows what was asked (the problem before the fix, or that it is fixed after)' },
     note: { type: 'string', description: 'One sentence: what the video shows, or what got in the way' },
-    reproduced: { type: 'boolean', description: 'Before the fix only: true if the problem happened on screen. False if you reached the right screen and did what the task describes, but the problem did not happen. Leave it out after the fix, or if something else (a build, a sign-in, a missing tool) stopped you from trying.' },
-    reason: { type: 'string', description: 'When reproduced is false: why you think the problem did not happen' },
+    reproduced: { type: 'boolean', description: 'True if the problem happened on screen (after the fix: still happened). False if you reached the right screen and did what the task describes, but the problem did not happen. Leave it out if something else (a build, a sign-in, a missing tool, a screen in the way) stopped you from trying.' },
+    reason: { type: 'string', description: 'Before the fix, when reproduced is false: why you think the problem did not happen. After the fix, when reproduced is true: what still went wrong' },
     steps: { type: 'array', items: { type: 'string' }, description: 'What you did on the device, step by step' },
     processLesson: { type: 'string', description: 'Only if filming itself went wrong (a recording that failed, a missing tap tool, a slow build): one short general rule so Gridbuild does better next time. Not about the app.' },
   },
@@ -178,7 +178,9 @@ export function drivePrompt(o: {
     ['## Tools', ...tools].join('\n'),
     ...(o.lessons?.trim() ? [notesSection(o.lessons)] : []),
     '## Rules\n- Do not edit, create or delete any files in this repo.\n- If you cannot reach the screen in time, stop and say what got in the way.\n- Answer `shown: false` unless the video really shows it.\n- List the steps you took on the device.' +
-      (o.phase === 'before' ? '\n- Say whether you reproduced the problem. If you reached the screen and followed the task but the problem did not happen, answer `reproduced: false` with the reason.' : '') +
+      (o.phase === 'before'
+        ? '\n- Say whether you reproduced the problem. If you reached the screen and followed the task but the problem did not happen, answer `reproduced: false` with the reason.'
+        : '\n- Say whether the problem still happened. If you reached the screen, followed the task and it still happened, answer `reproduced: true` with what went wrong. If something stopped you from trying, leave `reproduced` out.') +
       '\n- If filming itself went wrong (not the app), add a short `processLesson` so Gridbuild does better next time.',
   ].join('\n\n');
 }
