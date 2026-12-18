@@ -55,7 +55,7 @@ export function prBody(o: {
 
   const tested = [s?.tested?.trim() || 'The AI engineer did not describe its own checks.', '', `Tests: ${testLine(o.tests)}`];
   if (o.tests?.tail) {
-    tested.push('', `<details><summary>Test output (last lines)</summary>`, '', '```', o.tests.tail, '```', '', '</details>');
+    tested.push('', `<details><summary>Test output (last lines)</summary>`, '', '```', o.tests.tail.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''), '```', '', '</details>');
   }
 
   const notChecked = [...(s?.notChecked ?? []), ...o.notChecked].map((n) => n.trim()).filter(Boolean);

@@ -95,7 +95,7 @@ export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; t
     taskSection(o.task),
     rulesSection(o.rules, o.lessons),
     o.plan?.trim() ? `## Your plan (posted on the issue; follow it, and say in your summary where you had to change it)\n\n${o.plan.trim()}` : '',
-    o.retry ? `## Your fix didn't work on the device\n\nYour fix is committed on this branch, but filming the app after it showed this:\n\n${o.retry}\n\nFind out why: check that your change is in the code path the app really uses, and that the build picks it up. Then change the code so it works on the device. Your summary covers the whole change on the branch.` : '',
+    o.retry ? `## Your fix didn't work on the device\n\nYour fix is committed on this branch, but filming the app after it showed this:\n\n${o.retry}\n\nFind out why: check that your change is in the code path the app really uses, and that the build picks it up. Then change the code so it works on the device. Write your summary for a reviewer who never saw the first try: what was wrong in the app, and the whole change on the branch.` : '',
     o.review ? `## The review (newer comments override older ones; your earlier fix is already committed on this branch)\n\n${untrusted('pull request review', o.review)}` : '',
     [
       '## How to work',
@@ -103,7 +103,7 @@ export function fixPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; t
       o.test ? `- Run the tests (\`${o.test}\`) and fix anything you broke.` : '- Run whatever tests the repo has and fix anything you broke.',
       '- Add or update a regression test that fails on the base without the fix and passes with the fix. Keep test-only changes in separate files from the fix.',
       '- Make sure the test command discovers the test and prints its unique name on failure and success. Return that exact name and all changed test-only paths in regression. If you cannot add the test, leave regression empty and explain why in notChecked.',
-      '- Do not commit, push or open a pull request. Gridbuild does that, and films the app before and after.',
+      '- Do not commit, push or open a pull request. Gridbuild does that, and films the app before and after, so don\'t list running the app on a device under what you could not check.',
       '- If the task is unclear or you cannot fix it, change nothing and say why.',
       '- Finish with a short summary: what was wrong, what you changed, how you tested it, and what you could not check.',
     ].join('\n'),

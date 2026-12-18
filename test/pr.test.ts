@@ -136,3 +136,8 @@ test('body: names and links Gridbuild by default, and leaves it out when attribu
   assert.equal(taskTrailer('github-14'), 'Gridbuild task github-14');
   assert.equal(taskTrailer('github-14', false), 'Task github-14');
 });
+
+test('pr body: terminal color codes are stripped from the test output', () => {
+  const body = prBody({ task, videos: [], links: {}, notChecked: [], tests: { command: 'vp test', passed: true, code: 0, timedOut: false, tail: '\x1b[32m✓\x1b[39m 1 passed\x1b[2K', file: '' } });
+  assert.match(body, /```\n✓ 1 passed\n```/);
+});
