@@ -143,8 +143,8 @@ export async function recordPhase(
           : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
           : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
       } finally {
-        await recording.stop();
-        await endDeviceSession(ctx.exec, tools, session);
+        // The session ends even when the recording failed, or it keeps the device from the next step.
+        try { await recording.stop(); } finally { await endDeviceSession(ctx.exec, tools, session); }
       }
       if (shown.ok) {
         videos.push({ platform: device.platform, phase: o.phase, file, ...tried });

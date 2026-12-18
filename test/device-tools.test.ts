@@ -61,6 +61,17 @@ test('filming: on iOS, agent-device\'s runner is built before the app opens; eac
   assert.ok(!plain.calls.some((c) => c.cmd === 'agent-device'));
 });
 
+test('filming: a recording that fails to stop still ends its agent-device session, so the next step gets the device', async () => {
+  const wt = tempDir();
+  const exec = fakeExec((cmd) => (['agent-device', '/bin/sh', 'git'].includes(cmd) ? {} : undefined));
+  const agent = fakeAgent(() => ({ data: { shown: true, reproduced: true } }));
+  const config = parseConfig({ proof: { ios: { run: 'true' } } }, wt);
+  const ios = Object.assign(fakeDevice('ios'), { async record() { return { async stop() { throw new Error('iOS recording failed: A recording is already in progress'); } }; } });
+  const filmed = await recordPhase({ config, exec, agent, devices: [ios], activity: fileActivity(tempDir()), deviceTools: { agentDevice: true, argent: false } }, { task, worktree: wt, outDir: tempDir(), phase: 'before' });
+  assert.equal(filmed.videos.length, 0);
+  assert.ok(exec.calls.some((c) => [c.cmd, ...c.args].join(' ') === 'agent-device close --session gridbuild-github-7-ios-before'));
+});
+
 test('device tools: stopping Gridbuild ends the agent-device sessions still open, so the next run gets the device', async () => {
   const exec = fakeExec(() => ({}));
   const tools = { agentDevice: true, argent: false };
