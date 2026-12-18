@@ -11,7 +11,7 @@ import { iosSimulator } from './devices/ios.ts';
 import { fileLessons, LEGACY_LESSONS_PATH } from './lessons.ts';
 import { IOS_NEEDS_MAC, isLinux, isMac } from './platform.ts';
 import type { DeviceProvider } from './types.ts';
-import { repoMismatch, resolveRepo } from './github.ts';
+import { checkRepo, resolveRepo } from './github.ts';
 
 import { readRepoPrivacy } from './public-repo.ts';
 
@@ -195,8 +195,9 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
     (async () => {
       const repo = config?.github.repo;
       if (!repo) return { name: 'GitHub repo', status: 'skip', detail: 'pull requests go to the repo behind origin' };
-      const problem = await repoMismatch(exec, o.repoDir, repo);
-      return problem ? { name: 'GitHub repo', status: 'problem', detail: problem } : { name: 'GitHub repo', status: 'ok', detail: `${repo}, the same as origin` };
+      const { problem, fork } = await checkRepo(exec, o.repoDir, repo);
+      if (problem) return { name: 'GitHub repo', status: 'problem', detail: problem };
+      return { name: 'GitHub repo', status: 'ok', detail: fork ? `${repo}, through your fork ${fork.fork}: draft pull requests, videos attached by hand` : `${repo}, the same as origin` };
     })(),
 
     (async () => {

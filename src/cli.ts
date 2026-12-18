@@ -22,7 +22,7 @@ import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
 import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
 import { fileQueue, LockError, lockStateDir } from './queue.ts';
-import { githubSource, repoMismatch, resolveRepo } from './github.ts';
+import { checkRepo, githubSource, resolveRepo } from './github.ts';
 import { runOnce, type RunnerDeps } from './runner.ts';
 import { sendUsage, telemetryEnabled, type UsageEvent } from './telemetry.ts';
 import type { ActivityEvent, Agent } from './types.ts';
@@ -78,7 +78,7 @@ function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
     deviceChecks: deviceChecks(config),
     host: dryRun
       ? dryRunHost({ stateDir: config.stateDir, baseBranch: config.baseBranch })
-      : githubHost({ repoDir: config.repoDir, baseBranch: config.baseBranch, stateDir: config.stateDir, repo: config.github.repo, publicRepo: !!config.publicRepo }),
+      : githubHost({ repoDir: config.repoDir, baseBranch: config.baseBranch, stateDir: config.stateDir, repo: config.github.repo, publicRepo: !!config.publicRepo, fork: config.github.fork }),
     sources: [githubSource({ repoDir: config.repoDir, repo: config.github.repo, allowedUsers: config.approval.allowedUsers, approvalLabel: config.approval.label })],
     dryRun,
     signal: stop.signal,
@@ -87,8 +87,9 @@ function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
 
 /** For `once`: checks where PRs go, takes the state folder's lock, and gives it back after. */
 async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
-  const mismatch = await repoMismatch(run, config.repoDir, config.github.repo);
-  if (mismatch) throw new ConfigError(mismatch);
+  const { problem, fork } = await checkRepo(run, config.repoDir, config.github.repo);
+  if (problem) throw new ConfigError(problem);
+  if (fork) config = { ...config, github: { ...config.github, fork } };
   const problems = agentProblems(config.agent);
   if (problems.length) throw new ConfigError(`Gridbuild won't start: ${problems.join('. ')}`);
   const lock = lockStateDir(config.stateDir);

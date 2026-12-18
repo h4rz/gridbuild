@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { run, type Exec } from './exec.ts';
+import type { Fork } from './github.ts';
 import { DEFAULT_MAX_LESSONS } from './lessons.ts';
 
 export const CONFIG_FILE = 'gridbuild.json';
@@ -48,6 +49,8 @@ export interface Config {
   github: {
     /** "owner/name". Defaults to the repo behind `origin`. */
     repo?: string;
+    /** Found at start, never read from the file: origin is your fork of `repo`. */
+    fork?: Fork;
   };
   agent: {
     /** The coding agent: Claude Code (`claude`) or OpenAI's Codex CLI (`codex`). */

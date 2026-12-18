@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { firstLine, run, type Exec, type RunOptions } from '../exec.ts';
 import type { PullRequest, Task } from '../types.ts';
 import { AI_LABEL_DESCRIPTION } from '../public-repo.ts';
-import { resolveRepo } from '../github.ts';
+import { resolveRepo, type Fork } from '../github.ts';
 import { branchFor } from '../worktree.ts';
 
 export interface OpenRequest {
@@ -27,14 +27,24 @@ export interface PrHost {
   /** Opens the PR for a pushed branch, or returns the one already open for it (in any state). */
   open(req: OpenRequest): Promise<PullRequest>;
   push(pr: Pick<PullRequest, 'branch' | 'worktree'>): Promise<void>;
-  /** How many pull requests Gridbuild has open (its own `gridbuild/` branches in this repo, drafts included). */
+  /**
+   * How many pull requests count toward the cap, drafts included: Gridbuild's own `gridbuild/` branches
+   * in this repo, or, from a fork, every pull request you have open on the upstream repo.
+   */
   openPrs?(): Promise<number>;
+  /** The videos stay on this machine for you to drag into the pull request (from a fork). */
+  attachByHand?: boolean;
 }
 
 /** Videos live on this branch, never in the fix diff. */
 export const PROOF_BRANCH = 'gridbuild-proof';
 
-export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir: string; repo?: string; publicRepo?: boolean; exec?: Exec }): PrHost {
+/**
+ * With `fork`, the branch is in your fork and the pull request goes to the upstream repo, always as a
+ * draft, with no labels (you can't add them there) and no proof branch: you attach the videos, check
+ * the diff and mark it ready yourself.
+ */
+export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir: string; repo?: string; publicRepo?: boolean; fork?: Fork; exec?: Exec }): PrHost {
   const exec = opts.exec ?? run;
   let repoUrl: string | undefined;
   let repoName: string | undefined;
@@ -65,9 +75,12 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
     }
   }
 
+  const fork = opts.fork;
   return {
+    attachByHand: !!fork,
+
     async publishProof(taskId, files) {
-      if (!files.length) return {};
+      if (!files.length || fork) return {};
       repoUrl ??= await gh(['repo', 'view', await repo(), '--json', 'url', '--jq', '.url']);
       // Commit the files onto the proof branch with a private index, without touching any checkout.
       const localRef = 'refs/gridbuild/proof';
@@ -94,10 +107,10 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       const target = await repo();
       const toPr = (url: string, n?: number) => ({ url, number: n ?? Number(url.split('/').pop()), branch: req.branch, worktree: req.worktree });
       // After a restart the PR may already exist; never open a second one for the branch.
-      // Only a pull request from a branch in this repo counts: anyone can open one from a fork with the same branch name.
-      const found = JSON.parse(await gh(['pr', 'list', '--repo', target, '--head', req.branch, '--state', 'all', '--json', 'url,number,isCrossRepository', '--limit', '10']) || '[]') as { url: string; number: number; isCrossRepository?: boolean }[];
-      const existing = found.filter((p) => !p.isCrossRepository);
-      const labels = req.labels ?? [];
+      // Only a pull request from our own branch counts: anyone can open one from a fork with the same branch name.
+      const found = JSON.parse(await gh(['pr', 'list', '--repo', target, '--head', req.branch, '--state', 'all', '--json', 'url,number,isCrossRepository,headRepositoryOwner', '--limit', '10']) || '[]') as { url: string; number: number; isCrossRepository?: boolean; headRepositoryOwner?: { login?: string } }[];
+      const existing = found.filter((p) => fork ? p.isCrossRepository && p.headRepositoryOwner?.login?.toLowerCase() === fork.owner.toLowerCase() : !p.isCrossRepository);
+      const labels = fork ? [] : req.labels ?? [];
       if (labels.length) await ensureLabels(target, labels);
       const bodyFile = join(req.runDir, 'pr-body.md');
       await writeFile(bodyFile, req.body);
@@ -106,12 +119,13 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
         await gh(['pr', 'edit', String(existing[0].number), '--repo', target, '--body-file', bodyFile, ...labels.flatMap((l) => ['--add-label', l])]);
         return toPr(existing[0].url, existing[0].number);
       }
-      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', req.branch, '--title', req.title, '--body-file', bodyFile, ...(req.draft ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])]);
+      const head = fork ? `${fork.owner}:${req.branch}` : req.branch;
+      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', req.title, '--body-file', bodyFile, ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])]);
       const url = out.split('\n').reverse().find((l) => l.startsWith('https://'));
       if (!url) throw new Error(`gh pr create gave no URL: ${firstLine(out)}`);
       const pr = toPr(url);
-      // On a public repo the branch must live in this repo, never in a fork.
-      if (opts.publicRepo && (await gh(['pr', 'view', String(pr.number), '--repo', target, '--json', 'isCrossRepository', '--jq', '.isCrossRepository'])) !== 'false') {
+      // On a public repo the branch must live in this repo, unless you are contributing from your fork.
+      if (opts.publicRepo && !fork && (await gh(['pr', 'view', String(pr.number), '--repo', target, '--json', 'isCrossRepository', '--jq', '.isCrossRepository'])) !== 'false') {
         throw new Error(`Pull request ${url} comes from a fork. On a public repo Gridbuild pushes its branches to ${target} itself and never opens a pull request from a fork.`);
       }
       return pr;
@@ -123,6 +137,12 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
 
     async openPrs() {
       const target = await repo();
+      // Upstream repos cap open pull requests per person, so count all of yours, not only Gridbuild's.
+      if (fork) {
+        const n = await gh(['api', '-X', 'GET', 'search/issues', '-f', `q=repo:${target} is:pr is:open author:@me`, '--jq', '.total_count']);
+        if (!/^\d+$/.test(n)) throw new Error('GitHub did not return a pull request count.');
+        return Number(n);
+      }
       const filter = `[.[] | select((.head.repo.full_name // "" | ascii_downcase) == ${JSON.stringify(target.toLowerCase())}) | select(.head.ref | startswith(${JSON.stringify(branchFor(''))}))] | length`;
       const counts = (await gh(['api', '--paginate', `repos/${target}/pulls?state=open&per_page=100`, '--jq', filter])).split('\n');
       if (counts.some((n) => !/^\d+$/.test(n))) throw new Error('GitHub did not return pull request counts.');

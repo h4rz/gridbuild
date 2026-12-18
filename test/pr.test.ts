@@ -34,7 +34,7 @@ test('body: has every section, the video links, test results and what was not ch
 
 test('body: a video that does not show the change is labelled an attempt', () => {
   const body = prBody({ task, videos: [{ platform: 'android', phase: 'after', file: '/p/android-after.mp4', attempt: true }], links: {}, notChecked: ['Android Emulator after video: the AI engineer could not show the fix (login wall). The video is only an attempt.'] });
-  assert.match(body, /\| Android Emulator \| not recorded \| \[android-after\.mp4\]\(android-after\.mp4\) \(attempt only, see Not checked\) \|/);
+  assert.match(body, /\| Android Emulator \| not recorded \| `android-after\.mp4` \(attempt only, see Not checked\) \|/, 'no link: the file name to attach');
   assert.match(body, /## Not checked\n\n- Android Emulator after video: the AI engineer could not show the fix/);
 });
 

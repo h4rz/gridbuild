@@ -102,7 +102,7 @@ export function checksSection(checks: Check[]): string {
 
 /** The `proof.devices` table, or '' when none are set. */
 export function devicesSection(checks: Check[], links: Record<string, string>): string {
-  const link = (file: string) => `[${basename(file)}](${links[basename(file)] ?? basename(file)})`;
+  const link = (file: string) => (links[basename(file)] ? `[${basename(file)}](${links[basename(file)]})` : `\`${basename(file)}\``);
   const rows = checks.filter((c) => c.device).map((c) => `| ${cell(c.name)} | ${result(c)} | ${c.video ? link(c.video) : '-'} |`);
   return rows.length ? ['| Device | Result | Video |', '|---|---|---|', ...rows].join('\n') : '';
 }

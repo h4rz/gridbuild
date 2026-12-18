@@ -76,7 +76,7 @@ gridbuild lessons               # lessons written while filming, waiting for you
 }
 ```
 
-- **GitHub:** issues are read with `gh`, and pull requests go to the repo behind `origin`. If you set `"github": { "repo": "owner/name" }`, it must be that same repo (forks are not supported yet).
+- **GitHub:** issues are read with `gh`, and pull requests go to the repo behind `origin`. If you set `"github": { "repo": "owner/name" }`, it must be that same repo, or `origin` must be your fork of it (see [Contributing to someone else's repo](#contributing-to-someone-elses-repo)).
 - **Proof:** each `run` command builds the app, installs it on the device and opens it, then exits. `$GRIDBUILD_DEVICE_ID` holds the simulator or emulator id. While the device records, the coding agent moves through the app to show the problem, then the fix, within `seconds`. Set `deepLink` to start on the right screen. On iOS the coding agent needs a way to tap, such as an MCP server, idb or Maestro; `gridbuild doctor` warns when it finds none. Leave a platform out to skip its video. See [Device checks](#device-checks) for more devices.
 - **Coding agent:** `agent.provider` is `"claude"` (Claude Code, the default) or `"codex"` (OpenAI's Codex CLI). Also `agent.model`, `agent.minutes` (default 45), `agent.args` and `agent.env`. Permission prompts are off by default, because no one is there to answer them; set `agent.args` to change that. See [Models and accounts](#models-and-accounts) and [Security](#security).
 - **Plans:** `plan.check` (default `true`) asks for a plan before any code is written; `plan.threshold` (default `200`) is the estimated lines changed above which the plan waits for you. See [Big tasks](#big-tasks).
@@ -153,7 +153,25 @@ Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull 
 - **Cap on open pull requests:** at `maxOpenPrs` open Gridbuild pull requests, no new task starts until one is merged or closed.
 - **Time limit:** one run of a task may take `taskMinutes`. A task that goes over stops, keeps what it has done, and carries on with a fresh clock on the next `gridbuild once`.
 - **Only maintainers approve.** A plan approval on GitHub counts only from someone with write access (or in `approval.allowedUsers`).
-- **Branches stay in your repo.** Gridbuild never opens a pull request from a fork.
+- **Branches stay in your repo.** Gridbuild never opens a pull request from a fork, except from your own fork when you contribute to someone else's repo.
+
+## Contributing to someone else's repo
+
+To fix a bug in an open-source app you can't push to, work from your fork:
+
+```sh
+gh repo fork owner/app --clone    # origin is your fork, upstream is owner/app
+cd app
+```
+
+Then set `"github": { "repo": "owner/app" }` in `gridbuild.json`. Gridbuild reads the issue from `owner/app`, branches from its latest code, pushes to your fork, and opens the pull request on `owner/app` from there. Because the pull request carries your name in someone else's repo, you stay in charge of it:
+
+- **Always a draft.** You check the diff and mark it ready for review yourself.
+- **Videos are attached by hand.** Most projects ask for videos uploaded to the pull request, not committed, so Gridbuild keeps them on your machine and lists their paths. Drag them into the draft.
+- **Nothing is posted for you.** Notes such as a plan waiting for approval or a bug it couldn't reproduce stay in the task's run folder instead of going on the issue. No labels are added.
+- **Their limit on open pull requests.** The cap (`publicRepo.maxOpenPrs`, 3 by default) counts every pull request you have open there, not only Gridbuild's.
+
+Read the project's contributing guide first: many only take bug fixes, and some ban accounts that send automated pull requests.
 
 ## Device checks
 

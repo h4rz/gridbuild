@@ -183,12 +183,18 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   /** A step's own limit, cut to the time the task has left. */
   const stepMs = () => Math.min(config.agent.minutes * 60_000, Math.max(clock?.remainingMs() ?? Infinity, 1000));
 
-  /** A note a person needs to read, posted on the issue. A dry run keeps it in the run folder instead. */
+  /**
+   * A note a person needs to read, posted on the issue. A dry run keeps it in the run folder instead,
+   * and so does a fork: nothing is posted on someone else's issue on your behalf.
+   */
   const report = async (text: string) => {
     const source = d.sources.find((s) => s.name === task.source);
     try {
-      if (d.dryRun) await writeFile(join(runDir, 'issue-note.md'), redact(text) + '\n');
-      else if (source?.report) await source.report(task, redact(text));
+      if (d.dryRun || config.github.fork) {
+        const file = join(runDir, 'issue-note.md');
+        await writeFile(file, redact(text) + '\n');
+        if (!d.dryRun) await activity.log('note.saved', { task: task.id, file });
+      } else if (source?.report) await source.report(task, redact(text));
     } catch (err) {
       await activity.log('report.failed', { task: task.id, error: message(err) });
     }
@@ -206,7 +212,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     // A damaged progress file: never guess where the task was.
     if (unreadable) throw new Error(`Can't tell where this task stopped: ${unreadable}`);
     if (budget.hit()) throw new SpendingCapHit();
-    const p: Progress = saved ?? { phase: 'started', base: await baseCommit(exec, config.repoDir, config.baseBranch, !d.dryRun) };
+    const p: Progress = saved ?? { phase: 'started', base: await baseCommit(exec, config.repoDir, config.baseBranch, !d.dryRun, config.github.fork?.remote) };
     const finished = (phase: Phase) => PHASES.indexOf(p.phase) >= PHASES.indexOf(phase);
     const persist = () => writeState(progressFile, p);
     const save = async (phase: Phase, update: Partial<Progress> = {}) => {
@@ -355,6 +361,10 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: prTitle(task), body, draft: !!config.publicRepo?.draft || (!!tests && !tests.passed), labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
       await save('pr-opened', { pr });
       await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });
+      const toAttach = [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])];
+      if (d.host.attachByHand && toAttach.length) {
+        await activity.log('pr.attach-videos', { task: task.id, url: pr.url, files: toAttach, next: 'Drag these videos into the draft pull request, check the diff, then mark it ready for review.' });
+      }
     }
 
     const pr = p.pr!;

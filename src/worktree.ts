@@ -51,12 +51,15 @@ export async function createWorktree(exec: Exec, opts: { repoDir: string; stateD
   return { path, branch };
 }
 
-/** The commit to branch from: origin/<base> after a fetch when there is a remote, else the local branch. */
-export async function baseCommit(exec: Exec, repoDir: string, baseBranch: string, useRemote: boolean): Promise<string> {
+/**
+ * The commit to branch from: <remote>/<base> after a fetch when there is that remote, else the local
+ * branch. The remote is origin, or the upstream remote when origin is your fork.
+ */
+export async function baseCommit(exec: Exec, repoDir: string, baseBranch: string, useRemote: boolean, remote = 'origin'): Promise<string> {
   let ref = baseBranch;
-  if (useRemote && (await succeeds(exec, repoDir, ['remote', 'get-url', 'origin']))) {
-    await git(exec, repoDir, ['fetch', 'origin', baseBranch], 120_000);
-    ref = `origin/${baseBranch}`;
+  if (useRemote && (await succeeds(exec, repoDir, ['remote', 'get-url', remote]))) {
+    await git(exec, repoDir, ['fetch', remote, baseBranch], 120_000);
+    ref = `${remote}/${baseBranch}`;
   }
   return git(exec, repoDir, ['rev-parse', '--verify', `${ref}^{commit}`]);
 }

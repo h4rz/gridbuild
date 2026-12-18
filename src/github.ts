@@ -57,14 +57,37 @@ export function steeringCheck(exec: Exec, repo: () => Promise<string>, allowedUs
   };
 }
 
-/** A problem when github.repo is not the repo behind `origin`: pushes go to origin, so the PRs must too. */
-export async function repoMismatch(exec: Exec, repoDir: string, configured: string | undefined): Promise<string | undefined> {
-  if (!configured) return undefined;
+/**
+ * Contributing to a repo you can't push to: issues and pull requests are on `upstream` ("github.repo"),
+ * branches go to your fork behind `origin`, and `remote` is the git remote that points at upstream.
+ */
+export interface Fork {
+  upstream: string;
+  fork: string;
+  /** The fork's owner, for `--head <owner>:<branch>`. */
+  owner: string;
+  remote: string;
+}
+
+/**
+ * How `github.repo` relates to `origin`. The same repo, or none configured: nothing to say.
+ * Origin a fork of github.repo: a `fork`. Anything else: a `problem`, since branches are pushed to origin.
+ */
+export async function checkRepo(exec: Exec, repoDir: string, configured: string | undefined): Promise<{ fork?: Fork; problem?: string }> {
+  if (!configured) return {};
   const r = await exec('git', ['remote', 'get-url', 'origin'], { cwd: repoDir, timeoutMs: 15_000 });
   const origin = r.code === 0 ? parseRemote(r.stdout) : undefined;
-  if (origin?.toLowerCase() === configured.toLowerCase()) return undefined;
+  if (origin?.toLowerCase() === configured.toLowerCase()) return {};
   const where = r.code === 0 ? (origin ? `github.com/${origin}` : r.stdout.trim()) : 'missing';
-  return `"github.repo" is ${configured}, but origin is ${where}. Gridbuild pushes to origin, so the pull request must go there too (forks are not supported yet). Remove "repo" or point origin at ${configured}.`;
+  const mismatch = `"github.repo" is ${configured}, but origin is ${where}, which is neither that repo nor your fork of it. Gridbuild pushes branches to origin. Point origin at ${configured}, or at your fork of it (\`gh repo fork ${configured} --clone\`).`;
+  if (!origin) return { problem: mismatch };
+  const parent = await exec('gh', ['api', `repos/${origin}`, '--jq', '.parent.full_name // ""'], { timeoutMs: 30_000 });
+  if (parent.code !== 0) return { problem: `Could not ask GitHub whether ${origin} is a fork of ${configured}: ${firstLine(parent.stderr || parent.stdout)}` };
+  if (parent.stdout.trim().toLowerCase() !== configured.toLowerCase()) return { problem: mismatch };
+  const remotes = await exec('git', ['remote', '-v'], { cwd: repoDir, timeoutMs: 15_000 });
+  const remote = remotes.stdout.split('\n').map((l) => l.split(/\s+/)).find(([, url, kind]) => kind === '(fetch)' && parseRemote(url ?? '')?.toLowerCase() === configured.toLowerCase())?.[0];
+  if (!remote) return { problem: `origin is your fork ${origin}, but no git remote points at ${configured}, so Gridbuild can't branch from its latest code. Run \`git remote add upstream https://github.com/${configured}.git\`.` };
+  return { fork: { upstream: configured, fork: origin, owner: origin.split('/')[0], remote } };
 }
 
 /** A reply that approves: its first line is "approve", "approved" or "/approve". */

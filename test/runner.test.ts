@@ -128,7 +128,7 @@ test('runner: films "before" from the base commit in its own worktree, saves eac
   const body = opened[0].body;
   assert.ok(!body.includes('ghp_'), 'tokens never reach the PR body');
   assert.match(body, /Debug token was \[redacted\]/);
-  assert.match(body, /\[android-after\.mp4\]\(android-after\.mp4\) \(attempt only, see Not checked\)/);
+  assert.match(body, /`android-after\.mp4` \(attempt only, see Not checked\)/);
   assert.match(body, /- Android Emulator after video: the AI engineer could not show the fix \(a sign-in screen got in the way\)/);
   const tests = (await deps.activity.read()).filter((e) => e.type === 'proof.failed');
   assert.equal(tests.length, 1);

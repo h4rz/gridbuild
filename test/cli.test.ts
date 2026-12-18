@@ -101,13 +101,17 @@ test('cli and doctor: refuse a github.repo that is not origin', async () => {
   const state = tempDir();
   const repo = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ stateDir: state, github: { repo: 'upstream/app' } }) });
   await gitIn(repo, 'remote', 'add', 'origin', 'git@github.com:me/app.git');
-  const once = await cli(['once', '42', '--repo', repo]);
+  // A stand-in gh: me/app is not a fork of anything.
+  const bin = tempDir();
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho ""\n', { mode: 0o755 });
+  const once = await run(process.execPath, [CLI, 'once', '42', '--repo', repo], { timeoutMs: 30_000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(once.code, 1);
-  assert.match(once.stderr, /"github\.repo" is upstream\/app, but origin is github\.com\/me\/app/);
-  const results = await doctor({ repoDir: repo, exec: gitAndFakes(() => ({ code: 127 })), devices: [] });
+  assert.match(once.stderr, /"github\.repo" is upstream\/app, but origin is github\.com\/me\/app, which is neither that repo nor your fork of it/);
+  const notFork = gitAndFakes((cmd, args) => (cmd === 'gh' && args[1] === 'repos/me/app' ? { stdout: '\n' } : { code: 127 }));
+  const results = await doctor({ repoDir: repo, exec: notFork, devices: [] });
   const check = results.find((r) => r.name === 'GitHub repo');
   assert.equal(check?.status, 'problem');
-  assert.match(check?.detail ?? '', /forks are not supported yet/);
+  assert.match(check?.detail ?? '', /gh repo fork upstream\/app --clone/);
 });
 
 test('doctor: an old .gridbuild/lessons.md is a warning that says where its app lessons go', async () => {

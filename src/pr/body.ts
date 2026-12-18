@@ -49,7 +49,8 @@ export function prBody(o: {
     const v = o.videos.find((x) => x.platform === platform && x.phase === phase);
     if (!v) return 'not recorded';
     const name = basename(v.file);
-    return `[${name}](${o.links[name] ?? name})${v.attempt ? ' (attempt only, see Not checked)' : ''}`;
+    // No link when the videos are attached by hand: name the file to drag in.
+    return `${o.links[name] ? `[${name}](${o.links[name]})` : `\`${name}\``}${v.attempt ? ' (attempt only, see Not checked)' : ''}`;
   };
 
   const tested = [s?.tested?.trim() || 'The AI engineer did not describe its own checks.', '', `Tests: ${testLine(o.tests)}`];
