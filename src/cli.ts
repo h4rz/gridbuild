@@ -363,4 +363,10 @@ if (import.meta.main) {
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
     await sendUsage({ command: usage.command, exitCode: process.exitCode, dryRun: usage.dryRun, provider: usage.provider, pr: usage.pr }, version, err);
   }
+  // Stop what Gridbuild started and still runs, such as an emulator it booted; else Node waits on it forever.
+  // On Ctrl-C the signal handler above does this and exits once the claim is given back.
+  if (!stopping) {
+    await shutdown();
+    process.exit();
+  }
 }
