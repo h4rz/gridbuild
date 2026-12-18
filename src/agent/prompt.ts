@@ -1,6 +1,6 @@
 // Prompts for the AI engineer: plan and fix a task, and film it on a device.
 // They are agent-neutral; the adapter (claude.ts) only decides how to send them.
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentDeviceTarget, NO_DEVICE_TOOLS, type DeviceTools } from '../devices/tools.ts';
 import type { Task } from '../types.ts';
@@ -26,6 +26,44 @@ export async function readRepoRules(dir: string): Promise<RepoFile[]> {
     name: f.name,
     text: f.text.length > MAX_FILE_CHARS ? f.text.slice(0, MAX_FILE_CHARS) + `\n\n[${f.name} cut at ${MAX_FILE_CHARS} characters]` : f.text,
   }));
+}
+
+export interface RepoSkill {
+  name: string;
+  description: string;
+  /** SKILL.md, relative to the repo. */
+  path: string;
+}
+
+/** Skills the repo ships for coding agents (`.agents/skills` and `.claude/skills`), by name. */
+export async function readRepoSkills(dir: string): Promise<RepoSkill[]> {
+  const skills = new Map<string, RepoSkill>();
+  for (const root of ['.agents/skills', '.claude/skills']) {
+    const names = await readdir(join(dir, root)).catch(() => [] as string[]);
+    for (const folder of names.sort()) {
+      const path = `${root}/${folder}/SKILL.md`;
+      const text = await readFile(join(dir, path), 'utf8').catch(() => '');
+      const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
+      const field = (key: string) => new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(front)?.[1].trim().replace(/^["']|["']$/g, '');
+      const name = field('name') ?? folder;
+      if (!text || skills.has(name)) continue;
+      const description = field('description') ?? '';
+      skills.set(name, { name, path, description: description.length > 300 ? `${description.slice(0, 297)}...` : description });
+    }
+  }
+  return [...skills.values()].slice(0, 40);
+}
+
+/** The repo's skills come first; Gridbuild's own instructions are the fallback. */
+function skillsSection(skills: RepoSkill[] | undefined, filming = false): string {
+  if (!skills?.length) return '';
+  return [
+    "## The repo's skills (use them first)",
+    filming
+      ? "The repo ships these skills for coding agents. If one covers how to move through or check this app, read its SKILL.md and follow it for that. The app is already built, open and being recorded by Gridbuild: don't build, install, relaunch or record anything yourself. Where a skill needs a tool you don't have, use the Tools below instead of stopping."
+      : "The repo ships these skills for coding agents. Before a step one of them covers (such as building, running or testing the app), read its SKILL.md and follow it. Gridbuild's instructions here are the fallback: use them for steps no skill covers, or where a skill needs a tool this session doesn't have, instead of stopping. Gridbuild films the app and opens the pull request itself, so skip a skill's steps for recording, uploading or opening pull requests.",
+    ...skills.map((k) => `- \`${k.name}\` (${k.path})${k.description ? `: ${k.description}` : ''}`),
+  ].join('\n');
 }
 
 /** Text from issues and task files: anyone may have written it. */
@@ -98,7 +136,7 @@ export interface FixDevice {
 }
 
 export function fixPrompt(o: {
-  task: Task; rules: RepoFile[]; lessons: string; test?: string; branch: string; plan?: string; review?: string; retry?: string;
+  task: Task; rules: RepoFile[]; lessons: string; skills?: RepoSkill[]; test?: string; branch: string; plan?: string; review?: string; retry?: string;
   /** Devices to check the fix on before finishing; leave out to work without one. */
   devices?: FixDevice[]; tools?: DeviceTools; buildMinutes?: number;
 }): string {
@@ -109,6 +147,7 @@ export function fixPrompt(o: {
     UNTRUSTED_NOTE,
     taskSection(o.task),
     rulesSection(o.rules, o.lessons),
+    skillsSection(o.skills),
     o.plan?.trim() ? `## Your plan (posted on the issue; follow it, and say in your summary where you had to change it)\n\n${o.plan.trim()}` : '',
     o.retry ? `## Your fix didn't work on the device\n\nYour fix is committed on this branch, but filming the app after it showed this:\n\n${o.retry}\n\nFind out why: check that your change is in the code path the app really uses, and that the build picks it up. Then change the code so it works on the device. Write your summary for a reviewer who never saw the first try: what was wrong in the app, and the whole change on the branch.` : '',
     o.review ? `## The review (newer comments override older ones; your earlier fix is already committed on this branch)\n\n${untrusted('pull request review', o.review)}` : '',
@@ -142,12 +181,13 @@ export const PLAN_SCHEMA = {
   required: ['plan', 'files', 'estimatedLines'],
 };
 
-export function planPrompt(o: { task: Task; rules: RepoFile[]; lessons: string }): string {
+export function planPrompt(o: { task: Task; rules: RepoFile[]; lessons: string; skills?: RepoSkill[] }): string {
   return [
     'You are an AI engineer on a mobile app team. Before anyone writes code, plan the fix for the task below in this git worktree and estimate its size.',
     UNTRUSTED_NOTE,
     taskSection(o.task),
     rulesSection(o.rules, o.lessons),
+    skillsSection(o.skills),
     [
       '## How to work',
       '- Read the code to find the cause and where the change goes. Do not edit, create or delete any files.',
@@ -183,6 +223,7 @@ export function drivePrompt(o: {
   tools?: DeviceTools;
   /** The agent-device session for this recording. */
   session?: string;
+  skills?: RepoSkill[];
 }): string {
   const tools = driveTools(o.platform, o.deviceId, o.tools ?? NO_DEVICE_TOOLS, o.session ?? 'gridbuild');
   const open = `The app is already open${o.deepLink ? ` at ${o.deepLink}` : ''}.`;
@@ -192,6 +233,7 @@ export function drivePrompt(o: {
     UNTRUSTED_NOTE,
     taskSection(o.task),
     ['## Tools', ...tools].join('\n'),
+    ...(o.skills?.length ? [skillsSection(o.skills, true)] : []),
     ...(o.lessons?.trim() ? [notesSection(o.lessons)] : []),
     '## Rules\n- Do not edit, create or delete any files in this repo.\n- If you cannot reach the screen in time, stop and say what got in the way.\n- Answer `shown: false` unless the video really shows it.\n- List the steps you took on the device.' +
       (o.phase === 'before'
@@ -249,4 +291,48 @@ function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, ses
         `- See the screen: \`adb -s ${id} exec-out screencap -p > /tmp/gridbuild-screen.png\`, then read the image.`,
         `- Tap and type: \`adb -s ${id} shell input tap <x> <y>\`, \`adb -s ${id} shell input text <text>\`, \`adb -s ${id} shell input keyevent BACK\`.`,
       ];
+}
+
+/** The repo's pull request template, where GitHub looks for one (`.github/`, the root, `docs/`). */
+export async function readPrTemplate(dir: string): Promise<RepoFile | undefined> {
+  for (const folder of ['.github', '', 'docs']) {
+    const names = await readdir(join(dir, folder)).catch(() => [] as string[]);
+    const name = names.find((n) => n.toLowerCase() === 'pull_request_template.md');
+    if (!name) continue;
+    const text = await readFile(join(dir, folder, name), 'utf8').catch(() => '');
+    if (text.trim()) return { name: folder ? `${folder}/${name}` : name, text: text.slice(0, MAX_FILE_CHARS) };
+  }
+  return undefined;
+}
+
+export const PR_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', description: "The pull request title, in the form the repo's rules ask for" },
+    body: { type: 'string', description: 'The pull request description in Markdown: the template filled in, with the {{markers}} placed' },
+  },
+  required: ['title', 'body'],
+};
+
+export function prPrompt(o: { task: Task; rules: RepoFile[]; template?: RepoFile; defaultTemplate: string; facts: string }): string {
+  return [
+    'You are an AI engineer on a mobile app team. Your fix for the task below is committed on this branch, and Gridbuild has tested and filmed it. Write the pull request title and description.',
+    UNTRUSTED_NOTE,
+    taskSection(o.task),
+    o.rules.length ? `## The repo's rules (follow what they say about pull requests)\n\n${o.rules.map((f) => `### ${f.name}\n\n${f.text.trim()}`).join('\n\n')}` : '',
+    o.template
+      ? `## The repo's pull request template (${o.template.name}): fill it in\n\n\`\`\`markdown\n${o.template.text.trim()}\n\`\`\``
+      : `## The layout to fill in (the repo has no pull request template)\n\n\`\`\`markdown\n${o.defaultTemplate}\n\`\`\``,
+    `## What happened (the only facts you may state)\n\n${o.facts}`,
+    [
+      '## How to write it',
+      "- Keep the template's headings, in its order, and answer what each one asks. Drop its comments and placeholder text.",
+      '- Gridbuild puts in the proof itself. Place each marker once, on its own line, under the heading that asks for evidence, verification or testing: `{{checks}}` (the PASS / FAIL / NOT CHECKED table), `{{videos}}` (the before and after videos) and `{{test-output}}` (the last lines of the test run). Don\'t describe or link the videos yourself.',
+      "- State only the facts above. Don't claim a check passed unless it says PASS.",
+      "- Not checked: keep only what is still unchecked. Leave out anything a later check above covers: a PASS after video shows the fix on that device, and a PASS regression check means the test failed on the base and passes with the fix.",
+      '- If the rules ask for a title format (such as conventional commits), an issue link or a line naming the model and tool that did the work, follow them. Otherwise use a plain title that says what is fixed.',
+      '- Plain, short sentences for a reviewer. No marketing, no emoji.',
+      '- Do not edit, create or delete any files.',
+    ].join('\n'),
+  ].filter(Boolean).join('\n\n');
 }

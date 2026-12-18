@@ -183,7 +183,7 @@ const prompt = readFileSync(0, 'utf8');
 const model = args[args.indexOf('--model') + 1];
 const schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
 if (args[0] !== 'exec' || !args.includes('--json') || args.at(-1) !== '-' || schema.additionalProperties !== false) process.exit(3);
-appendFileSync(${JSON.stringify(join(state, 'calls.txt'))}, (prompt.includes('plan the fix') ? 'plan ' : 'fix ') + model + '\\n');
+appendFileSync(${JSON.stringify(join(state, 'calls.txt'))}, (prompt.includes('plan the fix') ? 'plan ' : prompt.includes('Write the pull request') ? 'pr ' : 'fix ') + model + '\\n');
 const say = (answer) => {
   console.log(JSON.stringify({ type: 'thread.started', thread_id: 't' }));
   console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } }));
@@ -200,11 +200,11 @@ else {
   writeFileSync(join(state, 'typo.md'), '# Greeting typo\n\nIt says Helo.\n');
   const r = await cli(['once', join(state, 'typo.md'), '--dry-run', '--repo', repo]);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(readFileSync(join(state, 'calls.txt'), 'utf8'), 'plan gpt-big\nfix gpt-fast\n');
+  assert.equal(readFileSync(join(state, 'calls.txt'), 'utf8'), 'plan gpt-big\nfix gpt-fast\npr gpt-fast\n', 'the pull request is written with the write model');
   assert.match(readFileSync(join(state, 'runs', 'file-typo', 'pr.md'), 'utf8'), /## What was wrong\n\nA typo\./);
   const status = await cli(['status', '--repo', repo]);
   assert.match(status.stdout, /gpt-big: cost not reported \(1 run, 2k tokens in, 100 out\)/);
-  assert.match(status.stdout, /gpt-fast: cost not reported \(1 run, 2k tokens in, 100 out\)/);
+  assert.match(status.stdout, /gpt-fast: cost not reported \(2 runs, 4k tokens in, 200 out\)/);
 
   writeFileSync(join(repo, 'gridbuild.json'), JSON.stringify({ ...config, agent: { ...config.agent, allowedModels: ['gpt-big'] } }));
   const refused = await cli(['once', join(state, 'typo.md'), '--dry-run', '--repo', repo]);

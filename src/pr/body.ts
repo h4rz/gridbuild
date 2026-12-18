@@ -1,5 +1,5 @@
-// The pull request title and body. Sections: What was wrong, What changed,
-// How it was tested, Checks, Videos, Devices, Not checked.
+// The pull request title and body. The AI engineer fills in the repo's pull request template (or
+// Gridbuild's own), and Gridbuild puts in the proof; `prBody` is Gridbuild's own body, the fallback.
 import { basename } from 'node:path';
 import type { FixSummary } from '../agent/prompt.ts';
 import { checksSection, devicesSection, type Check } from '../proof/checks.ts';
@@ -31,7 +31,7 @@ const PLATFORMS = [
   ['android', 'Android Emulator'],
 ] as const;
 
-export function prBody(o: {
+export interface BodyInput {
   task: Task;
   summary?: FixSummary;
   tests?: TestResult;
@@ -44,8 +44,10 @@ export function prBody(o: {
   checks?: Check[];
   /** Say plainly that an AI engineer wrote this. On for public repos, whatever `attribution` says. */
   aiAssisted?: boolean;
-}): string {
-  const s = o.summary;
+}
+
+/** Before and after for each platform. */
+function videosBlock(o: BodyInput): string {
   const cell = (platform: string, phase: string) => {
     const v = o.videos.find((x) => x.platform === platform && x.phase === phase);
     if (!v) return 'not recorded';
@@ -53,11 +55,91 @@ export function prBody(o: {
     // No link when its GIF could not be made or published: name the video, which stays on this machine.
     return `${o.links[name] ? gifImage(name, o.links[name]) : `\`${name}\``}${v.attempt ? '<br>(attempt only, see Not checked)' : ''}`;
   };
+  return ['| | Before | After |', '|---|---|---|', ...PLATFORMS.map(([p, name]) => `| ${name} | ${cell(p, 'before')} | ${cell(p, 'after')} |`)].join('\n');
+}
 
-  const tested = [s?.tested?.trim() || 'The AI engineer did not describe its own checks.', '', `Tests: ${testLine(o.tests)}`];
-  if (o.tests?.tail) {
-    tested.push('', `<details><summary>Test output (last lines)</summary>`, '', '```', o.tests.tail.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''), '```', '', '</details>');
+function testOutputBlock(tests?: TestResult): string {
+  if (!tests?.tail) return '';
+  return ['<details><summary>Test output (last lines)</summary>', '', '```', tests.tail.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''), '```', '', '</details>'].join('\n');
+}
+
+function footer(o: Pick<BodyInput, 'task' | 'attribution'>): string {
+  return o.attribution === false
+    ? `Task \`${o.task.id}\`.`
+    : `Opened by [Gridbuild](${GRIDBUILD_URL}) for task \`${o.task.id}\`: a free, open-source AI engineer that reproduces mobile bugs, fixes them and films the fix on iOS and Android, on your own machine.`;
+}
+
+/** Gridbuild's own layout, for repos without a pull request template. The {{markers}} are filled by Gridbuild. */
+export const DEFAULT_PR_TEMPLATE = [
+  'Fixes #<issue number, or leave this line out when there is none>',
+  '## What was wrong',
+  '## What changed',
+  '## How it was tested',
+  '{{test-output}}',
+  '## Checks',
+  '{{checks}}',
+  '## Videos',
+  '{{videos}}',
+  '## Not checked',
+].join('\n\n');
+
+/** The proof only Gridbuild writes: the AI engineer places these markers, never the content. */
+export const PR_MARKERS = ['{{checks}}', '{{videos}}', '{{test-output}}'] as const;
+
+/** Everything the AI engineer may say in the pull request, as plain facts. */
+export function prFacts(o: BodyInput & { agent: string }): string {
+  const s = o.summary;
+  const lines = [
+    o.task.source === 'github' ? `Issue: #${o.task.ref}` : 'Issue: none (the task came from a file), so no "Fixes #" or "Closes #" line.',
+    `What was wrong (the AI engineer's words): ${s?.wrong?.trim() || o.task.title}`,
+    `What changed: ${s?.changed?.trim() || 'no summary given; see the diff'}`,
+    `How the AI engineer tested it: ${s?.tested?.trim() || 'not described'}`,
+    `Tests: ${testLine(o.tests)}`,
+    'Checks Gridbuild ran after the fix (the {{checks}} table shows these):',
+    ...(o.checks ?? []).map((c) => `- ${c.name}: ${c.state}${c.reason ? ` (${c.reason})` : ''}`),
+    'Videos (the {{videos}} block shows them):',
+    ...o.videos.map((v) => `- ${v.platform} ${v.phase}${v.attempt ? ': only an attempt, it does not show the change' : ''}${v.steps?.length ? `; steps: ${v.steps.join('; ')}` : ''}${v.reason ? `; ${v.reason}` : ''}`),
+    "Not checked, as the AI engineer wrote it while fixing (before Gridbuild's checks above ran):",
+    ...[...(s?.notChecked ?? []), ...o.notChecked].map((n) => `- ${n.trim()}`),
+    ...(o.tests && !o.tests.passed ? ['- Tests fail on this branch.'] : []),
+    `Written by: ${o.agent}, run by Gridbuild.`,
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * The AI engineer's filled-in template with the proof put in. A marker it left out goes at the end, so
+ * the proof is always there. Returns undefined when the text is unusable, and Gridbuild writes its own.
+ */
+export function fillPrBody(written: string, o: BodyInput): string | undefined {
+  let body = written.trim().replace(/<!--[\s\S]*?-->/g, '').trim();
+  if (body.length < 40) return undefined;
+  const devices = o.checks ? devicesSection(o.checks, o.links) : '';
+  const parts: Record<(typeof PR_MARKERS)[number], string> = {
+    '{{checks}}': o.checks ? checksSection(o.checks) : `Tests: ${testLine(o.tests)}`,
+    '{{videos}}': [videosBlock(o), devices && `**Devices**\n\n${devices}`].filter(Boolean).join('\n\n'),
+    '{{test-output}}': testOutputBlock(o.tests),
+  };
+  const missing: string[] = [];
+  for (const marker of PR_MARKERS) {
+    if (body.includes(marker)) body = body.split(marker).join(parts[marker]);
+    else if (parts[marker] && marker !== '{{test-output}}') missing.push(parts[marker]);
   }
+  if (o.task.source === 'github' && !new RegExp(`#${o.task.ref}(?!\\d)`).test(body)) body = `Fixes #${o.task.ref}\n\n${body}`;
+  return [
+    ...(o.aiAssisted ? [AI_DISCLOSURE] : []),
+    body.replace(/\n{3,}/g, '\n\n'),
+    ...missing,
+    '---',
+    footer(o),
+  ].join('\n\n');
+}
+
+export function prBody(o: BodyInput): string {
+  const s = o.summary;
+  const tested = [s?.tested?.trim() || 'The AI engineer did not describe its own checks.', '', `Tests: ${testLine(o.tests)}`];
+  const output = testOutputBlock(o.tests);
+  if (output) tested.push('', output);
 
   const notChecked = [...(s?.notChecked ?? []), ...o.notChecked].map((n) => n.trim()).filter(Boolean);
   if (o.tests && !o.tests.passed) notChecked.unshift('Tests fail on this branch; see How it was tested.');
@@ -73,11 +155,11 @@ export function prBody(o: {
     tested.join('\n'),
     ...(o.checks ? ['## Checks', checksSection(o.checks)] : []),
     '## Videos',
-    ['| | Before | After |', '|---|---|---|', ...PLATFORMS.map(([p, name]) => `| ${name} | ${cell(p, 'before')} | ${cell(p, 'after')} |`)].join('\n'),
+    videosBlock(o),
     ...(o.checks && devicesSection(o.checks, o.links) ? ['## Devices', devicesSection(o.checks, o.links)] : []),
     '## Not checked',
     notChecked.length ? notChecked.map((n) => `- ${n}`).join('\n') : '- Nothing the AI engineer knows of.',
     '---',
-    o.attribution === false ? `Task \`${o.task.id}\`.` : `Opened by [Gridbuild](${GRIDBUILD_URL}) for task \`${o.task.id}\`: a free, open-source AI engineer that reproduces mobile bugs, fixes them and films the fix on iOS and Android, on your own machine.`,
+    footer(o),
   ].filter(Boolean).join('\n\n');
 }

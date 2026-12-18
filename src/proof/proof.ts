@@ -3,7 +3,7 @@
 // within a time limit. An optional deep link opens the app on the right screen first.
 import { mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { DRIVE_SCHEMA, drivePrompt } from '../agent/prompt.ts';
+import { DRIVE_SCHEMA, drivePrompt, readRepoSkills } from '../agent/prompt.ts';
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
 import { redact, writePrivate } from '../redact.ts';
@@ -119,6 +119,7 @@ export async function recordPhase(
           lessons: await ctx.lessons?.read(o.worktree),
           tools,
           session,
+          skills: await readRepoSkills(o.worktree),
         });
         // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
         const result = await ctx.agent.run({ prompt, cwd: o.worktree, timeoutMs: (ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA });

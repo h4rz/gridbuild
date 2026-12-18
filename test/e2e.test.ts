@@ -37,7 +37,7 @@ test('dry run: worktree branch, PR body with checks, and the proof folder', asyn
 
   // The AI engineer drove each device once per phase, planned, got the repo rules, and the deep link opened.
   const steps = (await r.deps.activity.read()).filter((e) => e.type === 'agent.finished').map((e) => e.step);
-  assert.deepEqual(steps, ['drive-ios-before', 'drive-android-before', 'plan', 'fix', 'drive-ios-after', 'drive-android-after']);
+  assert.deepEqual(steps, ['drive-ios-before', 'drive-android-before', 'plan', 'fix', 'drive-ios-after', 'drive-android-after', 'write-pr']);
   assert.match(r.agent.jobs.find((j) => j.prompt.includes('Fix the task'))?.prompt ?? '', /Keep changes small/);
 
   // The task is remembered as done.

@@ -167,5 +167,5 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   assert.match(body, /iOS Simulator: no `proof\.ios\.run` command/);
   const status = await cli(['status', '--repo', repo]);
   assert.match(status.stdout, /1 done/);
-  assert.match(status.stdout, /AI spend: \$0\.12 over 2 AI engineer runs/);
+  assert.match(status.stdout, /AI spend: \$0\.12 over 3 AI engineer runs/);
 });

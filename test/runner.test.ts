@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
-import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
+import { DRIVE_SCHEMA, FIX_SCHEMA, PR_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
 import { parseConfig } from '../src/config.ts';
 import { fileLessons } from '../src/lessons.ts';
 import type { PrHost } from '../src/pr/host.ts';
@@ -121,7 +121,7 @@ test('runner: films "before" from the base commit in its own worktree, saves eac
   const jobs = agent.jobs.length;
   const pr = await runOnce(deps, 'github-3');
   assert.equal(pr?.url, 'https://github.com/example/app/pull/2');
-  assert.equal(agent.jobs.length, jobs, 'no new fix and no new filming on resume');
+  assert.deepEqual(agent.jobs.slice(jobs).map((j) => j.schema), [PR_SCHEMA], 'no new fix and no new filming on resume, only the pull request text');
   assert.deepEqual(pushes, ['gridbuild/github-3'], 'pushed once');
   assert.equal(JSON.parse(readFileSync(progressFile, 'utf8')).phase, 'pr-opened');
 

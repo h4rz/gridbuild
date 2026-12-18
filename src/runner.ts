@@ -5,12 +5,12 @@ import { verifyRegression, regressionCheck, parseRegression, restoreRegression }
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
-import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, readRepoRules, type FixDevice, type FixSummary, type Plan } from './agent/prompt.ts';
+import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, PR_SCHEMA, prPrompt, readPrTemplate, readRepoRules, readRepoSkills, type FixDevice, type FixSummary, type Plan } from './agent/prompt.ts';
 import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
 import { firstLine, type Exec } from './exec.ts';
 import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
-import { prBody, prTitle, taskTrailer } from './pr/body.ts';
+import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer, type BodyInput } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
@@ -138,7 +138,7 @@ function notReproduced(before: Filmed): boolean {
 
 /** Asks the AI engineer for a plan and a size estimate, without changing any files. */
 async function makePlan(d: RunnerDeps, task: Task, worktree: string, runDir: string, timeoutMs = d.config.agent.minutes * 60_000): Promise<PlanRecord> {
-  const prompt = planPrompt({ task, rules: await readRepoRules(worktree), lessons: await d.lessons.read(worktree) });
+  const prompt = planPrompt({ task, rules: await readRepoRules(worktree), lessons: await d.lessons.read(worktree), skills: await readRepoSkills(worktree) });
   await d.activity.log('agent.started', { task: task.id, step: 'plan', agent: d.agent.name });
   const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs, schema: PLAN_SCHEMA, model: d.config.agent.models.plan });
   await writePrivate(join(runDir, 'plan.txt'), result.text || result.error || '');
@@ -175,6 +175,30 @@ function planNote(d: RunnerDeps, task: Task, plan: PlanRecord): string {
  * Publishes a GIF of each video, so it plays inline on GitHub; the full videos stay on this machine.
  * The links are keyed by the video's file name. A video ffmpeg can't convert gets no link.
  */
+/**
+ * The AI engineer fills in the repo's pull request template (Gridbuild's own when there is none) from what
+ * happened, and Gridbuild puts in the proof. Undefined when that fails: Gridbuild then writes its own body.
+ */
+async function writePullRequest(d: RunnerDeps, worktree: string, input: BodyInput): Promise<{ title: string; body: string } | undefined> {
+  const { task } = input;
+  const models = d.config.agent.models;
+  const agent = `${d.agent.name === 'codex' ? 'Codex CLI' : 'Claude Code'}${models.plan || models.write ? ` (${[...new Set([models.plan, models.write].filter(Boolean))].join(', ')})` : ''}`;
+  try {
+    const prompt = prPrompt({ task, rules: await readRepoRules(worktree), template: await readPrTemplate(worktree), defaultTemplate: DEFAULT_PR_TEMPLATE, facts: prFacts({ ...input, agent }) });
+    await d.activity.log('agent.started', { task: task.id, step: 'write-pr', agent: d.agent.name });
+    const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs: 10 * 60_000, schema: PR_SCHEMA });
+    await d.activity.log('agent.finished', agentEvent(task.id, 'write-pr', result));
+    const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { title?: unknown; body?: unknown };
+    const body = result.ok && typeof data.body === 'string' ? fillPrBody(data.body, input) : undefined;
+    if (!body) return undefined;
+    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().replace(/\s+/g, ' ').slice(0, 120) : prTitle(task);
+    return { title, body: redact(body) };
+  } catch (err) {
+    await d.activity.log('pr.write-failed', { task: task.id, error: message(err) });
+    return undefined;
+  }
+}
+
 /** GIFs of the videos, published by the host. Returns video file name -> link. */
 export async function publishGifs(d: RunnerDeps, taskId: string, videos: string[]): Promise<Record<string, string>> {
   const gifs: [string, string][] = [];
@@ -346,6 +370,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         const prompt = fixPrompt({
           task,
           rules: await readRepoRules(wt.path),
+          skills: await readRepoSkills(wt.path),
           lessons: await d.lessons.read(wt.path),
           test: config.test,
           branch: wt.branch,
@@ -402,7 +427,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await persist();
       const devices = await fixDevices(d, task, `fix-again-${p.retries}`);
       const prompt = fixPrompt({
-        task, rules: await readRepoRules(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
+        task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
         plan: p.plan?.plan, retry: seen.join('\n'), devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
       });
       await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
@@ -439,7 +464,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         p.links = await publishGifs(d, task.id, [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])]);
         await persist();
       }
-      const body = redact(prBody({
+      const input: BodyInput = {
         task,
         summary: p.summary,
         tests: p.tests,
@@ -449,9 +474,10 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         attribution: d.config.pr.attribution,
         aiAssisted: !!config.publicRepo,
         checks,
-      }));
+      };
+      const written = await writePullRequest(d, wt.path, input);
       const tests = p.tests;
-      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: prTitle(task), body, draft: !!config.publicRepo?.draft || (!!tests && !tests.passed), labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
+      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: written?.title ?? prTitle(task), body: written?.body ?? redact(prBody(input)), draft: !!config.publicRepo?.draft || (!!tests && !tests.passed), labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
       await save('pr-opened', { pr });
       await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });
     }

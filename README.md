@@ -47,9 +47,9 @@ You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file
 1. Makes a fresh git worktree on a `gridbuild/<task>` branch.
 2. Films the app before the fix while the coding agent tries to make the bug happen. If it can't, it stops and says on the issue what it tried.
 3. Asks the coding agent for a plan and a size estimate. A big change waits for you to approve the plan.
-4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`.
+4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`, and using the skills your repo ships in `.agents/skills` or `.claude/skills` before its own way of working.
 5. Runs your tests and films the app again after the fix.
-6. Opens a pull request with what was wrong, what changed, how it was tested, before and after GIFs that play right in the pull request, and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
+6. Opens a pull request written to your repo's pull request template and contributing rules (or, without a template, with what was wrong, what changed and how it was tested), with before and after GIFs that play right in the pull request and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
 
 The coding agent reads the issue's comments too, so a later decision in the thread counts. If someone already has an open pull request for the issue, Gridbuild stops before doing anything. It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
 

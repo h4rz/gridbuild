@@ -5,7 +5,7 @@
 // Several Macs can watch one repo. An issue is claimed by creating its branch, gridbuild/github-<n>,
 // on GitHub: creating a branch that exists fails, so only one Mac gets each issue.
 import { join } from 'node:path';
-import { FIX_SCHEMA, fixPrompt, readRepoRules } from './agent/prompt.ts';
+import { FIX_SCHEMA, fixPrompt, readRepoRules, readRepoSkills } from './agent/prompt.ts';
 import { checkApprovals } from './approval.ts';
 import { checkBusy } from './busy.ts';
 import { firstLine, type RunResult } from './exec.ts';
@@ -264,7 +264,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     const budget = taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: taskSpend(await activity.read(), task.id) });
     const capHit = budget.hit();
     if (capHit) throw new Error(capHit);
-    const prompt = fixPrompt({ task, rules: await readRepoRules(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch, review: r.feedback });
+    const prompt = fixPrompt({ task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch, review: r.feedback });
     await activity.log('agent.started', { task: task.id, step: 'review', agent: d.agent.name });
     const result = await budget.agent.run({ prompt, cwd: wt.path, timeoutMs: config.agent.minutes * 60_000, schema: FIX_SCHEMA });
     await writePrivate(join(runDir, `review-${r.round}.txt`), result.text || result.error || '');
