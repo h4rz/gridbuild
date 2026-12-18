@@ -156,7 +156,9 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
         async stop() {
           const r = await proc.stop('SIGINT');
           if (r.code !== 0 && !/Wrote video/i.test(r.stderr + r.stdout)) {
-            throw new Error(`iOS recording failed: ${firstLine(r.stderr) || `exit code ${r.code}`}`);
+            // simctl starts with a "Note:" about the display; the line that matters comes after it.
+            const why = (r.stderr + r.stdout).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('Note:')).pop();
+            throw new Error(`iOS recording failed: ${why || `exit code ${r.code}`}`);
           }
         },
       };

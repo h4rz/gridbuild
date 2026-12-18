@@ -15,12 +15,12 @@ const SIMS = JSON.stringify({
   },
 });
 
-function fakeStart(output = '') {
+function fakeStart(output = '', code = 0) {
   const started: { cmd: string; args: string[] }[] = [];
   const stopped: string[] = [];
   const start = (cmd: string, args: string[]): Proc => {
     started.push({ cmd, args });
-    const result = { code: 0, stdout: '', stderr: output, timedOut: false };
+    const result = { code, stdout: '', stderr: output, timedOut: false };
     return { output: () => output, done: Promise.resolve(result), stop: async (signal = 'SIGINT') => { stopped.push(signal); return result; } };
   };
   return { start, started, stopped };
@@ -90,4 +90,10 @@ test('android: uses ANDROID_HOME tools, finds a running emulator, and records wi
   assert.ok(!exec.calls.some((c) => c.args.includes('pkill')), 'never stops recordings it did not start');
   const pulled = exec.calls.find((c) => c.args[2] === 'pull');
   assert.equal(pulled?.args[4], '/tmp/android-after.mp4');
+});
+
+test('ios: a failed recording says why, not the display note simctl prints first', async () => {
+  const { start } = fakeStart('Note: No display specified. Defaulting to display: X\nRecording started\nError: the device was shut down', 1);
+  const rec = await iosSimulator({ platform: 'darwin', exec: fakeExec(() => ({ stdout: SIMS })), start }).record('AAA', '/tmp/x.mp4');
+  await assert.rejects(rec.stop(), /^Error: iOS recording failed: Error: the device was shut down$/);
 });
