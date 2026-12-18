@@ -123,6 +123,10 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
       if (!v) return { name: 'GitHub CLI', status: 'problem', detail: 'not found. Install it from https://cli.github.com, then run `gh auth login`.' };
       // `gh auth token` reads the local keychain only; the token is never printed.
       const auth = await exec('gh', ['auth', 'token'], { timeoutMs: 15_000 });
+      // `--attach`, which puts the GIFs on pull requests in your own repo, came in gh 2.99.
+      const [major = 0, minor = 0] = (/(\d+)\.(\d+)/.exec(v) ?? []).slice(1).map(Number);
+      const attaches = major > 2 || (major === 2 && minor >= 99);
+      if (auth.code === 0 && !attaches) return { name: 'GitHub CLI', status: 'warn', detail: `${v}, signed in, but too old to attach the GIFs to pull requests in your own repo. Update it to 2.99 or newer (\`brew upgrade gh\`).` };
       return auth.code === 0
         ? { name: 'GitHub CLI', status: 'ok', detail: `${v}, signed in` }
         : { name: 'GitHub CLI', status: 'problem', detail: `${v}, but not signed in. Run \`gh auth login\`.` };
@@ -198,7 +202,7 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
       if (!repo) return { name: 'GitHub repo', status: 'skip', detail: 'pull requests go to the repo behind origin' };
       const { problem, fork } = await checkRepo(exec, o.repoDir, repo);
       if (problem) return { name: 'GitHub repo', status: 'problem', detail: problem };
-      return { name: 'GitHub repo', status: 'ok', detail: fork ? `${repo}, through your fork ${fork.fork}: draft pull requests, with the GIFs kept in your fork` : `${repo}, the same as origin` };
+      return { name: 'GitHub repo', status: 'ok', detail: fork ? `${repo}, through your fork ${fork.fork}: draft pull requests, with the GIFs on your fork's gridbuild-proof branch` : `${repo}, the same as origin` };
     })(),
 
     (async () => {

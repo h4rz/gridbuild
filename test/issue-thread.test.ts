@@ -1,10 +1,13 @@
 // What the AI engineer reads from an issue (its comments too), and stopping when someone already has a PR for it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { parseConfig } from '../src/config.ts';
 import { githubSource, issueToTask } from '../src/github.ts';
 import { fileLessons } from '../src/lessons.ts';
+import { gifImage } from '../src/proof/gif.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
 import type { PrHost } from '../src/pr/host.ts';
@@ -53,4 +56,13 @@ test('once stops before any work when another open PR already fixes the issue', 
   await assert.rejects(runOnce(deps, '5'), /issues\/5 already has an open pull request: https:\/\/github\.com\/example\/app\/pull\/9\. Gridbuild won't open a second one\./);
   assert.equal(agent.jobs.length, 0);
   assert.equal((await deps.queue.list()).length, 0, 'nothing queued');
+});
+
+test('issue note: GIFs on this machine are attached with gh, links are left as they are', async () => {
+  const exec = fakeExec((cmd) => (cmd === 'gh' ? { stdout: '' } : undefined));
+  const gif = join(tempDir(), 'ios-before.gif');
+  writeFileSync(gif, 'gif');
+  const source = githubSource({ repoDir: '/repo', repo: 'example/app', exec });
+  await source.report!({ id: 'github-5', source: 'github', ref: '5', title: 't', body: 'b' }, `Tried.\n\n${gifImage('ios-before.gif', gif)} ${gifImage('a.gif', 'https://x/a.gif')}`);
+  assert.deepEqual(exec.calls[0].args.slice(-2), ['--attach', gif]);
 });

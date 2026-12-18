@@ -80,7 +80,7 @@ The coding agent reads the issue's comments too, so a later decision in the thre
 - **Lessons:** `lessons.max` (default 30) caps Gridbuild's own notes. See [When it can't reproduce the bug](#when-it-cant-reproduce-the-bug).
 - **Attribution:** each pull request ends with "Opened by Gridbuild" and each commit with "Gridbuild task <id>". Set `"pr": { "attribution": false }` to leave the name out.
 
-Each recording becomes a GIF (with `ffmpeg`) on a separate `gridbuild-proof` branch of your repo, or of your fork, and the pull request shows it inline, so nothing shows up in the fix and nothing is added to anyone else's repo. The full videos stay in the task's run folder. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
+Each recording becomes a GIF (with `ffmpeg`) that `gh` attaches to the pull request, like a file you drag into it, so it plays inline and is stored in no repo. From a fork, where you can't attach files, the GIFs go on a `gridbuild-proof` branch of your fork instead, never upstream. The full videos stay in the task's run folder. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
 
 Stop Gridbuild mid-task with Ctrl-C, and the next `gridbuild once` carries on from the last finished step without fixing or filming again. If it was stopped in the middle of a fix, Gridbuild leaves the half-done changes alone and marks the task as needing attention; `gridbuild status` says where they are.
 
@@ -190,7 +190,7 @@ cd app
 Then set `"github": { "repo": "owner/app" }` in `gridbuild.json`. Gridbuild reads the issue from `owner/app`, branches from its latest code, pushes to your fork, and opens the pull request on `owner/app` from there. Because the pull request carries your name in someone else's repo, you stay in charge of it:
 
 - **Always a draft.** You check the diff and mark it ready for review yourself.
-- **GIFs stay in your fork.** They go on the `gridbuild-proof` branch of your fork and show inline in the pull request; nothing is uploaded to the other repo.
+- **GIFs stay in your fork.** GitHub only lets people with write access attach files, so the GIFs go on the `gridbuild-proof` branch of your fork and show inline in the pull request; nothing is added to the other repo.
 - **Nothing is posted for you.** Notes such as a plan waiting for approval or a bug it couldn't reproduce stay in the task's run folder instead of going on the issue. No labels are added.
 - **Their limit on open pull requests.** The cap (`publicRepo.maxOpenPrs`, 3 by default) counts every pull request you have open there, not only Gridbuild's.
 
@@ -248,7 +248,7 @@ You need a JDK 17 or newer, the Android SDK (platform-tools, emulator, build too
 - A Mac with Xcode and the iOS Simulator (or Linux, for [Android only](#linux-android-only))
 - Android Studio with an emulator, for Android apps
 - [Claude Code](https://code.claude.com/docs) or the [Codex CLI](https://developers.openai.com/codex), signed in with your own account
-- [GitHub CLI](https://cli.github.com) (`gh`), signed in
+- [GitHub CLI](https://cli.github.com) (`gh`) 2.99 or newer, signed in
 - [ffmpeg](https://ffmpeg.org), to turn the recordings into GIFs (`brew install ffmpeg`)
 - [agent-device](https://github.com/callstack/agent-device), recommended, so the coding agent can tap through your app (see [Tapping through the app](#tapping-through-the-app))
 

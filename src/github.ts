@@ -3,6 +3,7 @@
 // approval.allowedUsers): the approval label, or an `approve` reply.
 import { firstLine, run, type Exec } from './exec.ts';
 import type { Source, Task } from './types.ts';
+import { attachArgs } from './proof/gif.ts';
 
 const FIELDS = 'number,title,body,url,labels,comments';
 /** The newest comments the AI engineer reads, each cut to a length that keeps the prompt small. */
@@ -135,7 +136,7 @@ export function githubSource(opts: { repoDir: string; repo?: string; allowedUser
     },
     // Only notes a person must read (a plan, a bug it could not reproduce): the PR already links the issue.
     async report(task, message) {
-      const r = await exec('gh', ['issue', 'comment', task.ref, '--repo', await repoName(), '--body-file', '-'], { cwd: opts.repoDir, timeoutMs: 60_000, input: message });
+      const r = await exec('gh', ['issue', 'comment', task.ref, '--repo', await repoName(), '--body-file', '-', ...attachArgs(message)], { cwd: opts.repoDir, timeoutMs: 300_000, input: message });
       if (r.code !== 0) throw new Error(`gh issue comment failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`);
     },
     async approval(task, since) {

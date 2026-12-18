@@ -7,6 +7,7 @@ import type { PullRequest, Task } from '../types.ts';
 import { AI_LABEL_DESCRIPTION } from '../public-repo.ts';
 import { resolveRepo, type Fork } from '../github.ts';
 import { branchFor } from '../worktree.ts';
+import { attachArgs } from '../proof/gif.ts';
 
 export interface OpenRequest {
   task: Task;
@@ -22,7 +23,7 @@ export interface OpenRequest {
 }
 
 export interface PrHost {
-  /** Puts proof files where the PR body can link to them. Returns file name -> link. */
+  /** Puts proof files where the PR body can show them. Returns file name -> link (a local path when `gh --attach` uploads it). */
   publishProof(taskId: string, files: string[]): Promise<Record<string, string>>;
   /** Opens the PR for a pushed branch, or returns the one already open for it (in any state). */
   open(req: OpenRequest): Promise<PullRequest>;
@@ -34,13 +35,15 @@ export interface PrHost {
   openPrs?(): Promise<number>;
 }
 
-/** Videos live on this branch, never in the fix diff. */
+/** From a fork, the GIFs live on this branch of the fork, never in the fix diff. */
 export const PROOF_BRANCH = 'gridbuild-proof';
 
 /**
- * With `fork`, the branch is in your fork and the pull request goes to the upstream repo, always as a
- * draft, with no labels (you can't add them there). The GIFs go on the proof branch in your fork, never
- * upstream. You check the diff and mark it ready yourself.
+ * In your own repo, the GIFs are attached to the pull request with `gh --attach` (stored by GitHub like a
+ * file dragged into the page, in no repo). With `fork`, the branch is in your fork and the pull request
+ * goes to the upstream repo, always as a draft, with no labels: you can't add labels or attach files
+ * there, so the GIFs go on the proof branch of your fork, never upstream. You check the diff and mark
+ * it ready yourself.
  */
 export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir: string; repo?: string; publicRepo?: boolean; fork?: Fork; exec?: Exec }): PrHost {
   const exec = opts.exec ?? run;
@@ -80,8 +83,10 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
   return {
     async publishProof(taskId, files) {
       if (!files.length) return {};
-      // `origin` is your repo, or your fork when contributing upstream: nothing is ever added to someone else's repo.
-      repoUrl ??= await gh(['repo', 'view', fork?.fork ?? (await repo()), '--json', 'url', '--jq', '.url']);
+      // In your own repo the PR body shows the local files and `open` attaches them.
+      if (!fork) return Object.fromEntries(files.map((f) => [basename(f), f]));
+      // `origin` is your fork: nothing is ever added to someone else's repo.
+      repoUrl ??= await gh(['repo', 'view', fork.fork, '--json', 'url', '--jq', '.url']);
       // Commit the files onto the proof branch with a private index, without touching any checkout.
       const localRef = 'refs/gridbuild/proof';
       const fetched = await exec('git', ['fetch', 'origin', `+refs/heads/${PROOF_BRANCH}:${localRef}`], { cwd: opts.repoDir, timeoutMs: 120_000 });
@@ -121,11 +126,11 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       await writeFile(bodyFile, req.body);
       if (existing[0]?.url) {
         // Refresh the description, so proof filmed after a resume shows up on the PR.
-        await gh(['pr', 'edit', String(existing[0].number), '--repo', target, '--body-file', bodyFile, ...labels.flatMap((l) => ['--add-label', l])]);
+        await gh(['pr', 'edit', String(existing[0].number), '--repo', target, '--body-file', bodyFile, ...attachArgs(req.body), ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
         return toPr(existing[0].url, existing[0].number);
       }
       const head = fork ? `${fork.owner}:${req.branch}` : req.branch;
-      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', req.title, '--body-file', bodyFile, ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])]);
+      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', req.title, '--body-file', bodyFile, ...attachArgs(req.body), ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])], { timeoutMs: 300_000 });
       const url = out.split('\n').reverse().find((l) => l.startsWith('https://'));
       if (!url) throw new Error(`gh pr create gave no URL: ${firstLine(out)}`);
       const pr = toPr(url);

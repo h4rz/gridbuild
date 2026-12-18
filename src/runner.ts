@@ -175,7 +175,8 @@ function planNote(d: RunnerDeps, task: Task, plan: PlanRecord): string {
  * Publishes a GIF of each video, so it plays inline on GitHub; the full videos stay on this machine.
  * The links are keyed by the video's file name. A video ffmpeg can't convert gets no link.
  */
-async function publishGifs(d: RunnerDeps, taskId: string, videos: string[]): Promise<Record<string, string>> {
+/** GIFs of the videos, published by the host. Returns video file name -> link. */
+export async function publishGifs(d: RunnerDeps, taskId: string, videos: string[]): Promise<Record<string, string>> {
   const gifs: [string, string][] = [];
   for (const video of videos) {
     try {

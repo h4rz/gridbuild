@@ -17,7 +17,17 @@ export async function toGif(exec: Exec, video: string): Promise<string> {
   return gif;
 }
 
-/** A published GIF in a pull request or issue: shown inline, small enough to sit in a table cell. */
+/** A GIF in a pull request or issue, as markdown, so `gh --attach` can swap a local path for the uploaded file. */
 export function gifImage(name: string, url: string): string {
-  return `<img src="${url}" width="270" alt="${name.replace(/\.[^.]+$/, '')}">`;
+  return `![${name.replace(/\.[^.]+$/, '')}](${/\s/.test(url) ? `<${url}>` : url})`;
+}
+
+/**
+ * `--attach` for each GIF the text shows from this machine (an absolute path that exists). gh uploads it
+ * to GitHub like a file dragged into the page and puts its link in place of the path; no repo stores it.
+ */
+export function attachArgs(text: string): string[] {
+  const files = new Set<string>();
+  for (const m of text.matchAll(/!\[[^\]]*\]\(<?(\/[^)>]+?)>?\)/g)) if (existsSync(m[1])) files.add(m[1]);
+  return [...files].flatMap((f) => ['--attach', f]);
 }

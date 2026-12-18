@@ -142,7 +142,7 @@ test('runner: from a fork, notes stay on this machine and the GIFs are shown in 
   };
   assert.ok(await runOnce(deps, '5'));
   assert.ok(published.length && published.every((f) => f.endsWith('.gif')), 'only GIFs are published');
-  assert.match(opened[0].body, /<img src="https:\/\/github\.com\/me\/app\/blob\/gridbuild-proof\/android-before\.gif\?raw=true"/);
+  assert.match(opened[0].body, /!\[android-before\]\(https:\/\/github\.com\/me\/app\/blob\/gridbuild-proof\/android-before\.gif\?raw=true\)/);
   assert.equal(posted.length, 0, 'nothing posted on the upstream issue');
 
   // A note a person must read (here a spending cap) is saved in the run folder instead.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { prBody, prTitle, taskTrailer } from '../src/pr/body.ts';
+import { gifImage } from '../src/proof/gif.ts';
 import { githubHost, PROOF_BRANCH } from '../src/pr/host.ts';
 import { branchFor, commitCode, createWorktree } from '../src/worktree.ts';
 import { fakeExec, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
@@ -26,7 +27,7 @@ test('body: has every section, the video links, test results and what was not ch
   assert.match(body, /^Fixes #14/);
   assert.match(body, /`npm test` passed\./);
   assert.match(body, /42 passing/);
-  assert.match(body, /\| iOS Simulator \| <img src="https:\/\/l\/ios-before\.mp4" width="270" alt="ios-before"> \| <img src="https:\/\/l\/ios-after\.mp4"/);
+  assert.match(body, /\| iOS Simulator \| !\[ios-before\]\(https:\/\/l\/ios-before\.mp4\) \| !\[ios-after\]\(https:\/\/l\/ios-after\.mp4\)/);
   assert.match(body, /\| Android Emulator \| not recorded \| not recorded \|/);
   assert.match(body, /- Slow networks\n- Android Emulator before video/);
   assert.equal(prTitle({ ...task, title: 'x'.repeat(150) }).length, 100);
@@ -70,7 +71,7 @@ test('worktree: a reused worktree must belong to this repo and be on the task br
   await assert.rejects(createWorktree(exec, { repoDir: repo, stateDir: state, taskId: 'github-1', baseRef: 'main' }), /is on branch something-else, not gridbuild\/github-1/);
 });
 
-test('github host: proof goes to the gridbuild-proof branch, never the fix branch, then the PR opens', async () => {
+test('github host: in your own repo the GIFs are attached with gh, never pushed, then the PR opens', async () => {
   const remote = tempDir('gridbuild-remote-');
   await gitIn(remote, 'init', '-q', '--bare', '-b', 'main');
   const repo = await fixtureRepo({ 'a.txt': 'one\n' });
@@ -80,7 +81,6 @@ test('github host: proof goes to the gridbuild-proof branch, never the fix branc
   let created = '[]';
   const exec = gitAndFakes((cmd, args) => {
     if (cmd !== 'gh') return undefined;
-    if (args[0] === 'repo') return { stdout: 'https://github.com/example/app\n' };
     if (args[0] === 'pr' && args[1] === 'list') return { stdout: created };
     if (args[0] === 'pr' && args[1] === 'create') {
       created = JSON.stringify([{ url: 'https://github.com/example/app/pull/7', number: 7 }]);
@@ -93,21 +93,19 @@ test('github host: proof goes to the gridbuild-proof branch, never the fix branc
   writeFiles(wt.path, { 'a.txt': 'fixed\n' });
   await commitCode(exec, wt.path, 'Fix');
   const proofDir = join(state, 'runs', 'github-14', 'proof');
-  writeFiles(proofDir, { 'ios-before.mp4': 'video-1', 'ios-after.mp4': 'video-2' });
+  writeFiles(proofDir, { 'ios-before.gif': 'gif-1', 'ios-after.gif': 'gif-2' });
+  const before = join(proofDir, 'ios-before.gif');
+  const after = join(proofDir, 'ios-after.gif');
 
-  // The fake remote is a local folder, so name the GitHub repo explicitly.
-  await assert.rejects(githubHost({ repoDir: repo, baseBranch: 'main', stateDir: state, exec }).publishProof('x', [join(proofDir, 'ios-before.mp4')]), /Set "github.repo"/);
   const host = githubHost({ repoDir: repo, baseBranch: 'main', stateDir: state, repo: 'example/app', exec });
-  const links = await host.publishProof('github-14', [join(proofDir, 'ios-before.mp4'), join(proofDir, 'ios-after.mp4')]);
-  assert.equal(links['ios-after.mp4'], `https://github.com/example/app/blob/${PROOF_BRANCH}/github-14/ios-after.mp4?raw=true`);
-  assert.equal(await gitIn(remote, 'ls-tree', '-r', '--name-only', PROOF_BRANCH), 'github-14/ios-after.mp4\ngithub-14/ios-before.mp4');
-  // A second task adds to the proof branch instead of replacing it.
-  writeFiles(proofDir, { 'x.mp4': 'video-3' });
-  await host.publishProof('github-15', [join(proofDir, 'x.mp4')]);
-  assert.equal((await gitIn(remote, 'ls-tree', '-r', '--name-only', PROOF_BRANCH)).split('\n').length, 3);
+  assert.deepEqual(await host.publishProof('github-14', [before, after]), { 'ios-before.gif': before, 'ios-after.gif': after });
+  assert.equal(await gitIn(remote, 'branch', '--list', PROOF_BRANCH), '', 'nothing stored in the repo');
 
   await host.push({ branch: wt.branch, worktree: wt.path });
-  const req = { task, branch: wt.branch, worktree: wt.path, title: 'Settings crash', body: 'Body', draft: true, runDir: join(state, 'runs', 'github-14') };
+  const body = `Body\n\n${gifImage('ios-before.gif', before)} ${gifImage('ios-after.gif', after)} ${gifImage('gone.gif', join(proofDir, 'gone.gif'))}`;
+  const req = { task, branch: wt.branch, worktree: wt.path, title: 'Settings crash', body, draft: true, runDir: join(state, 'runs', 'github-14') };
+  // The fake remote is a local folder, so the GitHub repo must be named.
+  await assert.rejects(githubHost({ repoDir: repo, baseBranch: 'main', stateDir: state, exec }).open(req), /Set "github.repo"/);
   const pr = await host.open(req);
   assert.deepEqual([pr.url, pr.number], ['https://github.com/example/app/pull/7', 7]);
   // After a restart, the same branch finds the same PR instead of opening a second one.
@@ -122,8 +120,9 @@ test('github host: proof goes to the gridbuild-proof branch, never the fix branc
   const create = exec.calls.find((c) => c.args[1] === 'create');
   assert.deepEqual(create?.args.slice(0, 8), ['pr', 'create', '--repo', 'example/app', '--base', 'main', '--head', 'gridbuild/github-14']);
   assert.ok(create?.args.includes('--draft'));
-  assert.equal(readFileSync(join(state, 'runs', 'github-14', 'pr-body.md'), 'utf8'), 'Body');
-  assert.ok(!existsSync(join(state, 'proof-index-github-14')));
+  // gh uploads each GIF the body shows and puts its link in place of the path; a missing file is left alone.
+  for (const c of [create, edit]) assert.deepEqual(c?.args.flatMap((a, i) => (c.args[i - 1] === '--attach' ? [a] : [])), [before, after]);
+  assert.equal(readFileSync(join(state, 'runs', 'github-14', 'pr-body.md'), 'utf8'), body);
 });
 
 test('body: names and links Gridbuild by default, and leaves it out when attribution is off', () => {
