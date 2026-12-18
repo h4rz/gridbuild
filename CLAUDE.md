@@ -19,7 +19,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/exec.ts`: runs every outside command with a timeout, killing its whole process group.
 - `src/doctor.ts`: `gridbuild doctor`, all checks in parallel, each with a timeout; on Linux it checks Java and the Android build tools, and skips Xcode and iOS.
 - `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
-- `src/github.ts`: one GitHub issue for `once`, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts with the videos attached by hand).
+- `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts with the videos attached by hand).
 - `src/worktree.ts`: one git worktree per task on `gridbuild/<task id>`, kept in the state folder, and the commits.
 - `src/queue.ts`: the tasks on this machine and their state (`queue.json`), and the state folder's lock.
 - `src/state-file.ts`: JSON files in the state folder, written whole (temporary file, then rename) and read with a clear error when damaged.

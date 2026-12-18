@@ -4,7 +4,10 @@
 import { firstLine, run, type Exec } from './exec.ts';
 import type { Source, Task } from './types.ts';
 
-const FIELDS = 'number,title,body,url,labels';
+const FIELDS = 'number,title,body,url,labels,comments';
+/** The newest comments the AI engineer reads, each cut to a length that keeps the prompt small. */
+const MAX_COMMENTS = 30;
+const MAX_COMMENT_CHARS = 2_000;
 const WRITE_ROLES = new Set(['admin', 'maintain', 'write']);
 
 interface GhIssue {
@@ -13,11 +16,18 @@ interface GhIssue {
   body?: string;
   url?: string;
   labels?: { name: string }[];
+  comments?: { author?: { login?: string }; body?: string; createdAt?: string }[];
 }
 
 export function issueToTask(issue: GhIssue): Task {
   const labels = (issue.labels ?? []).map((l) => l.name);
-  const body = [issue.body?.trim() ?? '', labels.length ? `Labels: ${labels.join(', ')}` : ''].filter(Boolean).join('\n\n');
+  // Every comment, oldest first: a later decision in the thread often changes what the issue asks for.
+  const comments = (issue.comments ?? []).filter((c) => c.body?.trim()).slice(-MAX_COMMENTS).map((c) => {
+    const text = c.body!.trim();
+    return `${c.author?.login ?? 'someone'}${c.createdAt ? ` (${c.createdAt.slice(0, 10)})` : ''}: ${text.length > MAX_COMMENT_CHARS ? `${text.slice(0, MAX_COMMENT_CHARS)} [cut]` : text}`;
+  });
+  const thread = comments.length ? `Comments, oldest first (a newer comment overrides older ones and the description):\n\n${comments.join('\n\n')}` : '';
+  const body = [issue.body?.trim() ?? '', labels.length ? `Labels: ${labels.join(', ')}` : '', thread].filter(Boolean).join('\n\n');
   return { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body, url: issue.url };
 }
 

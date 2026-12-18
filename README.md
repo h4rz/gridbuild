@@ -30,7 +30,7 @@ You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file
 5. Runs your tests and films the app again after the fix.
 6. Opens a pull request with what was wrong, what changed, how it was tested, the before and after videos, and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
 
-It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
+The coding agent reads the issue's comments too, so a later decision in the thread counts. It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
 
 ## Try it without any accounts
 
