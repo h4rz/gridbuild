@@ -4,11 +4,11 @@
 
 <p align="center">An AI engineer for your mobile app, on your own machine. Give it a GitHub issue: it reproduces the bug, fixes it, runs your tests, films the app before and after on iOS and Android, and opens a pull request.</p>
 
-<p align="center"><a href="https://gridbuild.iterelle.tech">Website</a> · <a href="https://gridbuild.iterelle.tech/demo/gridbuild-demo.mp4">Watch the demo</a> · <a href="https://github.com/bluesky-social/social-app/pull/12433">See a merged pull request</a></p>
+<p align="center"><a href="https://gridbuild.h4rz.dev">Website</a> · <a href="https://gridbuild.h4rz.dev/demo/gridbuild-demo.mp4">Watch the demo</a> · <a href="https://github.com/bluesky-social/social-app/pull/12433">See a merged pull request</a></p>
 
-<a href="https://gridbuild.iterelle.tech/demo/gridbuild-demo.mp4"><img src="docs/assets/demo.jpg" alt="Demo video: Gridbuild takes a GitHub issue, films the bug on the Android emulator, fixes it, runs the tests and opens a pull request with before and after video."></a>
+<a href="https://gridbuild.h4rz.dev/demo/gridbuild-demo.mp4"><img src="docs/assets/demo.jpg" alt="Demo video: Gridbuild takes a GitHub issue, films the bug on the Android emulator, fixes it, runs the tests and opens a pull request with before and after video."></a>
 
-<p align="center"><a href="https://gridbuild.iterelle.tech/demo/gridbuild-demo.mp4"><b>▶ Watch the 74-second demo</b></a> (no sound). A real run on October 31, 2026: an open Android bug in Bluesky's app, fixed on our fork for $7.05 of AI.</p>
+<p align="center"><a href="https://gridbuild.h4rz.dev/demo/gridbuild-demo.mp4"><b>▶ Watch the 74-second demo</b></a> (no sound). A real run on October 31, 2026: an open Android bug in Bluesky's app, fixed on our fork for $7.05 of AI.</p>
 
 | Before | After |
 |---|---|

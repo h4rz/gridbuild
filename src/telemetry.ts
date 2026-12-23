@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const TELEMETRY_URL = 'https://gridbuild.iterelle.tech/api/t';
+export const TELEMETRY_URL = 'https://gridbuild.h4rz.dev/api/t';
 
 /** What one `gridbuild` command sends. Every field is a fixed word, a number or a version. */
 export interface UsageEvent {

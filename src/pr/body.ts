@@ -7,7 +7,7 @@ import { gifImage } from '../proof/gif.ts';
 import { testLine, type TestResult, type Video } from '../proof/proof.ts';
 import type { Task } from '../types.ts';
 
-export const GRIDBUILD_URL = 'https://gridbuild.iterelle.tech';
+export const GRIDBUILD_URL = 'https://gridbuild.h4rz.dev';
 
 /** The trailer under each commit message: "Gridbuild task <id>", or "Task <id>" with attribution off. */
 export function taskTrailer(taskId: string, attribution = true): string {
