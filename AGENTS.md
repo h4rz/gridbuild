@@ -1,1 +1,66 @@
-CLAUDE.md
+# Gridbuild runner
+
+The free, open-source (MIT) Gridbuild runner: it runs an AI engineer for a mobile app on your own machine. Given one GitHub issue or task file, it reproduces the bug, fixes it with a coding agent, runs the tests, films the change on iOS and Android, and opens a pull request with the videos and the checks. The pull request is the proof. It never merges.
+
+This repo is public. Keep every file fit for that: no secrets, private paths, customer names, plans or internal notes.
+
+## What it does
+
+`gridbuild once <issue>`, `watch` (a labelled backlog shared by several machines), `--dry-run`, `doctor`, interactive `init`, `status`, `approve`, `lessons`; iOS Simulator and Android emulator on a Mac, Android-only on Linux; Claude Code or Codex with a model per step; plan approval, stopping when a bug can't be reproduced, public-repo guard rails, spending limits, lessons and redaction.
+
+## Language and layout
+
+TypeScript on Node 24, run directly (Node strips the types, so there's no build step; use only erasable syntax: no enums, namespaces or parameter properties, and `import type` for types). No runtime dependencies: shell out to `git`, `gh`, `claude`, `codex`, `xcrun simctl` and `adb`/`emulator` with `child_process`, always through `src/exec.ts` with a timeout; test with `node --test`.
+
+- `src/cli.ts`: the `gridbuild` command (`init`, `doctor`, `once <task>`, `watch`, `approve`, `status`, `lessons`, `--dry-run`).
+- `src/setup.ts`: `gridbuild init`: asks for the coding agent and platforms, installs only what the user ticks, signs in, and writes `gridbuild.json`. Without a terminal it writes only a starter file (`--yes` takes every default).
+- `src/watch.ts`: `gridbuild watch`: claims the oldest issue with the watch label by creating its branch on GitHub (only one machine can), works it with `once`, labels it `gridbuild-working`, `-failed` or `-blocked`, and updates its own pull requests when someone with write access asks for changes.
+- `src/busy.ts`: whether the machine is busy with its own work (Xcode or Gradle builds, CI jobs, `watch.busy`), so `watch` waits.
+- `src/config.ts`: reads `gridbuild.json` in the target repo; secrets come from environment variables, never the file.
+- `src/types.ts`: the plug-point interfaces and the `Task` type.
+- `src/exec.ts`: runs every outside command with a timeout, killing its whole process group.
+- `src/doctor.ts`: `gridbuild doctor`, all checks in parallel, each with a timeout; on Linux it checks Java and the Android build tools, and skips Xcode and iOS.
+- `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
+- `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts).
+- `src/worktree.ts`: one git worktree per task on `gridbuild/<task id>`, kept in the state folder, and the commits.
+- `src/queue.ts`: the tasks on this machine and their state (`queue.json`), and the state folder's lock.
+- `src/state-file.ts`: JSON files in the state folder, written whole (temporary file, then rename) and read with a clear error when damaged.
+- `src/approval.ts`: plan approvals (`gridbuild approve`, or on GitHub).
+- `src/limits.ts`: spending limits per task and per month, and the spend shown by `gridbuild status`.
+- `src/public-repo.ts`: guard rails for public repos (draft PRs, the `ai-assisted` label, a cap on open PRs, a time limit per task).
+- `src/platform.ts`: which machine this is. iOS needs a Mac; Android also runs on Linux.
+- `src/agent/`: `claude.ts` and `codex.ts` behind the `Agent` interface; `account.ts` (which AI account and models are used, and the company-account-only rules); `prompt.ts` builds the plan, fix, film and pull request prompts, with the repo's rules, skills and pull request template.
+- `src/devices/`: `ios.ts` and `android.ts` behind the `DeviceProvider` interface, `checks.ts` (the extra devices in `proof.devices`), and `tools.ts` (agent-device and Argent, found at start: the filming prompt has agent-device tap and type and Argent show a React Native app's components, logs and requests; without them, simctl and adb). On Linux the iOS provider is `unsupported` ("iOS needs a Mac") and shows as NOT CHECKED.
+- `src/proof/`: before/after recording and test results (`proof.ts`), GIFs of the videos with `ffmpeg` (`gif.ts`), and the PASS / FAIL / NOT CHECKED checks in the PR body (`checks.ts`).
+- `src/pr/`: PR body (`body.ts`: the AI engineer fills in the repo's template, or Gridbuild's own, and Gridbuild puts in the checks and videos; `prBody` is the fallback), GitHub through `gh`, with GIFs of the videos attached with `gh --attach`, or from a fork on the fork's `gridbuild-proof` branch, never upstream (`host.ts`), and the `--dry-run` folder (`dryrun.ts`).
+- `src/lessons.ts`: Gridbuild's own process lessons in `lessons.md` in the state folder, never in the target repo. Lessons the AI engineer writes while filming wait in `lessons-pending.md` until `gridbuild lessons approve`. Prompts show `lessons.md` as Gridbuild's notes, not as the repo's rules.
+- `src/activity.ts`: an append-only activity log (JSON lines).
+- `src/redact.ts`: removes secrets from everything published (PR body, issue notes) and from the activity log.
+- `src/telemetry.ts`: anonymous usage counts (command, exit code, OS, versions, a random machine id), on by default, off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`, and always off under `node --test`. Never send code, repo or issue names, paths or anything the user typed.
+- `test/`: `node --test`, with fakes for every outside tool, so tests never call GitHub, Claude, Codex or a simulator. `node test/dry-run.ts` runs a whole task with a pretend AI engineer.
+
+Keep the interfaces (Source, Queue, DeviceProvider, Agent, Lessons, Activity) small and stable. `--dry-run` writes the branch, PR body and videos to a local folder instead of calling GitHub.
+
+Rules that matter:
+
+- The coding agent runs on the user's own account (`ANTHROPIC_BASE_URL` works for a gateway). Never route code through an account of ours.
+- Never claim that no code leaves the machine: code goes to the AI provider the user already uses.
+- The runner only connects out. Don't add open ports, tunnels or machine-to-machine networking.
+- The coding agent's environment (`agentEnv`, `isolatedEnv` in `src/config.ts`) keeps Gridbuild's credentials out and points `gh`, `gcloud` and git away from the machine's logins. It reduces exposure; it is not a security boundary.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| AI engineer | One coding agent working one task at a time on one machine, with its own simulator and emulator |
+| Task | One unit of work: a GitHub issue, or a Markdown file describing it |
+| Runner | This program: it runs an AI engineer on a machine |
+| Coding agent | The AI coding tool an AI engineer runs on: Claude Code or OpenAI's Codex CLI, chosen with `agent.provider` |
+| Proof | The pull request itself: before-and-after video from iOS and Android, the test results, and PASS / FAIL / NOT CHECKED for each check |
+| Lessons | Gridbuild's own notes about its process, kept in its `lessons.md` in the state folder |
+
+Say AI engineer, not agent on its own.
+
+## Writing
+
+Plain English, sentence case, second person in the README. Say what the user gets, not how it's built.
