@@ -68,14 +68,18 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
   const { label, minutes } = d.config.watch;
   await d.activity.log('watch.started', { repo: github.repo, label, minutes });
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((done) => {
-    const timer = setTimeout(done, ms);
-    d.signal?.addEventListener('abort', () => { clearTimeout(timer); done(); }, { once: true });
+    const wake = () => { clearTimeout(timer); d.signal?.removeEventListener('abort', wake); done(); };
+    const timer = setTimeout(wake, ms);
+    d.signal?.addEventListener('abort', wake, { once: true });
   }));
   let last = '';
   while (!d.signal?.aborted) {
     let did: string;
+    let finished = false;
     try {
       did = await watchStep(d, github);
+      const id = /^(?:worked|reviewed) (\S+)$/.exec(did)?.[1];
+      finished = !!id && (await d.queue.list()).some((i) => i.task.id === id && i.state === 'done');
     } catch (err) {
       did = `error: ${message(err)}`;
     }
@@ -83,6 +87,9 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
     if (did !== last) await d.activity.log('watch.step', { did });
     last = did;
     if (o.once || d.signal?.aborted) return;
+    // More may be waiting, so look again now. Only after finished work: a done task isn't picked up
+    // again and a review is handled once. Anything that failed waits, so it can't spend in a tight loop.
+    if (finished) continue;
     await sleep(minutes * 60_000);
   }
 }
@@ -320,6 +327,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     if (d.signal?.aborted) return task.id;
     await activity.log('review.failed', { task: task.id, pr: r.pr.url, round: r.round, error: message(err) });
     await github.gh(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', `Gridbuild tried to make the changes @${r.by} asked for, but stopped. Over to a person for this one.`]);
+    return `${task.id}, but stopped`;
   }
   return task.id;
 }

@@ -2,6 +2,7 @@
 // its branch on GitHub, labels it by how the work went, and updates its own PRs after a review.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
@@ -252,6 +253,131 @@ test('watch: makes the changes a reviewer with write access asked for, once per 
   assert.match(third.comments[0], /already updated this pull request 1 time/);
   assert.equal(await watchStep(e, await connect(e)), 'idle');
   assert.equal(third.comments.length, 1);
+});
+
+/** Runs `watch` on a pretend clock, stopping at `sleeps` waits. Returns the tasks fixed before each wait. */
+async function watchFor(d: RunnerDeps, sleeps: number): Promise<string[][]> {
+  const stop = new AbortController();
+  const agent = d.agent as ReturnType<typeof engineer>;
+  const rounds: string[][] = [];
+  let seen = 0;
+  const run: RunnerDeps['agent']['run'] = (job) => {
+    // Spinning without a wait: stop, so the test fails instead of hanging.
+    if (agent.jobs.length > seen + 30) stop.abort();
+    return agent.run(job);
+  };
+  await watch({ ...d, agent: { ...agent, run }, signal: stop.signal }, {
+    sleep: async () => {
+      rounds.push(agent.jobs.slice(seen).filter((j) => j.schema === FIX_SCHEMA).map((j) => /Issue \d+/.exec(j.prompt)![0]));
+      seen = agent.jobs.length;
+      if (rounds.length === sleeps) stop.abort();
+    },
+  });
+  return rounds;
+}
+
+test('watch: goes straight to the next issue after finishing one, checking the machine is free before each', async () => {
+  const gh = fakeGitHub({ issues });
+  const { deps } = await setup(gh);
+  assert.deepEqual(await watchFor(deps, 1), [['Issue 2', 'Issue 3']]);
+  assert.equal(gh.exec.calls.filter((c) => c.cmd === 'ps').length, 3);
+});
+
+test('watch: the busy, spending and open pull request checks still stop it between two issues', async () => {
+  const busy: { busy?: boolean; issues: Issue[] } = { issues };
+  const one = await setup(fakeGitHub(busy));
+  const { open } = one.host;
+  one.host.open = async (req) => { busy.busy = true; return open(req); };
+  assert.deepEqual(await watchFor(one.deps, 1), [['Issue 2']]);
+
+  const two = await setup(fakeGitHub({ issues }), fakeAgent(async (job) => ({ ...(await engineer().run(job)), costUsd: job.schema === FIX_SCHEMA ? 2 : 0 })));
+  two.deps.config.limits.perMonthUsd = 1.5;
+  assert.deepEqual(await watchFor(two.deps, 1), [['Issue 2']]);
+
+  const three = await setup(fakeGitHub({ issues }));
+  let opened = 0;
+  const openPr = three.host.open;
+  three.host.open = async (req) => { opened++; return openPr(req); };
+  three.host.openPrs = async () => opened;
+  three.deps.config.publicRepo = { maxOpenPrs: 1, taskMinutes: 60 };
+  assert.deepEqual(await watchFor(three.deps, 1), [['Issue 2']]);
+});
+
+test('watch: failing tasks wait every time, even two taking turns while their labels can\'t be changed', async () => {
+  // Neither issue ever gets its failed label, and the oldest changes each time: A, B, A, B.
+  const pair: Issue[] = [{ number: 2, title: 'A', createdAt: '1' }, { number: 3, title: 'B', createdAt: '2' }];
+  const gh = fakeGitHub({ issues: pair });
+  const agent = engineer({ fails: true });
+  const { deps } = await setup(gh, agent);
+  const { exec } = gh;
+  deps.exec = async (cmd, args, opts) => {
+    if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'edit') return { code: 1, stdout: '', stderr: 'HTTP 502', timedOut: false };
+    const r = await exec(cmd, args, opts);
+    if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'list') [pair[0].createdAt, pair[1].createdAt] = [pair[1].createdAt, pair[0].createdAt];
+    return r;
+  };
+  assert.deepEqual(await watchFor(deps, 4), [['Issue 2'], ['Issue 3'], ['Issue 2'], ['Issue 3']]);
+});
+
+test('watch: a review it could not act on waits, and is not tried again', async () => {
+  const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
+  let fails = false;
+  const { deps } = await setup(fakeGitHub(gh), fakeAgent((job) => (fails ? { ok: false, error: 'gave up' } : engineer().run(job))));
+  assert.deepEqual(await watchFor(deps, 1), [['Issue 2']]);
+  fails = true;
+  gh.prs = [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }];
+  const agent = deps.agent as ReturnType<typeof engineer>;
+  agent.jobs.length = 0;
+  assert.deepEqual(await watchFor(deps, 3), [['Issue 2'], [], []]);
+  const did = (await deps.activity.read()).filter((e) => e.type === 'watch.step').map((e) => e.did);
+  assert.deepEqual(did.slice(-2), ['reviewed github-2, but stopped', 'idle']);
+});
+
+test('watch: waits when GitHub is down', async () => {
+  const gh = fakeGitHub({ issues });
+  const { deps } = await setup(gh);
+  let looks = 0;
+  deps.exec = async (cmd, args, opts) => {
+    if (cmd !== 'gh' || args[0] === 'label') return gh.exec(cmd, args, opts);
+    looks++;
+    return { code: 1, stdout: '', stderr: 'HTTP 503', timedOut: false };
+  };
+  assert.deepEqual(await watchFor(deps, 5), [[], [], [], [], []]);
+  assert.equal(looks, 5);
+});
+
+test('watch: Ctrl-C ends a wait at once, and a task without starting another', async () => {
+  const waiting = await setup(fakeGitHub());
+  const stop = new AbortController();
+  const done = watch({ ...waiting.deps, signal: stop.signal });
+  while (!getEventListeners(stop.signal, 'abort').length) await new Promise((r) => setTimeout(r, 5));
+  stop.abort();
+  await done;
+
+  const during = new AbortController();
+  const agent = fakeAgent((job) => { if (job.schema === FIX_SCHEMA) during.abort(); return engineer().run(job); });
+  const working = await setup(fakeGitHub({ issues }), agent);
+  await watch({ ...working.deps, signal: during.signal }, { sleep: async () => assert.fail('waited after Ctrl-C') });
+  assert.equal(agent.jobs.filter((j) => j.schema === FIX_SCHEMA).length, 1);
+  assert.equal((await working.deps.queue.list())[0].state, 'claimed', 'kept for the next start');
+});
+
+test('watch: a finished wait leaves no Ctrl-C listener behind', async () => {
+  const gh = fakeGitHub();
+  const { deps } = await setup(gh);
+  deps.config.watch.minutes = 0.00001;
+  const stop = new AbortController();
+  let looks = 0;
+  let most = 0;
+  deps.exec = async (cmd, args, opts) => {
+    if (cmd === 'ps') {
+      most = Math.max(most, getEventListeners(stop.signal, 'abort').length);
+      if (++looks === 20) stop.abort();
+    }
+    return gh.exec(cmd, args, opts);
+  };
+  await watch({ ...deps, signal: stop.signal });
+  assert.equal(most, 0);
 });
 
 test('watch: refuses a fork and a dry run', async () => {
