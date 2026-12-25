@@ -104,6 +104,20 @@ export async function checkRepo(exec: Exec, repoDir: string, configured: string 
 /** A reply that approves: its first line is "approve", "approved" or "/approve". */
 export const APPROVE_REPLY = /^\s*\/?approved?\s*[.!]?\s*$/i;
 
+export interface OpenPr {
+  url: string;
+  title?: string;
+  body?: string;
+  headRefName?: string;
+  isCrossRepository?: boolean;
+}
+
+/** The issues a pull request mentions, by number. The one its own Gridbuild branch is for doesn't count. */
+export function mentionedIssues(pr: OpenPr): string[] {
+  const refs = [...`${pr.title ?? ''}\n${pr.body ?? ''}`.matchAll(/(?:#|\/issues\/)(\d+)/g)].map((m) => m[1]);
+  return refs.filter((ref) => pr.headRefName !== `gridbuild/github-${ref}`);
+}
+
 export function githubSource(opts: { repoDir: string; repo?: string; allowedUsers?: string[]; approvalLabel?: string; exec?: Exec }): Source {
   const exec = opts.exec ?? run;
   let repo: string | undefined;
@@ -130,9 +144,8 @@ export function githubSource(opts: { repoDir: string; repo?: string; allowedUser
     },
     // Someone else's open pull request for this issue: Gridbuild doesn't open a second one.
     async openPullRequests(task) {
-      const prs = JSON.parse(await gh(['pr', 'list', '--repo', await repoName(), '--state', 'open', '--search', `${task.ref} in:title,body`, '--json', 'url,title,body,headRefName', '--limit', '50'])) as { url: string; title?: string; body?: string; headRefName?: string }[];
-      const mentions = new RegExp(`(?:#|/issues/)${task.ref}(?!\\d)`);
-      return prs.filter((pr) => pr.headRefName !== `gridbuild/${task.id}` && (mentions.test(pr.title ?? '') || mentions.test(pr.body ?? ''))).map((pr) => pr.url);
+      const prs = JSON.parse(await gh(['pr', 'list', '--repo', await repoName(), '--state', 'open', '--search', `${task.ref} in:title,body`, '--json', 'url,title,body,headRefName', '--limit', '50'])) as OpenPr[];
+      return prs.filter((pr) => mentionedIssues(pr).includes(task.ref)).map((pr) => pr.url);
     },
     // Only notes a person must read (a plan, a bug it could not reproduce): the PR already links the issue.
     async report(task, message) {

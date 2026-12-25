@@ -9,7 +9,7 @@ import { FIX_SCHEMA, fixPrompt, readRepoRules, readRepoSkills } from './agent/pr
 import { checkApprovals } from './approval.ts';
 import { checkBusy } from './busy.ts';
 import { firstLine, type RunResult } from './exec.ts';
-import { resolveRepo, steeringCheck } from './github.ts';
+import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
 import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { prTitle, taskTrailer } from './pr/body.ts';
 import { attachArgs, gifImage } from './proof/gif.ts';
@@ -109,20 +109,46 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   return task ? `worked ${await work(d, github, task)}` : 'idle';
 }
 
+/**
+ * The tasks that already have an open pull request, from one list. Only for skipping issues cheaply: it holds
+ * the newest 1000 pull requests, and none when GitHub can't list them, so an issue missing here still needs its own check.
+ */
+async function tasksWithPrs(github: GitHub): Promise<Set<string>> {
+  const r = await github.gh(['pr', 'list', '--repo', github.repo, '--state', 'open', '--json', 'url,title,body,headRefName,isCrossRepository', '--limit', '1000']);
+  let prs: OpenPr[] = [];
+  try {
+    if (r.code === 0) prs = JSON.parse(r.stdout) as OpenPr[];
+  } catch {
+    // Cut short: too long for one command's output.
+  }
+  const found = new Set<string>();
+  for (const pr of prs) {
+    for (const ref of mentionedIssues(pr)) found.add(`github-${ref}`);
+    // Gridbuild's own, from any machine. A fork's branch of the same name claims nothing.
+    if (pr.isCrossRepository === false && pr.headRefName?.startsWith(branchFor(''))) found.add(pr.headRefName.slice(branchFor('').length));
+  }
+  return found;
+}
+
 /** Claims the oldest open issue with the watch label that no one is working on. */
 async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[]): Promise<Task | undefined> {
-  const issues = JSON.parse(await github.must(['issue', 'list', '--repo', github.repo, '--label', d.config.watch.label, '--state', 'open', '--json', 'number,title,labels,createdAt', '--limit', '100'])) as
+  const issues = JSON.parse(await github.must(['issue', 'list', '--repo', github.repo, '--label', d.config.watch.label, '--state', 'open', '--json', 'number,title,labels,createdAt', '--limit', '1000'])) as
     { number: number; title: string; labels?: { name: string }[]; createdAt: string }[];
   issues.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const source = d.sources.find((s) => s.name === 'github');
+  let withPrs: Set<string> | undefined;
+  let base: string | undefined;
   for (const issue of issues) {
     // Labelled by Gridbuild: worked on somewhere, or waiting for a person to remove the label.
     if (issue.labels?.some((l) => [WORKING, FAILED, BLOCKED].includes(l.name))) continue;
     const task: Task = { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body: '' };
     const known = items.find((i) => i.task.id === task.id);
     if (known?.state === 'done' || known?.state === 'plan-proposed') continue;
+    withPrs ??= await tasksWithPrs(github);
+    if (withPrs.has(task.id)) continue;
+    // About to claim it, so ask about this one issue: the list may be incomplete or minutes old.
     if ((await source?.openPullRequests?.(task))?.length) continue;
-    const base = await baseCommit(d.exec, d.config.repoDir, d.config.baseBranch, true);
+    base ??= await baseCommit(d.exec, d.config.repoDir, d.config.baseBranch, true);
     const claim = await github.gh(['api', '-X', 'POST', `repos/${github.repo}/git/refs`, '-f', `ref=refs/heads/${branchFor(task.id)}`, '-f', `sha=${base}`]);
     if (claim.code !== 0) {
       // Another Mac claimed it first.
