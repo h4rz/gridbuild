@@ -34,6 +34,9 @@ export function buildToolsProblem(sdk: string | undefined): string | undefined {
   return versions.length ? undefined : `No Android build tools in ${sdk}. Install them: \`sdkmanager "build-tools;35.0.0"\` (or Android Studio > SDK Manager).`;
 }
 
+/** Where a project says which CPU types it builds: Gradle's own setting, or Expo's `buildArchs`, which becomes it. */
+const CPU_TYPES_SETTING = '^[[:space:]]*reactNativeArchitectures[[:space:]]*[=:]|buildArchs';
+
 export interface AndroidOptions {
   avd?: string;
   sdkDir?: string;
@@ -181,6 +184,20 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       if (c.fontScale) await exec(adb, ['-s', c.serial, 'shell', 'settings', 'put', 'system', 'font_scale', c.fontScale], { timeoutMs: 30_000 });
       // An emulator started only for this check is stopped again.
       if (c.started && opts.avd) await exec(adb, ['-s', c.serial, 'emu', 'kill'], { timeoutMs: 30_000 });
+    },
+
+    /**
+     * React Native compiles its native code for four CPU types unless told otherwise, and the emulator runs one.
+     * A project that lists its own CPU types without the emulator's keeps its list: it relies on translation.
+     */
+    async buildEnv(deviceId, worktree) {
+      const cpu = (await exec(adb, ['-s', deviceId, 'shell', 'getprop', 'ro.product.cpu.abi'], { timeoutMs: 15_000 })).stdout.trim();
+      if (!['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'].includes(cpu)) return {};
+      const listed = await exec('git', ['grep', '-hE', CPU_TYPES_SETTING], { cwd: worktree, timeoutMs: 30_000 });
+      if (listed.code > 1) return {}; // 1: the project doesn't say
+      const lines = listed.stdout.split('\n').filter((l) => l.trim());
+      if (lines.some((l) => !l.split(/[^\w-]+/).includes(cpu))) return {};
+      return { ORG_GRADLE_PROJECT_reactNativeArchitectures: cpu };
     },
 
     async openUrl(deviceId, url) {
