@@ -46,6 +46,8 @@ function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number
     deleted: [] as string[],
     labels: [] as string[][],
     comments: [] as string[],
+    /** Commits on a claim branch beyond the base; '' when GitHub can't say. */
+    ahead: '0',
     exec: undefined as unknown as ReturnType<typeof gitAndFakes>,
   };
   gh.exec = gitAndFakes((cmd, args) => {
@@ -81,6 +83,7 @@ function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number
       return (o.writers ?? []).includes(login) ? { stdout: 'write\n' } : { code: 1, stderr: 'HTTP 404' };
     }
     if (a === 'api' && /pulls\/\d+\/comments/.test(b)) return { stdout: JSON.stringify(o.inline ?? []) };
+    if (a === 'api' && b.includes('/compare/')) return gh.ahead ? { stdout: `${gh.ahead}\n` } : { code: 1, stderr: 'HTTP 502' };
     return undefined;
   });
   return gh;
@@ -385,4 +388,15 @@ test('watch: refuses a fork and a dry run', async () => {
   await assert.rejects(watch({ ...deps, dryRun: true }, { once: true }), /no dry run/);
   const fork = { ...deps, config: { ...deps.config, github: { ...deps.config.github, fork: { upstream: 'u/a', fork: 'me/a', owner: 'me', remote: 'upstream' } } } };
   await assert.rejects(watch(fork, { once: true }), /From a fork/);
+});
+
+test('watch: giving an issue back keeps its branch when someone pushed to it, or when GitHub cannot say', async () => {
+  for (const ahead of ['2', '']) {
+    const gh = fakeGitHub({ issues: [issues[2]] });
+    gh.ahead = ahead;
+    const { deps, github } = await setup(gh, engineer({ fails: true }));
+    assert.equal(await watchStep(deps, github), 'worked github-2');
+    assert.deepEqual(gh.deleted, []);
+    assert.ok(gh.labels.at(-1)!.join(' ').includes(`--add-label ${FAILED}`), 'still given to a person');
+  }
 });
