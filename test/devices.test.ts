@@ -60,6 +60,26 @@ test('ios: boots the chosen simulator, opens links and records with simctl', asy
   assert.equal(exec2.calls.length, 1);
 });
 
+test('ios: a simulator it booted is shut down at the end, however many steps used it; one already running is left alone', async () => {
+  const states: Record<string, string> = { AAA: 'Shutdown', BBB: 'Booted' };
+  const exec = fakeExec((_cmd, args) => {
+    if (args[1] === 'boot') states[args[2]] = 'Booted';
+    return { stdout: JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [
+      { udid: 'AAA', name: 'iPhone 17', state: states.AAA }, { udid: 'BBB', name: 'iPad Pro', state: states.BBB },
+    ] } }) };
+  });
+  const shutdowns = () => exec.calls.filter((c) => c.args[1] === 'shutdown').map((c) => c.args[2]);
+  const booted = iosSimulator({ platform: 'darwin', device: 'iPhone 17', exec });
+  for (let step = 0; step < 3; step++) await booted.prepare(); // before video, fix, after video
+  await booted.release!();
+  assert.deepEqual(shutdowns(), ['AAA']);
+  await booted.release!();
+  const running = iosSimulator({ platform: 'darwin', device: 'iPad Pro', exec });
+  await running.prepare();
+  await running.release!();
+  assert.deepEqual(shutdowns(), ['AAA'], 'shut down once, and never a simulator someone else booted');
+});
+
 test('android: missing adb and emulator are reported clearly', async () => {
   const problems = await androidEmulator({ platform: 'darwin', exec: fakeExec(() => ({ code: 127 })) }).check();
   assert.equal(problems.length, 2);

@@ -8,6 +8,7 @@ import { agentEnv, ConfigError, loadConfig, normalizeRemote, parseConfig } from 
 import { fileQueue, LockError, lockStateDir } from '../src/queue.ts';
 import { fileActivity } from '../src/activity.ts';
 import { fileLessons } from '../src/lessons.ts';
+import { isMac } from '../src/platform.ts';
 import { redact, writePrivate } from '../src/redact.ts';
 import { fixtureRepo, gitIn, tempDir, writeFiles } from './fakes.ts';
 
@@ -301,6 +302,22 @@ setInterval(() => {}, 1000);
   assert.ok(!existsSync(join(state, 'gridbuild.lock')), 'the lock is given back');
   const events = (await fileActivity(state).read()).map((e) => e.type);
   assert.ok(!events.includes('task.failed'), 'stopping is not a failure');
+});
+
+test('cli: once shuts down the simulator it booted, even when the task stops early', { skip: !isMac() }, async () => {
+  const state = tempDir();
+  const bin = tempDir();
+  const log = join(state, 'xcrun.txt');
+  const sims = JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [{ udid: 'AAA', name: 'iPhone 17', state: 'Shutdown' }] } });
+  writeFileSync(join(bin, 'xcrun'), `#!/bin/sh\necho "$2 $3" >> '${log}'\n[ "$2" = list ] && echo '${sims}'\nexit 0\n`, { mode: 0o755 });
+  // Installed device tools must not be pointed at the pretend simulator.
+  for (const tool of ['agent-device', 'argent']) writeFileSync(join(bin, tool), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const repo = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ stateDir: state, proof: { ios: { device: 'iPhone 17', run: 'exit 65' } } }) });
+  writeFiles(state, { 'task.md': '# Fix the greeting\n' });
+  const r = await run(process.execPath, [fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'once', join(state, 'task.md'), '--repo', repo], { timeoutMs: 60_000, env: { PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(r.stderr, /did not build before the fix/);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['list devices', 'boot AAA', 'bootstatus AAA', 'shutdown AAA']);
 });
 
 test('config: pr.attribution is on unless set to false, and must be true or false', () => {
