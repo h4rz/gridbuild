@@ -306,6 +306,14 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     await activity.log('worktree.ready', { task: task.id, branch: wt.branch, path: wt.path, base: p.base });
     if (!saved) await save('started');
 
+    // Something that would stop the pull request at the end stops the task now, before the filming and the AI spend.
+    if (d.host.refusal && !finished('checked-devices')) {
+      const films = d.devices.some((x) => config.proof[x.platform] && !x.unsupported);
+      const { reason, unchecked } = await d.host.refusal({ branch: wt.branch, worktree: wt.path, films });
+      for (const error of unchecked) await activity.log('publish.check-failed', { task: task.id, error });
+      if (reason) throw new Error(reason);
+    }
+
     if (!finished('filmed-before')) {
       const before = await filmBefore(d, task, p.base, proofDir);
       if (d.signal?.aborted) throw new Stopped();
