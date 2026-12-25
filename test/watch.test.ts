@@ -35,7 +35,9 @@ test('busy: builds, CI jobs and named processes count; Gridbuild\'s own builds a
 interface Issue { number: number; title: string; createdAt: string; labels?: { name: string }[] }
 
 /** A pretend GitHub: issues, claim branches, labels, pull requests and comments. */
-function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number[]; prs?: unknown[]; inline?: unknown[]; writers?: string[]; busy?: boolean } = {}) {
+function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number[]; prs?: unknown[]; inline?: unknown[]; writers?: string[]; busy?: boolean; listFails?: boolean } = {}) {
+  // gh lists the newest first, up to --limit.
+  const newest = (list: unknown[], args: string[]) => JSON.stringify((list as { number: number }[]).toSorted((a, b) => b.number - a.number).slice(0, Number(args[args.indexOf('--limit') + 1])));
   const gh = {
     claimed: [] as string[],
     deleted: [] as string[],
@@ -48,18 +50,19 @@ function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number
     if (cmd !== 'gh') return undefined;
     const [a, b] = args;
     if (a === 'label' && b === 'create') return {};
-    if (a === 'issue' && b === 'list') return { stdout: JSON.stringify(o.issues ?? []) };
+    if (a === 'issue' && b === 'list') return { stdout: newest(o.issues ?? [], args) };
     if (a === 'issue' && b === 'edit') { gh.labels.push(args); return {}; }
     if (a === 'pr' && b === 'list' && args.includes('--search')) {
       const n = /^(\d+) in:/.exec(args[args.indexOf('--search') + 1])?.[1];
       return { stdout: JSON.stringify(o.openPrsFor?.includes(Number(n)) ? [{ url: 'https://x/pull/77', title: 'Fix', body: `Fixes #${n}`, headRefName: 'someone/fix' }] : []) };
     }
-    if (a === 'pr' && b === 'list') return { stdout: JSON.stringify(o.prs ?? []) };
+    if (a === 'pr' && b === 'list' && args.at(-1) === '1000' && o.listFails) return { code: 1, stderr: 'HTTP 502: Bad gateway' };
+    if (a === 'pr' && b === 'list') return { stdout: newest(o.prs ?? [], args) };
     if (a === 'pr' && b === 'comment') { gh.comments.push(args[args.indexOf('--body') + 1]); return {}; }
     if (a === 'api' && args.includes('POST')) {
       const ref = args.find((x) => x.startsWith('ref='))!;
       const n = Number(/github-(\d+)$/.exec(ref)![1]);
-      if (o.taken?.includes(n)) return { code: 1, stderr: 'gh: Reference already exists (HTTP 422)' };
+      if (o.taken?.includes(n) || gh.claimed.includes(`gridbuild/github-${n}`)) return { code: 1, stderr: 'gh: Reference already exists (HTTP 422)' };
       gh.claimed.push(ref.slice('ref=refs/heads/'.length));
       return { stdout: '{}' };
     }
@@ -137,6 +140,65 @@ test('watch: claims the oldest free issue by its branch, skipping ones taken els
   assert.equal((await deps.queue.list()).find((i) => i.task.id === 'github-2')?.state, 'done');
   // Next time it moves on to #3.
   assert.equal(await watchStep(deps, github), 'worked github-3');
+});
+
+/** `count` issues, oldest first, numbered from `from`. */
+const backlog = (count: number, from = 1): Issue[] => Array.from({ length: count }, (_, i) => ({ number: from + i, title: `Issue ${from + i}`, createdAt: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString() }));
+const prFor = (n: number, o: object = {}) => ({ number: 5000 + n, url: `https://x/pull/${5000 + n}`, title: 'Fix', body: `Fixes #${n}`, headRefName: `someone/${n}`, isCrossRepository: true, ...o });
+const count = (gh: ReturnType<typeof fakeGitHub>, ...words: string[]) => gh.exec.calls.filter((c) => words.every((w) => [c.cmd, ...c.args].includes(w))).length;
+
+test('watch: one list of pull requests covers the whole backlog, and with nothing to check it is not asked for', async () => {
+  const gh = fakeGitHub({ issues: backlog(100), prs: backlog(100).map((i) => prFor(i.number)) });
+  const { deps, github } = await setup(gh);
+  assert.equal(await watchStep(deps, github), 'idle');
+  assert.equal(count(gh, 'pr', '--search'), 0);
+  assert.equal(count(gh, 'pr', 'list', '1000'), 1);
+
+  const none = fakeGitHub({ issues: [issues[1]] });
+  const two = await setup(none);
+  assert.equal(await watchStep(two.deps, two.github), 'idle');
+  assert.equal(count(none, 'pr', 'list', '1000'), 0);
+});
+
+test('watch: finds the oldest free issue behind more than 100 newer ones', async () => {
+  const gh = fakeGitHub({ issues: backlog(150), prs: backlog(149, 2).map((i) => prFor(i.number)) });
+  const { deps, github } = await setup(gh);
+  assert.equal(await watchStep(deps, github), 'worked github-1');
+});
+
+test('watch: skips an issue whose Gridbuild branch has a pull request, but not for a fork\'s branch of the same name', async () => {
+  const own = (n: number, isCrossRepository: boolean) => prFor(n, { headRefName: `gridbuild/github-${n}`, isCrossRepository });
+  const gh = fakeGitHub({ issues: backlog(2), prs: [own(1, false), own(2, true)], taken: [1] });
+  const { deps, github } = await setup(gh);
+  assert.equal(await watchStep(deps, github), 'worked github-2');
+  assert.equal(count(gh, 'POST'), 1, 'no claim tried on #1');
+});
+
+test('watch: a pull request missing from the list, or a list that fails, still stops a second one', async () => {
+  // 1000 newer pull requests fill the list, so the one for #1 isn't in it.
+  const full = fakeGitHub({ issues: backlog(2), prs: backlog(1000, 100).map((i) => prFor(i.number)), openPrsFor: [1] });
+  const one = await setup(full);
+  assert.equal(await watchStep(one.deps, one.github), 'worked github-2');
+  assert.deepEqual(full.claimed, ['gridbuild/github-2']);
+
+  const failing = fakeGitHub({ issues: backlog(2), openPrsFor: [1], listFails: true });
+  const two = await setup(failing);
+  assert.equal(await watchStep(two.deps, two.github), 'worked github-2');
+  assert.deepEqual(failing.claimed, ['gridbuild/github-2']);
+});
+
+test('watch: two machines after the same issue each get a different one, with one fetch of the base for the claims', async () => {
+  const gh = fakeGitHub({ issues: backlog(2) });
+  const [a, b] = [await setup(gh), await setup(gh)];
+  const did = await Promise.all([watchStep(a.deps, a.github), watchStep(b.deps, b.github)]);
+  assert.deepEqual(did.sort(), ['worked github-1', 'worked github-2']);
+  assert.deepEqual(gh.claimed.toSorted(), ['gridbuild/github-1', 'gridbuild/github-2']);
+
+  const taken = fakeGitHub({ issues: backlog(5), taken: [1, 2, 3, 4, 5] });
+  const c = await setup(taken);
+  assert.equal(await watchStep(c.deps, c.github), 'idle');
+  assert.equal(count(taken, 'POST'), 5);
+  assert.equal(count(taken, 'git', 'rev-parse', 'main^{commit}'), 1);
 });
 
 test('watch: a failed task gives the issue back and labels it failed; one it could not reproduce is labelled blocked', async () => {
