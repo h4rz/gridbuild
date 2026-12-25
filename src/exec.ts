@@ -30,10 +30,7 @@ export type Exec = (cmd: string, args: string[], opts?: RunOptions) => Promise<R
 export type Start = (cmd: string, args: string[], opts?: RunOptions) => Proc;
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_START = 20 * 1024 * 1024;
-const MAX_END = 5 * 1024 * 1024;
-/** On a line of its own where the middle of very long output was left out. Never valid JSON. */
-export const CUT = '[Gridbuild left out the middle of this output because it was too long]';
+const MAX_OUTPUT = 20 * 1024 * 1024;
 const live = new Set<ChildProcess>();
 let stopping = false;
 
@@ -55,6 +52,11 @@ function groupAlive(pid: number): boolean {
   }
 }
 
+/** After the first `MAX_OUTPUT`, at least this much of the end is kept too. */
+const MAX_END = 5 * 1024 * 1024;
+/** On a line of its own where the middle of very long output was left out. Never valid JSON. */
+export const CUT = '[Gridbuild left out the middle of this output because it was too long]';
+
 /**
  * Keeps the start of a command's output, where the first error is, and the end, where the result is.
  * `older` and `end` take turns, so the last 5 to 10 MB are kept without copying on every chunk.
@@ -66,7 +68,7 @@ function collect() {
   let cut = false;
   return {
     add(text: string): void {
-      if (start.length < MAX_START) { start += text; return; }
+      if (start.length < MAX_OUTPUT) { start += text; return; }
       end += text;
       if (end.length < MAX_END) return;
       if (older) cut = true;
