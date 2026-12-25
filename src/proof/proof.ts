@@ -70,17 +70,19 @@ export async function deviceEnv(config: Config, device: DeviceProvider, deviceId
 
 /**
  * Records one phase (before or after the fix) on every device. Problems become "not checked" notes.
- * Discards uncommitted changes in `worktree` afterwards: pass a throwaway worktree, or one whose work is committed.
+ * Discards uncommitted changes in `worktree` afterwards: pass a throwaway worktree, or one with no uncommitted work.
  * `label` keeps the recordings of each device in `proof.devices` apart.
  */
 export async function recordPhase(
   ctx: ProofContext,
   o: { task: Task; worktree: string; outDir: string; phase: 'before' | 'after'; label?: string },
-): Promise<{ videos: Video[]; notChecked: string[]; buildFailed?: string[] }> {
+): Promise<{ videos: Video[]; notChecked: string[]; buildFailed?: string[]; lockChanged?: boolean }> {
   const videos: Video[] = [];
   const notChecked: string[] = [];
   /** Platforms whose `run` command failed: the app itself didn't build, not the device. */
   const buildFailed: string[] = [];
+  /** The build changed a lockfile: once that is put back, what it installed no longer matches. */
+  let lockChanged = false;
   await mkdir(o.outDir, { recursive: true });
 
   for (const device of ctx.devices) {
@@ -171,10 +173,12 @@ export async function recordPhase(
       notChecked.push(`${device.name} ${o.phase} video: ${why}`);
       await ctx.activity.log('proof.skipped', { task: o.task.id, step, reason: why });
     }
+    const touched = await ctx.exec('git', ['diff', '--name-only', 'HEAD'], { cwd: o.worktree, timeoutMs: 60_000 });
+    if (/lock[^/\n]*$/im.test(touched.stdout)) lockChanged = true;
     // Building and filming must never change the fix.
     await discardChanges(ctx.exec, o.worktree);
   }
-  return { videos, notChecked, ...(buildFailed.length ? { buildFailed } : {}) };
+  return { videos, notChecked, ...(buildFailed.length ? { buildFailed } : {}), ...(lockChanged ? { lockChanged } : {}) };
 }
 
 /**

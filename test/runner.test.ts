@@ -84,7 +84,7 @@ function hostWith(o: { openFails?: number; pushes?: string[]; opened?: { body: s
   };
 }
 
-test('runner: films "before" from the base commit in its own worktree, saves each phase, and resumes without redoing work', async () => {
+test('runner: films "before" from the base commit, saves each phase, and resumes without redoing work', async () => {
   const repo = await fixtureRepo({ 'a.txt': 'Helo\n' });
   const state = tempDir();
   const seen: Record<string, { text: string; cwd: string }> = {};
@@ -115,8 +115,7 @@ test('runner: films "before" from the base commit in its own worktree, saves eac
 
   assert.equal(seen.before.text, 'Helo\n', 'before is filmed on the base commit');
   assert.equal(seen.after.text, 'Hello\n');
-  assert.notEqual(seen.before.cwd, join(state, 'worktrees', 'github-3'));
-  assert.ok(!existsSync(seen.before.cwd), 'the before worktree is removed after filming');
+  assert.equal(seen.before.cwd, join(state, 'worktrees', 'github-3'), 'where the fix is built next');
 
   const jobs = agent.jobs.length;
   const pr = await runOnce(deps, 'github-3');
