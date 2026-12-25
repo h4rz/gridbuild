@@ -1,6 +1,6 @@
 // One git worktree per task, on branch gridbuild/<task id>, kept outside the repo so the
-// app's own tools (Metro, Jest, Xcode) never see it. Gridbuild never resets or cleans a task
-// worktree before the fix is committed, so an interrupted fix is never thrown away.
+// app's own tools (Metro, Jest, Xcode) never see it. Once a fix has started, Gridbuild never resets
+// or cleans the task worktree before the fix is committed, so an interrupted fix is never thrown away.
 import { existsSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -64,7 +64,7 @@ export async function baseCommit(exec: Exec, repoDir: string, baseBranch: string
   return git(exec, repoDir, ['rev-parse', '--verify', `${ref}^{commit}`]);
 }
 
-/** A throwaway worktree at `commit` with no branch, for filming the app before the fix. */
+/** A throwaway worktree at `commit` with no branch, for building the app from nothing. */
 export async function createDetachedWorktree(exec: Exec, opts: { repoDir: string; path: string; commit: string }): Promise<void> {
   await removeDetachedWorktree(exec, opts.repoDir, opts.path);
   await git(exec, opts.repoDir, ['worktree', 'add', '--detach', opts.path, opts.commit], 120_000);
@@ -82,6 +82,51 @@ export async function hasChanges(exec: Exec, dir: string): Promise<boolean> {
   return (await git(exec, dir, ['status', '--porcelain'])) !== '';
 }
 
+/** Nothing here but the checkout: no changes, and no files git ignores either, such as an earlier build or someone's .env. */
+export async function isPristine(exec: Exec, dir: string): Promise<boolean> {
+  return (await git(exec, dir, ['status', '--porcelain', '--ignored'])) === '';
+}
+
+const SCRIPT = /\.(jsx?|tsx?|[cm]js|dart|snap)$/;
+const NATIVE = /\.(swift|kt|java|mm?|h|c|cc|cpp|hpp)$/;
+/** Code that decides how the app is set up or generated, not what it does. */
+const SETUP = /(^|\/)(\.|plugins?\/|scripts?\/|with[A-Z]|Native|Package\.swift$)|NativeComponent\.|\.config\./;
+
+/**
+ * Whether a build on top of the base's build output is sure to show everything that changed since `base`.
+ * Build tools follow edited code. They can miss the rest: React Native's Android bundle ignores a changed
+ * JSON file or image, and `expo run` doesn't apply new app config to an android/ or ios/ folder that exists.
+ */
+export async function onlyCodeChanged(exec: Exec, dir: string, base: string): Promise<boolean> {
+  const r = await exec('git', ['diff', '--name-status', '--no-renames', '-z', base, 'HEAD', '--'], { cwd: dir, timeoutMs: 60_000 });
+  if (r.code !== 0) return false;
+  const fields = r.stdout.split('\0');
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [status, file] = [fields[i], fields[i + 1]];
+    if (SETUP.test(file)) return false;
+    if (status === 'M' ? !SCRIPT.test(file) && !NATIVE.test(file) : status !== 'A' || !SCRIPT.test(file)) return false;
+  }
+  return true;
+}
+
+/**
+ * Stops servers a build left running in a worktree. Metro without file watching (`CI=1`) keeps serving the
+ * old app, and `expo run` reuses one it finds for the same folder. Needs `lsof`; without it, nothing is stopped.
+ */
+export async function stopServers(exec: Exec, dir: string): Promise<void> {
+  const listening = (await exec('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-t'], { timeoutMs: 30_000 })).stdout.split('\n').filter((l) => /^\d+$/.test(l));
+  if (!listening.length) return;
+  const folders = await exec('lsof', ['-a', '-p', listening.join(','), '-d', 'cwd', '-Fpn'], { timeoutMs: 30_000 });
+  const root = realpathSync(dir);
+  let pid = 0;
+  for (const line of folders.stdout.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (pid > 1 && (line === `n${root}` || line.startsWith(`n${root}/`))) {
+      try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+    }
+  }
+}
+
 export async function head(exec: Exec, dir: string): Promise<string> {
   return git(exec, dir, ['rev-parse', 'HEAD']);
 }
@@ -96,7 +141,7 @@ export async function commitCode(exec: Exec, dir: string, message: string): Prom
 
 /**
  * Throws away anything not committed, such as files touched while building, filming or testing.
- * Only call it on a throwaway worktree, or on a task worktree right after its work was committed.
+ * Only call it on a throwaway worktree, or on a task worktree before its fix starts or right after its work was committed.
  */
 export async function discardChanges(exec: Exec, dir: string): Promise<void> {
   await git(exec, dir, ['reset', '--hard', '-q']);

@@ -251,6 +251,7 @@ function checkOnDevice(devices: FixDevice[], tools: DeviceTools, buildMinutes: n
     ...devices.map((d) => `- ${d.name} (${d.id}): from this worktree, with \`GRIDBUILD_DEVICE_ID=${d.id}\` set, run:\n\n\`\`\`sh\n${d.run}\n\`\`\`\n\n  It builds, installs and opens the app, and can take up to ${buildMinutes} minutes: give the command that long.`),
     '- Go to the screen from the task and check that the problem is gone. If it isn\'t, find out why, change the code, build and check again.',
     '- If the app won\'t build for a reason that has nothing to do with your change, say so in notChecked and finish.',
+    '- This worktree may hold the build of the app from before your fix, so a build only redoes what changed. After you change dependencies, app config or native project settings, delete that build first (`git clean -ffdXq` removes only what git ignores), or you may still see the old app.',
     '- Gridbuild commits every file git doesn\'t ignore: delete anything the build created that isn\'t part of your fix.',
     ...devices.flatMap((d) => driveTools(d.platform, d.id, tools, d.session, false).map((l) => devices.length > 1 ? `${l} (${d.name})` : l)),
   ].join('\n');
