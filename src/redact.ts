@@ -15,8 +15,8 @@ const PATTERNS: [RegExp, string][] = [
   [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, HIDDEN],
   [/\bya29\.[A-Za-z0-9_-]{20,}/g, HIDDEN],
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1${HIDDEN}`],
-  // user:password@ in URLs
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@"]+:[^\s/@"]+@/gi, `$1${HIDDEN}@`],
+  // user:password@ in URLs. Starts at :// because looking for the scheme first is quadratic on long text without spaces.
+  [/:\/\/[^\s/:@"]+:[^\s/@"]+@/g, `://${HIDDEN}@`],
 ];
 
 export function redact(text: string, env: NodeJS.ProcessEnv = process.env): string {
