@@ -38,6 +38,8 @@ interface Issue { number: number; title: string; createdAt: string; labels?: { n
 function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number[]; prs?: unknown[]; inline?: unknown[]; writers?: string[]; busy?: boolean; listFails?: boolean } = {}) {
   // gh lists the newest first, up to --limit.
   const newest = (list: unknown[], args: string[]) => JSON.stringify((list as { number: number }[]).toSorted((a, b) => b.number - a.number).slice(0, Number(args[args.indexOf('--limit') + 1])));
+  /** Issues whose claim branch exists: made by a claim, gone when it is given back. */
+  const held = new Set<number>();
   const gh = {
     claimed: [] as string[],
     deleted: [] as string[],
@@ -62,11 +64,17 @@ function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number
     if (a === 'api' && args.includes('POST')) {
       const ref = args.find((x) => x.startsWith('ref='))!;
       const n = Number(/github-(\d+)$/.exec(ref)![1]);
-      if (o.taken?.includes(n) || gh.claimed.includes(`gridbuild/github-${n}`)) return { code: 1, stderr: 'gh: Reference already exists (HTTP 422)' };
+      if (o.taken?.includes(n) || held.has(n)) return { code: 1, stderr: 'gh: Reference already exists (HTTP 422)' };
+      held.add(n);
       gh.claimed.push(ref.slice('ref=refs/heads/'.length));
       return { stdout: '{}' };
     }
-    if (a === 'api' && args.includes('DELETE')) { gh.deleted.push(args[args.indexOf('DELETE') + 1]); return {}; }
+    if (a === 'api' && args.includes('DELETE')) {
+      const path = args[args.indexOf('DELETE') + 1];
+      gh.deleted.push(path);
+      held.delete(Number(/github-(\d+)$/.exec(path)?.[1]));
+      return {};
+    }
     if (a === 'api' && /\/collaborators\/([^/]+)\/permission$/.test(b)) {
       const login = /collaborators\/([^/]+)\//.exec(b)![1];
       return (o.writers ?? []).includes(login) ? { stdout: 'write\n' } : { code: 1, stderr: 'HTTP 404' };
