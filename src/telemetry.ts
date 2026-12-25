@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runDetached } from './exec.ts';
 
 export const TELEMETRY_URL = 'https://gridbuild.h4rz.dev/api/t';
 
@@ -61,18 +63,32 @@ export function payload(e: UsageEvent, id: string, version: string): Record<stri
   };
 }
 
-/** Sends one event, waiting at most two seconds. Never throws: a failure only means one count is lost. */
-export async function sendUsage(e: UsageEvent, version: string, notice: (text: string) => void, url = TELEMETRY_URL): Promise<void> {
+/** What Node's `fetch` reads for proxies and certificates. The sender gets nothing else from the environment. */
+const NETWORK_ENV = ['NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_TLS_REJECT_UNAUTHORIZED', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_USE_ENV_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'];
+
+/** The sender is killed after this long, whatever it is stuck on. */
+const SEND_LIMIT_MS = 5000;
+
+/**
+ * Sends one event from a small background process (the end of this file), so a slow or blocked
+ * network never holds up the command. Never throws: a failure only means one count is lost.
+ */
+export function sendUsage(e: UsageEvent, version: string, notice: (text: string) => void, url = TELEMETRY_URL): void {
   const { id, isNew } = machineId();
   if (isNew) notice(NOTICE);
+  const env = Object.fromEntries(NETWORK_ENV.map((name) => [name, process.env[name]]));
+  runDetached(process.execPath, [fileURLToPath(import.meta.url), url], JSON.stringify(payload(e, id, version)), env);
+}
+
+// The background process: posts what sendUsage wrote to its input, then exits.
+if (import.meta.main) {
+  setTimeout(() => process.kill(process.pid, 'SIGKILL'), SEND_LIMIT_MS);
   try {
-    await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload(e, id, version)),
-      signal: AbortSignal.timeout(2000),
-    });
+    let body = '';
+    for await (const chunk of process.stdin) body += chunk;
+    await fetch(process.argv[2], { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   } catch {
-    // Offline, blocked or slow: skip it.
+    // Offline or blocked: skip it.
   }
+  process.exit();
 }

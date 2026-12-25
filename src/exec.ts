@@ -153,6 +153,23 @@ export const runInTerminal: Interactive = (cmd, args, opts = {}) =>
     child.on('close', (code) => { clearTimeout(timer); resolve(code ?? 1); });
   });
 
+/**
+ * For a small job nobody waits for (the usage count). It runs in its own session, so it outlives
+ * this process, Ctrl-C and a closed terminal, and `shutdown` doesn't stop it. No timeout here can
+ * reach it once this process exits, so `cmd` must limit its own time. It gets only `env`.
+ */
+export function runDetached(cmd: string, args: string[], input: string, env: Record<string, string | undefined>): void {
+  try {
+    const child = spawn(cmd, args, { env, detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    child.on('error', () => {});
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+    child.unref();
+  } catch {
+    // Couldn't start: nobody is waiting for it.
+  }
+}
+
 /** Run a shell command line from gridbuild.json, such as the test or build command. */
 export function shell(exec: Exec, command: string, opts: RunOptions): Promise<RunResult> {
   return exec('/bin/sh', ['-c', command], opts);

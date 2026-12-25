@@ -18,7 +18,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/busy.ts`: whether the machine is busy with its own work (Xcode or Gradle builds, CI jobs, `watch.busy`), so `watch` waits.
 - `src/config.ts`: reads `gridbuild.json` in the target repo; secrets come from environment variables, never the file.
 - `src/types.ts`: the plug-point interfaces and the `Task` type.
-- `src/exec.ts`: runs every outside command with a timeout, killing its whole process group.
+- `src/exec.ts`: runs every outside command with a timeout, killing its whole process group. The one exception is `runDetached`, for the usage count, which limits its own time.
 - `src/doctor.ts`: `gridbuild doctor`, all checks in parallel, each with a timeout; on Linux it checks Java and the Android build tools, and skips Xcode and iOS.
 - `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
 - `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts).
@@ -36,7 +36,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/lessons.ts`: Gridbuild's own process lessons in `lessons.md` in the state folder, never in the target repo. Lessons the AI engineer writes while filming wait in `lessons-pending.md` until `gridbuild lessons approve`. Prompts show `lessons.md` as Gridbuild's notes, not as the repo's rules.
 - `src/activity.ts`: an append-only activity log (JSON lines).
 - `src/redact.ts`: removes secrets from everything published (PR body, issue notes) and from the activity log.
-- `src/telemetry.ts`: anonymous usage counts (command, exit code, OS, versions, a random machine id), on by default, off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`, and always off under `node --test`. Never send code, repo or issue names, paths or anything the user typed.
+- `src/telemetry.ts`: anonymous usage counts (command, exit code, OS, versions, a random machine id), on by default, off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`, and always off under `node --test`. A background process sends them, so no command waits for the network. Never send code, repo or issue names, paths or anything the user typed.
 - `test/`: `node --test`, with fakes for every outside tool, so tests never call GitHub, Claude, Codex or a simulator. `node test/dry-run.ts` runs a whole task with a pretend AI engineer.
 
 Keep the interfaces (Source, Queue, DeviceProvider, Agent, Lessons, Activity) small and stable. `--dry-run` writes the branch, PR body and videos to a local folder instead of calling GitHub.

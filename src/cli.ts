@@ -367,7 +367,7 @@ if (import.meta.main) {
   process.exitCode = await main(process.argv.slice(2), usage);
   if (usage.command && telemetryEnabled(!!usage.off)) {
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-    await sendUsage({ command: usage.command, exitCode: process.exitCode, dryRun: usage.dryRun, provider: usage.provider, pr: usage.pr }, version, err);
+    sendUsage({ command: usage.command, exitCode: process.exitCode, dryRun: usage.dryRun, provider: usage.provider, pr: usage.pr }, version, err);
   }
   // Stop what Gridbuild started and still runs, such as an emulator it booted; else Node waits on it forever.
   // On Ctrl-C the signal handler above does this and exits once the claim is given back.
