@@ -59,6 +59,16 @@ function commandEnv(ctx: Pick<ProofContext, 'config'>, extra: Record<string, str
 }
 
 /**
+ * What a `run` command gets on top of that. The AI engineer is told to set the same when it builds, so
+ * its build and Gridbuild's reuse each other's work. A variable the user passes with `agent.env` wins.
+ */
+export async function deviceEnv(config: Config, device: DeviceProvider, deviceId: string, worktree: string): Promise<Record<string, string>> {
+  const own = agentEnv(config.agent.env);
+  const build = Object.entries((await device.buildEnv?.(deviceId, worktree)) ?? {}).filter(([name]) => !(name in own));
+  return { GRIDBUILD_DEVICE_ID: deviceId, ...Object.fromEntries(build) };
+}
+
+/**
  * Records one phase (before or after the fix) on every device. Problems become "not checked" notes.
  * Discards uncommitted changes in `worktree` afterwards: pass a throwaway worktree, or one whose work is committed.
  * `label` keeps the recordings of each device in `proof.devices` apart.
@@ -94,7 +104,7 @@ export async function recordPhase(
       const build = await shell(ctx.exec, setup.run, {
         cwd: o.worktree,
         timeoutMs: ctx.config.proof.buildMinutes * 60_000,
-        ...commandEnv(ctx, { GRIDBUILD_DEVICE_ID: deviceId }),
+        ...commandEnv(ctx, await deviceEnv(ctx.config, device, deviceId, o.worktree)),
       });
       await writePrivate(join(o.outDir, `build-${step}.log`), build.stdout + build.stderr);
       if (build.code !== 0) {

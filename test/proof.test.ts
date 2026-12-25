@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { FIX_SCHEMA } from '../src/agent/prompt.ts';
@@ -212,4 +213,32 @@ test('doctor: finds an iOS tap tool from idb, Maestro or an MCP server, and warn
   assert.equal(ruled.status, 'ok');
   const hidden = await mergeCheck(api({ ...writer, 'repos/example/app/branches/main': { protected: true }, 'repos/example/app/rules/branches/main': [] }), 'example/app', 'main');
   assert.match(hidden.detail, /protected \(this account can't see whether it needs a review\)/);
+});
+
+test('proof: every Android build, and the one the AI engineer is told to run, gets the same variables; iOS gets none and the user\'s own win', async () => {
+  const NAME = 'ORG_GRADLE_PROJECT_reactNativeArchitectures';
+  const builds = async (raw: object) => {
+    const seen = join(tempDir(), 'seen.txt');
+    const run = `echo "$GRIDBUILD_DEVICE_ID $${NAME}" >> '${seen}'`;
+    const android = () => Object.assign(fakeDevice('android'), { buildEnv: async () => ({ [NAME]: 'arm64-v8a' }) });
+    const { d } = await deps({ proof: { ios: { run }, android: { run } }, ...raw }, {}, proofHost().host, { devices: [fakeDevice('ios'), android()], deviceChecks: [Object.assign(android(), { name: 'Dark' })] });
+    await d.queue.add({ id: 't-1', source: 'file', ref: 't', title: 'Typo', body: 'Helo' });
+    assert.ok(await runOnce(d, 't-1'));
+    const fix = (d.agent as ReturnType<typeof fakeAgent>).jobs.find((j) => j.schema === FIX_SCHEMA)!.prompt;
+    return { lines: readFileSync(seen, 'utf8').trimEnd().split('\n').map((l) => l.trim()), fix };
+  };
+  const { lines, fix } = await builds({});
+  const [ios, android] = ['ios-fake-device', 'android-fake-device arm64-v8a'];
+  assert.deepEqual(lines, [ios, android, ios, android, android], 'before, after, then the device check');
+  assert.ok(fix.includes(`with \`GRIDBUILD_DEVICE_ID=android-fake-device ${NAME}=arm64-v8a\` set`));
+  assert.ok(fix.includes('with `GRIDBUILD_DEVICE_ID=ios-fake-device` set'));
+
+  process.env[NAME] = 'x86_64';
+  try {
+    const own = await builds({ agent: { env: [NAME] } });
+    assert.deepEqual(own.lines.filter((l) => l.startsWith('android')), Array(3).fill('android-fake-device x86_64'));
+    assert.ok(own.fix.includes('with `GRIDBUILD_DEVICE_ID=android-fake-device` set'), 'the AI engineer already has it');
+  } finally {
+    delete process.env[NAME];
+  }
 });

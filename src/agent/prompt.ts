@@ -131,6 +131,8 @@ export interface FixDevice {
   id: string;
   /** The `run` command from gridbuild.json: builds, installs and opens the app. */
   run: string;
+  /** What Gridbuild sets for that command. */
+  env: Record<string, string>;
   /** The agent-device session for this device. */
   session: string;
 }
@@ -248,7 +250,7 @@ function checkOnDevice(devices: FixDevice[], tools: DeviceTools, buildMinutes: n
   return [
     '## Check your fix on the device',
     'Gridbuild films the app after your fix, and a fix that only passes tests often fails there. Before you finish, build the app with your change and look:',
-    ...devices.map((d) => `- ${d.name} (${d.id}): from this worktree, with \`GRIDBUILD_DEVICE_ID=${d.id}\` set, run:\n\n\`\`\`sh\n${d.run}\n\`\`\`\n\n  It builds, installs and opens the app, and can take up to ${buildMinutes} minutes: give the command that long.`),
+    ...devices.map((d) => `- ${d.name} (${d.id}): from this worktree, with \`${Object.entries(d.env).map(([k, v]) => `${k}=${v}`).join(' ')}\` set, run:\n\n\`\`\`sh\n${d.run}\n\`\`\`\n\n  It builds, installs and opens the app, and can take up to ${buildMinutes} minutes: give the command that long.`),
     '- Go to the screen from the task and check that the problem is gone. If it isn\'t, find out why, change the code, build and check again.',
     '- If the app won\'t build for a reason that has nothing to do with your change, say so in notChecked and finish.',
     '- Gridbuild commits every file git doesn\'t ignore: delete anything the build created that isn\'t part of your fix.',

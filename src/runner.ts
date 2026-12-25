@@ -16,7 +16,7 @@ import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts'
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
 import { gifImage, toGif } from './proof/gif.ts';
 import { deviceSession, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
-import { agentEvent, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
+import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
@@ -112,7 +112,7 @@ async function filmBefore(d: RunnerDeps, task: Task, base: string, outDir: strin
  * The devices the AI engineer can build the app on and check its fix with while it works. A device that
  * won't start is left out: the after video still tries it.
  */
-async function fixDevices(d: RunnerDeps, task: Task, step: string): Promise<FixDevice[]> {
+async function fixDevices(d: RunnerDeps, task: Task, step: string, worktree: string): Promise<FixDevice[]> {
   const devices: FixDevice[] = [];
   for (const device of d.devices) {
     const setup = d.config.proof[device.platform];
@@ -122,7 +122,7 @@ async function fixDevices(d: RunnerDeps, task: Task, step: string): Promise<FixD
       const session = deviceSession(basename(d.config.stateDir), task.id, `${step}-${device.platform}`);
       const warm = await warmUpDeviceTools(d.exec, d.deviceTools ?? NO_DEVICE_TOOLS, device.platform, id, session);
       if (warm) await d.activity.log('device.tools', { task: task.id, step, problem: warm });
-      devices.push({ name: device.name, platform: device.platform, id, run: setup.run, session });
+      devices.push({ name: device.name, platform: device.platform, id, run: setup.run, env: await deviceEnv(d.config, device, id, worktree), session });
     } catch (err) {
       await d.activity.log('device.skipped', { task: task.id, step, reason: (err as Error).message });
     }
@@ -374,7 +374,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if ((await head(exec, wt.path)) !== p.base) {
         await activity.log('fix.found', { task: task.id, note: 'the branch already has commits beyond the base; using them as the fix' });
       } else {
-        const devices = await fixDevices(d, task, 'fix');
+        const devices = await fixDevices(d, task, 'fix', wt.path);
         const prompt = fixPrompt({
           task,
           rules: await readRepoRules(wt.path),
@@ -433,7 +433,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (!seen.length) break;
       p.retries = (p.retries ?? 0) + 1;
       await persist();
-      const devices = await fixDevices(d, task, `fix-again-${p.retries}`);
+      const devices = await fixDevices(d, task, `fix-again-${p.retries}`, wt.path);
       const prompt = fixPrompt({
         task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
         plan: p.plan?.plan, retry: seen.join('\n'), devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,

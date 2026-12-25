@@ -99,6 +99,8 @@ export interface DeviceProvider {
   check(): Promise<string[]>;
   /** Boots a device if none is running and returns its id. */
   prepare(): Promise<string>;
+  /** Variables that let `run` build in `worktree` only what this device needs. */
+  buildEnv?(deviceId: string, worktree: string): Promise<Record<string, string>>;
   openUrl(deviceId: string, url: string): Promise<void>;
   record(deviceId: string, file: string): Promise<Recording>;
   /** Puts back what `prepare` changed (dark mode, text size, a device it booted). */
