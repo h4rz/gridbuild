@@ -3,7 +3,8 @@
 // nothing the build made reaches the fix, and that the after video never comes from an old build.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync, realpathSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
@@ -13,7 +14,7 @@ import { fileLessons } from '../src/lessons.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
 import type { AgentJob, Task } from '../src/types.ts';
-import { createWorktree, onlyCodeChanged } from '../src/worktree.ts';
+import { createWorktree, onlyCodeChanged, stopServers } from '../src/worktree.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const task: Task = { id: 'github-3', source: 'github', ref: '3', title: 'Fix the typo', body: 'Helo should be Hello' };
@@ -105,7 +106,8 @@ test('in place: which changes a build on top of the old one is sure to show', as
     return sure;
   };
   for (const file of ['app.js', 'src/a.tsx', 'src/new.test.ts', 'Main.swift', 'src/with space é.ts']) assert.equal(await check({ [file]: 'b\n' }), true, file);
-  for (const file of ['src/en.json', 'img.png', 'app.json', 'pnpm-lock.yaml', 'babel.config.js', 'app.config.ts', 'plugins/p.js', 'src/NativeThing.ts', 'patches/x.patch', 'android/build.gradle.kts', 'New.kt', 'Package.swift', '.env.local']) {
+  for (const file of ['app/src/test/kotlin/com/x/NewTest.kt', 'app/src/androidTest/java/T.java', 'Core/Tests/CoreTests/NewTests.swift', '__tests__/a.js']) assert.equal(await check({ 'app.js': 'b\n', [file]: 'b\n' }), true, `${file} is no part of the app`);
+  for (const file of ['app/src/test/resources/x.json', 'src/latest/New.kt', 'src/contests/New.kt', 'src/en.json', 'img.png', 'app.json', 'pnpm-lock.yaml', 'babel.config.js', 'app.config.ts', 'plugins/p.js', 'src/NativeThing.ts', 'patches/x.patch', 'android/build.gradle.kts', 'New.kt', 'Package.swift', '.env.local']) {
     assert.equal(await check({ 'app.js': 'b\n', [file]: 'b\n' }), false, file);
   }
   assert.equal(await onlyCodeChanged(gitAndFakes(), repo, '0'.repeat(40)), false, 'when git can\'t tell');
@@ -170,6 +172,23 @@ test('in place: a server the build leaves running in the worktree is stopped, an
     assert.equal(backends[0], backends[1], 'a server outside the worktree keeps running');
   } finally {
     for (const name of ['metro', 'backend']) try { process.kill(Number(readFileSync(join(ports, name), 'utf8').split(' ')[0])); } catch { /* already gone */ }
+  }
+});
+
+test('in place: adb, an emulator and a Gradle daemon started from the worktree keep running', async () => {
+  const dir = realpathSync(tempDir());
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  const gone = new Promise((r) => child.once('exit', r));
+  const found = (name: string) => gitAndFakes((cmd, args) => (cmd === 'lsof' ? { stdout: args.includes('-t') ? `${child.pid}\n` : `p${child.pid}\nc${name}\nfcwd\nn${dir}\n` } : undefined));
+  try {
+    for (const name of ['adb', 'qemu-system-aarch64', 'java']) await stopServers(found(name), dir);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(child.signalCode, null);
+    await stopServers(found('node'), dir);
+    await gone;
+    assert.equal(child.signalCode, 'SIGTERM');
+  } finally {
+    child.kill('SIGKILL');
   }
 });
 

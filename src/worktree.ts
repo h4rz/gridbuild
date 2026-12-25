@@ -89,6 +89,8 @@ export async function isPristine(exec: Exec, dir: string): Promise<boolean> {
 
 const SCRIPT = /\.(jsx?|tsx?|[cm]js|dart|snap)$/;
 const NATIVE = /\.(swift|kt|java|mm?|h|c|cc|cpp|hpp)$/;
+/** Test code, which no app build contains. */
+const TEST = /(^|\/)(tests?|__tests__|androidTest|\w*Tests)\//;
 /** Code that decides how the app is set up or generated, not what it does. */
 const SETUP = /(^|\/)(\.|plugins?\/|scripts?\/|with[A-Z]|Native|Package\.swift$)|NativeComponent\.|\.config\./;
 
@@ -104,6 +106,7 @@ export async function onlyCodeChanged(exec: Exec, dir: string, base: string): Pr
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const [status, file] = [fields[i], fields[i + 1]];
     if (SETUP.test(file)) return false;
+    if (TEST.test(file) && (SCRIPT.test(file) || NATIVE.test(file))) continue;
     if (status === 'M' ? !SCRIPT.test(file) && !NATIVE.test(file) : status !== 'A' || !SCRIPT.test(file)) return false;
   }
   return true;
@@ -112,16 +115,19 @@ export async function onlyCodeChanged(exec: Exec, dir: string, base: string): Pr
 /**
  * Stops servers a build left running in a worktree. Metro without file watching (`CI=1`) keeps serving the
  * old app, and `expo run` reuses one it finds for the same folder. Needs `lsof`; without it, nothing is stopped.
+ * The build may also have started adb, an emulator or a Gradle daemon from here: those serve no app code and are left alone.
  */
 export async function stopServers(exec: Exec, dir: string): Promise<void> {
   const listening = (await exec('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-t'], { timeoutMs: 30_000 })).stdout.split('\n').filter((l) => /^\d+$/.test(l));
   if (!listening.length) return;
-  const folders = await exec('lsof', ['-a', '-p', listening.join(','), '-d', 'cwd', '-Fpn'], { timeoutMs: 30_000 });
+  const folders = await exec('lsof', ['-a', '-p', listening.join(','), '-d', 'cwd', '-Fpcn'], { timeoutMs: 30_000 });
   const root = realpathSync(dir);
   let pid = 0;
+  let tool = false;
   for (const line of folders.stdout.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
-    else if (pid > 1 && (line === `n${root}` || line.startsWith(`n${root}/`))) {
+    else if (line.startsWith('c')) tool = /^c(adb|emulator|qemu|java)/.test(line);
+    else if (pid > 1 && !tool && (line === `n${root}` || line.startsWith(`n${root}/`))) {
       try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
     }
   }
