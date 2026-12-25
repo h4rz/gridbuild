@@ -20,7 +20,7 @@ import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Vid
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
-import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, git, hasChanges, head, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
+import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
 
 export interface RunnerDeps {
   config: Config;
@@ -89,6 +89,8 @@ export interface Progress {
   tests?: TestResult;
   regression?: Check;
   after?: Filmed;
+  /** The after video came from a clean checkout, so the device checks must too. */
+  cleanBuild?: boolean;
   /** How many times the AI engineer tried again after the after video showed the fix not working. */
   retries?: number;
   /** The after-state on each device in `proof.devices`. */
@@ -98,16 +100,6 @@ export interface Progress {
 }
 
 class Stopped extends Error {}
-
-/** Films in a throwaway worktree at `commit` with no branch, so the app is built from nothing. */
-async function filmFresh<T>(d: RunnerDeps, path: string, commit: string, film: (worktree: string) => Promise<T>): Promise<T> {
-  await createDetachedWorktree(d.exec, { repoDir: d.config.repoDir, path, commit });
-  try {
-    return await film(path);
-  } finally {
-    await removeDetachedWorktree(d.exec, d.config.repoDir, path);
-  }
-}
 
 const films = (d: RunnerDeps) => d.devices.some((x) => d.config.proof[x.platform] && !x.unsupported);
 
@@ -135,10 +127,17 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
     const saved = changed && (await exec('git', ['add', '-A', '--intent-to-add'], { cwd: wt.path, timeoutMs: 120_000 })).code === 0
       && (await exec('git', ['diff', '--binary', `--output=${file}`, 'HEAD'], { cwd: wt.path, timeoutMs: 120_000 })).code === 0;
     if (saved) await d.activity.log('worktree.changes-saved', { task: task.id, file });
-    if (saved || !changed) await startOver();
+    // Loose files git ignores stay where they are: one could be a .env someone added, which belongs in no copy.
+    if (saved || !changed) await dropBuild(exec, wt.path);
   }
   if (!(await atBase()) || !(await isPristine(exec, wt.path))) {
-    return filmFresh(d, join(config.stateDir, 'before', task.id), p.base, film);
+    const path = join(config.stateDir, 'before', task.id);
+    await createDetachedWorktree(exec, { repoDir: config.repoDir, path, commit: p.base });
+    try {
+      return await film(path);
+    } finally {
+      await removeDetachedWorktree(exec, config.repoDir, path);
+    }
   }
   p.filmingBefore = true;
   await persist();
@@ -154,15 +153,42 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   return before;
 }
 
+/** The app didn't build, or the fix wasn't seen: a build on top of an older one could be why. */
+export const fixNotSeen = (f: Filmed) => !!f.buildFailed || f.videos.some((v) => v.attempt);
+
 /**
- * Films committed work: in the task's worktree when a build there is sure to show it, else built from
- * nothing. The video must never show the old app.
+ * Films committed work: in the task's worktree when a build there is sure to show it, else in a clean
+ * checkout, where the app is built from nothing. The video must never show the old app, so when `doubt`
+ * says the fix wasn't seen in the task's worktree, a clean build has the last word.
+ * `clean` skips the task's worktree. `keep` leaves a good clean checkout for the next call, and `reuse` takes it.
  */
-export async function filmFix<T>(d: RunnerDeps, o: { task: Task; worktree: string; base: string }, film: (worktree: string) => Promise<T>): Promise<T> {
+export async function filmFix<T>(
+  d: RunnerDeps,
+  o: { task: Task; worktree: string; base: string; clean?: boolean; keep?: () => boolean; reuse?: boolean; doubt?: (filmed: T) => boolean },
+  film: (worktree: string) => Promise<T>,
+): Promise<T> {
+  const { exec, config } = d;
   if (!films(d)) return film(o.worktree);
-  await stopServers(d.exec, o.worktree);
-  if (await onlyCodeChanged(d.exec, o.worktree, o.base)) return film(o.worktree);
-  return filmFresh(d, join(d.config.stateDir, 'after', o.task.id), await head(d.exec, o.worktree), film);
+  await stopServers(exec, o.worktree);
+  if (!o.clean && (await onlyCodeChanged(exec, o.worktree, o.base))) {
+    const filmed = await film(o.worktree);
+    if (d.signal?.aborted || !o.doubt?.(filmed)) return filmed;
+    await d.activity.log('proof.clean-build', { task: o.task.id, reason: 'the fix was not seen in a build on top of an older one' });
+    await stopServers(exec, o.worktree);
+  }
+  const path = join(config.stateDir, 'after', o.task.id);
+  const commit = await head(exec, o.worktree);
+  const ready = o.reuse && existsSync(join(path, '.git')) && (await head(exec, path)) === commit && !(await hasChanges(exec, path));
+  if (!ready) await createDetachedWorktree(exec, { repoDir: config.repoDir, path, commit });
+  let kept = false;
+  try {
+    const filmed = await film(path);
+    kept = !!o.keep?.() && !d.signal?.aborted && !o.doubt?.(filmed);
+    return filmed;
+  } finally {
+    // Ctrl-C: a checkout that was already built is still good for the resume.
+    if (!kept && !(ready && d.signal?.aborted)) await removeDetachedWorktree(exec, config.repoDir, path);
+  }
 }
 
 /**
@@ -480,9 +506,19 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await activity.log('regression.finished', { task: task.id, state: regression.state, reason: regression.reason });
       await save('tested', { tests, regression });
     };
-    const filmAfter = async () => save('filmed-after', {
-      after: await filmFix(d, { task, worktree: wt.path, base: p.base }, (worktree) => recordPhase(d, { task, worktree, outDir: proofDir, phase: 'after' })),
-    });
+    const filmAfter = async () => {
+      let clean = false;
+      const after = await filmFix(d, {
+        task, worktree: wt.path, base: p.base,
+        keep: () => !!d.deviceChecks?.length && !budget.hit() && !timeHit(),
+        // Once per task: if a clean build didn't show the first fix either, the old build wasn't the reason.
+        doubt: (f: Filmed) => !p.retries && !budget.hit() && !timeHit() && fixNotSeen(f),
+      }, (worktree) => {
+        clean = worktree !== wt.path;
+        return recordPhase(d, { task, worktree, outDir: proofDir, phase: 'after' });
+      });
+      await save('filmed-after', { after, cleanBuild: clean || undefined });
+    };
     if (!finished('tested')) await test();
     if (!finished('filmed-after')) await filmAfter();
 
@@ -516,7 +552,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     if (!finished('checked-devices')) {
       const devices = d.deviceChecks ?? [];
       const check = (worktree: string) => checkDevices(d, { task, worktree, outDir: proofDir, devices });
-      await save('checked-devices', { deviceChecks: devices.length ? await filmFix(d, { task, worktree: wt.path, base: p.base }, check) : [] });
+      await save('checked-devices', { deviceChecks: devices.length ? await filmFix(d, { task, worktree: wt.path, base: p.base, clean: p.cleanBuild, reuse: true }, check) : [] });
     }
 
     if (!finished('pushed')) {

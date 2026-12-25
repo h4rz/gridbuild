@@ -85,13 +85,53 @@ test('in place: the after video is built from nothing when a build could miss th
     assert.ok(await t.once(), what);
     const [, ...after] = t.builds();
     assert.equal(after.length, 2, `${what}: the after video and the device check`);
-    for (const b of after) {
-      assert.ok(b.cwd.endsWith(`after/${task.id}`), what);
-      assert.deepEqual([b.app, b.reused], ['Hello', ''], what);
-    }
+    assert.ok(after.every((b) => b.cwd.endsWith(`after/${task.id}`)), what);
+    assert.deepEqual(after.map((b) => `${b.app}:${b.reused}`), ['Hello:', 'Hello:Hello'], `${what}: one clean checkout serves both`);
     assert.deepEqual(t.left(), [], `${what}: the extra copy is gone`);
     assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'KEEP=1\n', `${what}: the task's worktree keeps its files`);
   }
+});
+
+test('in place: Ctrl-C during the device checks keeps the clean checkout for the resume', async () => {
+  const stop = new AbortController();
+  const t = await setup({ deviceCheck: true, fix: { 'app.js': 'Hello\n', 'app.json': '{"a":1}\n' } });
+  const [device] = t.deps.deviceChecks!;
+  assert.equal(await t.once({ deviceChecks: [{ ...device, async prepare() { stop.abort(); return 'x'; } }], signal: stop.signal, exec: untilStopped(stop) }), undefined);
+  assert.deepEqual(t.left(), ['after']);
+  await t.deps.queue.release(task.id);
+  assert.ok(await t.once(), (await t.item()).error);
+  assert.deepEqual(t.builds().map((b) => `${b.app}:${b.reused}`), ['Helo:', 'Hello:', 'Hello:Hello'], 'one clean build in all');
+  assert.deepEqual(t.left(), []);
+});
+
+test('in place: when the fix is not seen on top of the old build, a clean build has the last word', async () => {
+  // A build script that skips what is already there, so it installs the old app again.
+  const seen = (job: AgentJob) => readFileSync(join(job.cwd, 'out/installed'), 'utf8').trim();
+  for (const fixed of ['Hello\n', 'Still wrong\n']) {
+    const t = await setup({
+      deviceCheck: true, build: '[ -e out/installed ] || cp app.js out/installed', fix: { 'app.js': fixed },
+      drive: (job) => (job.prompt.includes('before the fix') || seen(job) === 'Hello' ? undefined : { shown: false, note: `it says ${seen(job)}` }),
+    });
+    assert.ok(await t.once());
+    const after = t.builds().slice(1);
+    const good = fixed === 'Hello\n';
+    assert.deepEqual(after.map((b) => b.cwd.split('/').at(-2)), ['worktrees', 'after', 'after']);
+    assert.deepEqual(after.map((b) => b.reused), ['Helo', '', good ? 'Hello' : ''], 'the device check never goes back to the old build');
+    const progress = JSON.parse(readFileSync(join(t.state, 'runs', task.id, 'progress.json'), 'utf8'));
+    assert.equal(!progress.after.videos[0].attempt, good);
+    assert.equal(progress.deviceChecks[0].state, good ? 'PASS' : 'NOT CHECKED');
+    assert.deepEqual(t.left(), []);
+  }
+});
+
+test('in place: a fix that really doesn\'t work costs one extra clean build, not one per try', async () => {
+  const t = await setup({ drive: (job) => (job.prompt.includes('before the fix') ? undefined : { shown: false, reproduced: true, reason: 'still wrong' }), onFix: (job) => writeFiles(job.cwd, { 'app.js': `${readFileSync(join(job.cwd, 'app.js'), 'utf8').trim()}!\n` }) });
+  assert.ok(await t.once());
+  const tries = 1 + t.deps.config.proof.retries;
+  assert.ok(tries > 2);
+  assert.equal(t.builds().filter((b) => b.cwd.includes('/after/')).length, 1);
+  assert.equal(t.builds().length, 1 + tries + 1);
+  assert.deepEqual(t.left(), []);
 });
 
 test('in place: which changes a build on top of the old one is sure to show', async () => {
@@ -199,7 +239,7 @@ test('in place: a problem that could not be reproduced leaves no build on disk',
   assert.ok(existsSync(t.wt) && !existsSync(join(t.wt, 'out')));
 });
 
-test('in place: Ctrl-C while filming, then a resume, starts from a clean checkout and keeps a copy of any changes', async () => {
+for (const env of [false, true]) test(`in place: Ctrl-C while filming, then a resume, starts from a clean checkout and keeps a copy of any changes${env ? ', and an added .env' : ''}`, async () => {
   const stop = new AbortController();
   const t = await setup({
     build: 'echo changed > app.json',
@@ -209,15 +249,20 @@ test('in place: Ctrl-C while filming, then a resume, starts from a clean checkou
   assert.equal((await t.item()).state, 'claimed');
   assert.ok(existsSync(join(t.wt, 'out/half')), 'left as it was when it stopped');
   await t.deps.queue.release(task.id);
+  if (env) writeFiles(t.wt, { '.env': 'SECRET=hunter2\n' });
 
   assert.ok(await t.once(), (await t.item()).error);
-  assert.deepEqual(t.builds().map((b) => b.reused), ['', '', 'Helo'], 'the half-made build is not reused');
+  assert.deepEqual(t.builds().map((b) => b.reused), ['', '', env ? '' : 'Helo'], 'the half-made build is not reused');
+  if (env) assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'SECRET=hunter2\n', 'a file git ignores is still there');
   assert.ok(!existsSync(join(t.wt, 'out/half')));
   assert.deepEqual(await t.fixFiles(), ['app.js']);
   const run = join(t.state, 'runs', task.id);
   const copy = readFileSync(join(run, readdirSync(run).find((f) => f.startsWith('interrupted-'))!), 'utf8');
   assert.match(copy, /\+mine/);
   assert.match(copy, /\+changed/);
+  for (const file of readdirSync(t.state, { recursive: true, withFileTypes: true })) {
+    if (file.isFile() && file.name !== '.env') assert.ok(!readFileSync(join(file.parentPath, file.name), 'utf8').includes('hunter2'), file.name);
+  }
 });
 
 test('in place: a worktree someone worked in is never touched', async () => {
