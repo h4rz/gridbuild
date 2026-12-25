@@ -78,6 +78,19 @@ export async function removeDetachedWorktree(exec: Exec, repoDir: string, path: 
   await git(exec, repoDir, ['worktree', 'prune']);
 }
 
+/**
+ * Clears a build that was cut short: all changes, and the folders git ignores. A loose ignored file stays,
+ * such as a .env. Files in a generated folder go with it, even those only its own .gitignore hid.
+ */
+export async function dropBuild(exec: Exec, dir: string): Promise<void> {
+  const status = await git(exec, dir, ['status', '--porcelain', '-z', '--ignored']);
+  for (const entry of status.split('\0')) {
+    if (entry.startsWith('!! ') && entry.endsWith('/')) await rm(join(dir, entry.slice(3)), { recursive: true, force: true });
+  }
+  await discardChanges(exec, dir);
+  await discardChanges(exec, dir);
+}
+
 export async function hasChanges(exec: Exec, dir: string): Promise<boolean> {
   return (await git(exec, dir, ['status', '--porcelain'])) !== '';
 }

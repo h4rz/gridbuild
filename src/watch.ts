@@ -16,7 +16,7 @@ import { attachArgs, gifImage } from './proof/gif.ts';
 import { recordPhase, runTests, agentEvent, testLine } from './proof/proof.ts';
 import { openPrCap } from './public-repo.ts';
 import { redact, writePrivate } from './redact.ts';
-import { filmFix, publishGifs, runOnce, type Progress, type RunnerDeps } from './runner.ts';
+import { filmFix, fixNotSeen, publishGifs, runOnce, type Progress, type RunnerDeps } from './runner.ts';
 import { readState, writeState } from './state-file.ts';
 import type { QueueItem, Task } from './types.ts';
 import { baseCommit, branchFor, commitCode, createWorktree, discardChanges, git, hasChanges } from './worktree.ts';
@@ -276,7 +276,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     await discardChanges(exec, wt.path);
     const ctx = { ...d, agent: budget.agent };
     const tests = await runTests(ctx, { worktree: wt.path, outDir });
-    const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
+    const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base, doubt: fixNotSeen }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
     await d.host.push({ branch: wt.branch, worktree: wt.path });
     const links = await publishGifs(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { changed?: unknown };
