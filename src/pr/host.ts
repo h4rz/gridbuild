@@ -29,6 +29,12 @@ export interface PrHost {
   open(req: OpenRequest): Promise<PullRequest>;
   push(pr: Pick<PullRequest, 'branch' | 'worktree'>): Promise<void>;
   /**
+   * Asked before the expensive steps: why `push` or `open` would be refused at the end, if that is already
+   * certain. A check that can't tell (offline, a GitHub error, a timeout) is listed in `unchecked` and stops nothing.
+   * `films`: the pull request will show videos, and only an account with write access can attach them.
+   */
+  refusal?(req: Pick<PullRequest, 'branch' | 'worktree'> & { films: boolean }): Promise<{ reason?: string; unchecked: string[] }>;
+  /**
    * How many pull requests count toward the cap, drafts included: Gridbuild's own `gridbuild/` branches
    * in this repo, or, from a fork, every pull request you have open on the upstream repo.
    */
@@ -80,6 +86,36 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
   }
 
   const fork = opts.fork;
+
+  /** Our pull requests for a branch: the open one, or, with none open, why a closed or merged one stops us. */
+  async function findPr(branch: string, o?: RunOptions): Promise<{ open?: { url: string; number: number }; ended?: string }> {
+    // Only a pull request from our own branch counts: anyone can open one from a fork with the same branch name.
+    const found = JSON.parse(await gh(['pr', 'list', '--repo', await repo(), '--head', branch, '--state', 'all', '--json', 'url,number,state,isCrossRepository,headRepositoryOwner', '--limit', '10'], o) || '[]') as { url: string; number: number; state?: string; isCrossRepository?: boolean; headRepositoryOwner?: { login?: string } }[];
+    const ours = found.filter((p) => fork ? p.isCrossRepository && p.headRepositoryOwner?.login?.toLowerCase() === fork.owner.toLowerCase() : !p.isCrossRepository);
+    const open = ours.find((p) => !p.state || p.state === 'OPEN');
+    if (open) return { open };
+    // A closed or merged pull request was someone's decision: don't edit it or open the same one again.
+    const ended = ours.find((p) => p.state && p.state !== 'OPEN');
+    return ended ? { ended: `The pull request for ${branch} is ${(ended.state ?? '').toLowerCase()}: ${ended.url}. Reopen it on GitHub to update it, then run Gridbuild again.` } : {};
+  }
+
+  /** Whether git would refuse to push the branch as it is now. Sends nothing, and runs no hooks. */
+  async function pushRefusal(branch: string, worktree: string, o: RunOptions): Promise<string | undefined> {
+    const r = await exec('git', ['push', '--dry-run', '--porcelain', '--no-verify', 'origin', branch], { ...o, cwd: worktree });
+    if (r.code === 0) return undefined;
+    if (/^!/m.test(r.stdout)) return `${branch} on GitHub has commits that this machine's copy (${worktree}) doesn't have, so git would refuse to push the fix. Merge that branch into this machine's copy, or delete it on GitHub if nobody needs it (that closes its pull request), then run Gridbuild again.`;
+    const denied = r.stderr.split('\n').find((l) => /Permission to \S+ denied/.test(l));
+    if (denied) return `git can't push to origin: ${denied.trim()} Give that account write access, then run Gridbuild again.`;
+    throw new Error(`git push --dry-run failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`);
+  }
+
+  /** Whether `gh --attach` would refuse the videos. It reads the same permission, which is empty for a GitHub App. */
+  async function attachRefusal(o: RunOptions): Promise<string | undefined> {
+    const target = await repo();
+    const permission = await gh(['repo', 'view', target, '--json', 'viewerPermission', '--jq', '.viewerPermission'], o);
+    return ['READ', 'TRIAGE'].includes(permission) ? `The GitHub account \`gh\` is signed in with can't write to ${target}, so it can't attach the videos to a pull request. Give it write access, or sign in with an account that has it, then run Gridbuild again.` : undefined;
+  }
+
   return {
     async publishProof(taskId, files) {
       if (!files.length) return {};
@@ -113,21 +149,16 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       const target = await repo();
       const toPr = (url: string, n?: number) => ({ url, number: n ?? Number(url.split('/').pop()), branch: req.branch, worktree: req.worktree });
       // After a restart the PR may already exist; never open a second one for the branch.
-      // Only a pull request from our own branch counts: anyone can open one from a fork with the same branch name.
-      const found = JSON.parse(await gh(['pr', 'list', '--repo', target, '--head', req.branch, '--state', 'all', '--json', 'url,number,state,isCrossRepository,headRepositoryOwner', '--limit', '10']) || '[]') as { url: string; number: number; state?: string; isCrossRepository?: boolean; headRepositoryOwner?: { login?: string } }[];
-      const ours = found.filter((p) => fork ? p.isCrossRepository && p.headRepositoryOwner?.login?.toLowerCase() === fork.owner.toLowerCase() : !p.isCrossRepository);
-      const existing = ours.filter((p) => !p.state || p.state === 'OPEN');
-      // A closed or merged pull request was someone's decision: don't edit it or open the same one again.
-      const ended = ours.find((p) => p.state && p.state !== 'OPEN');
-      if (!existing.length && ended) throw new Error(`The pull request for ${req.branch} is ${(ended.state ?? '').toLowerCase()}: ${ended.url}. Reopen it on GitHub to update it, then run Gridbuild again.`);
+      const { open: existing, ended } = await findPr(req.branch);
+      if (ended) throw new Error(ended);
       const labels = fork ? [] : req.labels ?? [];
       if (labels.length) await ensureLabels(target, labels);
       const bodyFile = join(req.runDir, 'pr-body.md');
       await writeFile(bodyFile, req.body);
-      if (existing[0]?.url) {
+      if (existing) {
         // Refresh the title and description, so proof filmed after a resume shows up on the PR.
-        await gh(['pr', 'edit', String(existing[0].number), '--repo', target, '--title', req.title, '--body-file', bodyFile, ...attachArgs(req.body), ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
-        return toPr(existing[0].url, existing[0].number);
+        await gh(['pr', 'edit', String(existing.number), '--repo', target, '--title', req.title, '--body-file', bodyFile, ...attachArgs(req.body), ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
+        return toPr(existing.url, existing.number);
       }
       const head = fork ? `${fork.owner}:${req.branch}` : req.branch;
       const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', req.title, '--body-file', bodyFile, ...attachArgs(req.body), ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])], { timeoutMs: 300_000 });
@@ -139,6 +170,20 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
         throw new Error(`Pull request ${url} comes from a fork. On a public repo Gridbuild pushes its branches to ${target} itself and never opens a pull request from a fork.`);
       }
       return pr;
+    },
+
+    async refusal(req) {
+      const o = { timeoutMs: 20_000 };
+      const checks = await Promise.allSettled([
+        findPr(req.branch, o).then((pr) => pr.ended),
+        pushRefusal(req.branch, req.worktree, o),
+        // From a fork, the videos go on a branch of the fork instead.
+        req.films && !fork ? attachRefusal(o) : undefined,
+      ]);
+      return {
+        reason: checks.flatMap((c) => (c.status === 'fulfilled' && c.value ? [c.value] : []))[0],
+        unchecked: checks.flatMap((c) => (c.status === 'rejected' ? [c.reason instanceof Error ? c.reason.message : String(c.reason)] : [])),
+      };
     },
 
     async push(pr) {
