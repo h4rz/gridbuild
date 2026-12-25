@@ -149,7 +149,8 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
     },
 
     async record(deviceId, file) {
-      const proc = startProc('xcrun', ['simctl', 'io', deviceId, 'recordVideo', '--codec=h264', '--force', file], { timeoutMs: RECORD_LIMIT_MS });
+      // Only SIGINT ends the recording. After SIGTERM, simctl is gone but the simulator goes on recording, and refuses the next one until it restarts.
+      const proc = startProc('xcrun', ['simctl', 'io', deviceId, 'recordVideo', '--codec=h264', '--force', file], { timeoutMs: RECORD_LIMIT_MS, stopSignal: 'SIGINT' });
       // simctl starts with a "Note:" about the display; the line that matters comes after it.
       const failed = (r: RunResult) => {
         const why = (r.stderr + r.stdout).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('Note:')).pop();

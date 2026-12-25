@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { iosSimulator, parseSimctlDevices } from '../src/devices/ios.ts';
 import { androidEmulator, parseAdbDevices } from '../src/devices/android.ts';
-import type { Proc } from '../src/exec.ts';
+import type { Proc, RunOptions } from '../src/exec.ts';
 import { fakeExec } from './fakes.ts';
 
 const SIMS = JSON.stringify({
@@ -16,10 +16,10 @@ const SIMS = JSON.stringify({
 });
 
 function fakeStart(output = '', code = 0) {
-  const started: { cmd: string; args: string[] }[] = [];
+  const started: { cmd: string; args: string[]; opts?: RunOptions }[] = [];
   const stopped: string[] = [];
-  const start = (cmd: string, args: string[]): Proc => {
-    started.push({ cmd, args });
+  const start = (cmd: string, args: string[], opts?: RunOptions): Proc => {
+    started.push({ cmd, args, opts });
     const result = { code, stdout: '', stderr: output, timedOut: false };
     return { output: () => output, done: Promise.resolve(result), stop: async (signal = 'SIGINT') => { stopped.push(signal); return result; } };
   };
@@ -54,6 +54,7 @@ test('ios: boots the chosen simulator, opens links and records with simctl', asy
   await rec.stop();
   assert.deepEqual(started[0].args, ['simctl', 'io', 'AAA', 'recordVideo', '--codec=h264', '--force', '/tmp/ios-before.mp4']);
   assert.deepEqual(stopped, ['SIGINT']);
+  assert.equal(started[0].opts?.stopSignal, 'SIGINT', 'Ctrl-C ends the recording too, so the simulator is free for the next run');
   // With no device named, an already booted simulator is used without booting.
   const exec2 = fakeExec(() => ({ stdout: SIMS }));
   assert.equal(await iosSimulator({ platform: 'darwin', exec: exec2 }).prepare(), 'BBB');

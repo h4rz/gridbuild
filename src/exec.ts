@@ -10,6 +10,8 @@ export interface RunOptions {
   env?: Record<string, string | undefined>;
   /** Give the command only `env`, not this process's environment (see `agentEnv` in config.ts). */
   cleanEnv?: boolean;
+  /** What asks this command to stop, at its timeout or on Ctrl-C. Defaults to SIGTERM. */
+  stopSignal?: NodeJS.Signals;
 }
 
 export interface RunResult {
@@ -31,7 +33,8 @@ export type Start = (cmd: string, args: string[], opts?: RunOptions) => Proc;
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT = 20 * 1024 * 1024;
-const live = new Set<ChildProcess>();
+/** Every running command, with the signal that asks it to stop. */
+const live = new Map<ChildProcess, NodeJS.Signals>();
 let stopping = false;
 
 function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -73,7 +76,8 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     const result = { code: 1, stdout: '', stderr: `${cmd}: ${(err as Error).message}`, timedOut: false };
     return { child: undefined, done: Promise.resolve(result), output: () => result.stderr };
   }
-  live.add(child);
+  const stopSignal = opts.stopSignal ?? 'SIGTERM';
+  live.set(child, stopSignal);
   const done = new Promise<RunResult>((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
@@ -96,7 +100,7 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     if (timeoutMs) {
       timer = setTimeout(() => {
         timedOut = true;
-        killGroup(child, 'SIGTERM');
+        killGroup(child, stopSignal);
         setTimeout(() => killGroup(child, 'SIGKILL'), 3000).unref();
         setTimeout(() => finish(124), 6000).unref();
       }, timeoutMs);
@@ -118,7 +122,8 @@ export const start: Start = (cmd, args, opts = {}) => {
     async stop(signal = 'SIGINT', graceMs = 20_000) {
       const child = p.child;
       if (!child) return p.done;
-      killGroup(child, signal);
+      // `shutdown` already asked it to stop; a second signal could cut that short.
+      if (!stopping) killGroup(child, signal);
       const timer = setTimeout(() => killGroup(child, 'SIGKILL'), graceMs);
       const result = await p.done;
       clearTimeout(timer);
@@ -154,15 +159,16 @@ export function shell(exec: Exec, command: string, opts: RunOptions): Promise<Ru
 }
 
 /**
- * For Ctrl-C: start no new commands, send SIGTERM to every running command's process group,
+ * For Ctrl-C: start no new commands, ask every running command's process group to stop,
  * wait up to `graceMs` for the groups to exit, then SIGKILL whatever is left.
  */
 export async function shutdown(graceMs = 10_000): Promise<void> {
   stopping = true;
-  const groups = [...live].flatMap((c) => (c.pid === undefined ? [] : [c.pid]));
-  for (const pid of groups) {
-    try { process.kill(-pid, 'SIGTERM'); } catch { /* already gone */ }
+  const running = [...live].flatMap(([c, signal]) => (c.pid === undefined ? [] : [{ pid: c.pid, signal }]));
+  for (const { pid, signal } of running) {
+    try { process.kill(-pid, signal); } catch { /* already gone */ }
   }
+  const groups = running.map((r) => r.pid);
   const deadline = Date.now() + graceMs;
   while (groups.some(groupAlive) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
   for (const pid of groups.filter(groupAlive)) {
