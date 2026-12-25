@@ -21,6 +21,24 @@ test('exec: kills a hung command and its children at the timeout', async () => {
   assert.ok(Date.now() - began < 8000, 'returned soon after the timeout');
 });
 
+test('exec: stopping Gridbuild asks each command to stop once, with the signal it needs', async () => {
+  const log = join(tempDir(), 'signals.txt');
+  // `shutdown` ends a whole process, so it runs in its own.
+  const script = `
+    import { existsSync } from 'node:fs';
+    import { shutdown, start } from ${JSON.stringify(new URL('../src/exec.ts', import.meta.url).href)};
+    const command = (name) => 'trap "echo ' + name + ' INT >> ${log}; stop=1" INT; trap "echo ' + name + ' TERM >> ${log}; stop=1" TERM; touch ${log}.' + name + '; while [ -z "$stop" ]; do sleep 0.1; done; sleep 0.3';
+    const recording = start('/bin/sh', ['-c', command('recording')], { stopSignal: 'SIGINT' });
+    start('/bin/sh', ['-c', command('build')]);
+    while (!existsSync('${log}.recording') || !existsSync('${log}.build')) await new Promise((r) => setTimeout(r, 20));
+    const down = shutdown();
+    await recording.stop('SIGINT');
+    await down;`;
+  const r = await run(process.execPath, ['--input-type=module', '-e', script], { timeoutMs: 30_000 });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').sort(), ['build TERM', 'recording INT']);
+});
+
 const gone = async (pid: number) => {
   for (let i = 0; i < 40; i++) {
     try { process.kill(pid, 0); } catch { return true; }
