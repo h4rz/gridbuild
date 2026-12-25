@@ -209,6 +209,29 @@ test('redact: hides secret env values and known token formats', async () => {
   assert.equal(statSync(join(dir, 'tests.txt')).mode & 0o777, 0o600);
 });
 
+test('redact: hides user:password@ in URLs and leaves other URLs alone', () => {
+  const cases: [string, string][] = [
+    ['https://sam:s3cret@github.com/a.git', 'https://[redacted]@github.com/a.git'],
+    ['git+ssh://a:b@h and "postgres://u:p:q@db:5432/x"', 'git+ssh://[redacted]@h and "postgres://[redacted]@db:5432/x"'],
+    ['http://a:b@c,HTTP://d:e@f', 'http://[redacted]@c,HTTP://[redacted]@f'],
+    ['url_https://sam:s3cret@h', 'url_https://[redacted]@h'],
+    ['http://localhost:8081/a@b', 'http://localhost:8081/a@b'],
+    ['https://sam@github.com/a.git', 'https://sam@github.com/a.git'],
+    ['git@github.com:me/app.git', 'git@github.com:me/app.git'],
+  ];
+  for (const [text, expected] of cases) assert.equal(redact(text, {}), expected);
+});
+
+test('redact: long text without spaces takes no noticeable time', () => {
+  for (const part of ['ab-cd-', 'com.example.app.', '://', '://a:', ':']) {
+    const text = part.repeat(Math.ceil(200_000 / part.length));
+    const began = process.cpuUsage();
+    assert.equal(redact(text, {}), text);
+    const { user, system } = process.cpuUsage(began);
+    assert.ok(user + system < 2_000_000, `${part} took ${(user + system) / 1000} ms of CPU`);
+  }
+});
+
 test('activity: appends JSON lines and reads them back', async () => {
   const dir = tempDir();
   const lines: string[] = [];
