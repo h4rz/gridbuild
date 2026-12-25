@@ -166,7 +166,7 @@ async function work(d: RunnerDeps, github: GitHub, task: Task): Promise<string> 
   return task.id;
 }
 
-/** Deletes the claim branch on GitHub, unless the fix was already pushed to it. */
+/** Deletes the claim branch on GitHub, unless the fix was already pushed to it or it holds anyone's commits. */
 async function releaseClaim(d: RunnerDeps, github: GitHub, task: Task): Promise<void> {
   let progress: Progress | undefined;
   try {
@@ -176,6 +176,12 @@ async function releaseClaim(d: RunnerDeps, github: GitHub, task: Task): Promise<
     return;
   }
   if (progress?.phase === 'pushed' || progress?.phase === 'pr-opened') return;
+  // Only a branch known to hold nothing beyond the base goes: someone may have pushed their own work to it.
+  const ahead = await github.gh(['api', `repos/${github.repo}/compare/${d.config.baseBranch}...${branchFor(task.id)}`, '--jq', '.ahead_by']);
+  if (ahead.code !== 0 || ahead.stdout.trim() !== '0') {
+    await d.activity.log('watch.branch-kept', { task: task.id, branch: branchFor(task.id) });
+    return;
+  }
   await github.gh(['api', '-X', 'DELETE', `repos/${github.repo}/git/refs/heads/${branchFor(task.id)}`]);
 }
 
