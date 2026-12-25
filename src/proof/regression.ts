@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { RegressionTest } from '../agent/prompt.ts';
 import { discardChanges, hasChanges, head } from '../worktree.ts';
-import type { Exec } from '../exec.ts';
+import { CUT, type Exec } from '../exec.ts';
 import type { Check, CheckState } from './checks.ts';
 import { runTests, type ProofContext, type TestResult } from './proof.ts';
 
@@ -106,6 +106,10 @@ export async function verifyRegression(ctx: ProofContext, o: {
       const output = stripVTControlCharacters(await readFile(base.file, 'utf8'));
       const unbuilt = !base.passed && test.files.some((f) => new RegExp(`${basename(f).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\n]*error`).test(output));
       return check('NOT CHECKED', unbuilt ? 'the test does not build on the base (it uses code the fix adds), so it could not be run there' : 'the test output did not show the named test failing on the base');
+    }
+    // The part left out could hold another result for the same name.
+    for (const run of [o.tests, base]) {
+      if ((await readFile(run.file, 'utf8')).includes(CUT)) return check('NOT CHECKED', 'the test output was too long to keep whole');
     }
     return check('PASS', 'the named test failed on the base and passed on the fix');
   } catch {
