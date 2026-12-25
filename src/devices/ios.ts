@@ -117,7 +117,9 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
         await simctl(['boot', device.udid], 120_000);
         await simctl(['bootstatus', device.udid, '-b'], 300_000);
       }
-      changed = { udid: device.udid, booted, ui: [] };
+      // Every step prepares the same simulator again: keep what the first one changed.
+      const earlier = changed?.udid === device.udid ? changed : undefined;
+      changed = { udid: device.udid, booted: booted || !!earlier?.booted, ui: earlier?.ui ?? [] };
       const wanted: [string, string | undefined][] = [
         ['appearance', opts.appearance],
         ['content_size', opts.textSize === 'large' ? LARGE_TEXT : opts.textSize === 'default' ? 'large' : undefined],
@@ -138,7 +140,7 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       changed = undefined;
       if (!c) return;
       for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', c.udid, setting, was], { timeoutMs: 30_000 });
-      // A simulator booted only for this check is shut down again, so device checks don't pile up.
+      // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
       if (c.booted) await exec('xcrun', ['simctl', 'shutdown', c.udid], { timeoutMs: 60_000 });
     },
 

@@ -110,7 +110,12 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
         if (i.state === 'claimed' && i.pid === process.pid) await deps.queue.release(i.task.id);
       }
     }, () => lock.release());
-    return await fn(deps);
+    try {
+      return await fn(deps);
+    } finally {
+      // Unlike the emulator, a simulator isn't a child process, so `shutdown` doesn't stop it.
+      for (const device of deps.devices) await device.release?.();
+    }
   } finally {
     lock.release();
   }
