@@ -270,6 +270,8 @@ node test/dry-run.ts
 
 The tests use stand-ins for every outside tool, so they never call GitHub, Claude, Codex or a simulator.
 
+Want to help? Read [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as [SECURITY.md](SECURITY.md) explains.
+
 ## License
 
 [MIT](LICENSE)
