@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run } from '../src/exec.ts';
 import { doctor, formatDoctor } from '../src/doctor.ts';
+import { isMac } from '../src/platform.ts';
 import { fixtureRepo, gitAndFakes, gitIn, tempDir } from './fakes.ts';
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
@@ -52,7 +53,9 @@ test('cli: init writes a starter config for an Expo app, then status reads no ta
   assert.equal(config.baseBranch, 'main');
   assert.equal(config.test, 'npm test');
   assert.equal(config.watchers, undefined);
-  assert.match(config.proof.ios.run, /expo run:ios .*--no-bundler/);
+  assert.match(config.proof.android.run, /expo run:android .*--no-bundler/);
+  if (isMac()) assert.match(config.proof.ios.run, /expo run:ios .*--no-bundler/);
+  else assert.equal(config.proof.ios, undefined, 'iOS needs a Mac');
   assert.equal((await cli(['init'], repo)).code, 1, 'never overwrites');
 
   const state = tempDir();
