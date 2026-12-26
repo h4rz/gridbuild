@@ -5,10 +5,12 @@ import { basename } from 'node:path';
 import { firstLine, type Exec } from '../exec.ts';
 
 /**
- * At 30 frames a second, a still screen is cut after 30 frames; written back at 45 frames a second, the rest
+ * The last picture is held for 2 seconds first: the iOS Simulator records only when the screen changes, so
+ * the result of the last tap is one frame at the very end, which ffmpeg would otherwise drop.
+ * At 30 frames a second, a still screen is cut after 60 frames; written back at 45 frames a second, the rest
  * plays 1.5 times as fast. `hi` is high enough that a blinking text cursor counts as still, but a changed digit doesn't.
  */
-const FILTER = 'fps=30,scale=720:-2,mpdecimate=keep=30:hi=4608:lo=320:frac=0.33,setpts=N/45/TB,fps=30';
+const FILTER = 'tpad=stop_mode=clone:stop_duration=2,fps=30,scale=720:-2,mpdecimate=keep=60:hi=4608:lo=320:frac=0.33,setpts=N/45/TB,fps=30';
 
 /** Said under the videos, so nobody takes them for the full recordings. */
 export const CLIP_NOTE = 'Waits are cut and the videos play at 1.5x speed.';
