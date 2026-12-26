@@ -16,6 +16,13 @@ export interface ClaudeOptions {
   stateDir?: string;
 }
 
+/**
+ * Claude Code also loads the accounts connected to the user's Claude login (claude.ai connectors, such
+ * as mail or documents). The AI engineer reads issue text strangers can write, so they stay off
+ * unless `agent.env` lists this variable.
+ */
+const CONNECTORS_ENV = 'ENABLE_CLAUDEAI_MCP_SERVERS';
+
 /** Finds Claude Code's final `result` object in its output. */
 export function parseClaudeOutput(stdout: string): Record<string, any> | undefined {
   const lines = stdout.trim().split('\n').reverse();
@@ -73,7 +80,9 @@ export function claudeAgent(opts: ClaudeOptions, exec: Exec = run): Agent {
       if (job.schema) args.push('--json-schema', JSON.stringify(job.schema));
       if (job.maxUsd !== undefined) args.push('--max-budget-usd', String(Math.max(0.01, Math.floor(job.maxUsd * 100) / 100)));
       args.push(...opts.args);
-      const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env: agentEnv(opts.env ?? [], process.env, opts.stateDir), cleanEnv: true });
+      const env = agentEnv(opts.env ?? [], process.env, opts.stateDir);
+      if (!opts.env?.includes(CONNECTORS_ENV)) env[CONNECTORS_ENV] = 'false';
+      const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true });
       const out = parseClaudeOutput(r.stdout);
       if (!out) {
         const why = r.timedOut ? `timed out after ${Math.round(job.timeoutMs / 1000)}s` : firstLine(r.stderr || r.stdout) || `exit code ${r.code}`;
