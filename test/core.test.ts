@@ -68,6 +68,54 @@ test('exec: passes input on stdin and captures output', async () => {
   assert.deepEqual([r.code, r.stdout], [0, 'hello']);
 });
 
+/** Prints `first`, `mb` megabytes of 100-byte lines, then `last`, on stdout or stderr. */
+const longOutput = (mb: number, first: string, last: string, stream = 'stdout') => run(process.execPath, ['-e', `
+  const line = 'not ok 1 - a line'.padEnd(99, '.') + '\\n';
+  const out = process.${stream};
+  out.write(${JSON.stringify(first)});
+  for (let i = 0; i < ${mb}; i++) out.write(line.repeat(10_000));
+  out.write(${JSON.stringify(last)});
+`], { timeoutMs: 60_000 });
+
+test('exec: very long output keeps its start and its end, in whole lines, and says the middle is missing', async () => {
+  for (const stream of ['stdout', 'stderr'] as const) {
+    const r = await longOutput(60, 'first error\n', 'the result\n', stream);
+    const text = r[stream];
+    assert.equal(r.code, 0);
+    assert.ok(text.startsWith('first error\n'));
+    assert.ok(text.endsWith('\nthe result\n'), `the end is ${JSON.stringify(text.slice(-40))}`);
+    assert.ok(text.length < 32 * 1024 * 1024, `${text.length} characters kept`);
+    const [, after, ...more] = text.split(/^\[Gridbuild left out the middle.*\]\n/m);
+    assert.equal(more.length, 0);
+    assert.ok(after.startsWith('not ok 1 - a line'), 'a half line could read `ok 1 - a line`');
+  }
+});
+
+test('exec: output a little over 20 MB is kept whole', async () => {
+  const r = await longOutput(24, 'a\n', 'b\n');
+  assert.equal(r.stdout.length, 24_000_004);
+});
+
+test('exec: JSON that was cut never parses', async () => {
+  const cut = await longOutput(60, '["', '"]');
+  assert.ok(cut.stdout.endsWith('"]'));
+  assert.throws(() => JSON.parse(cut.stdout));
+  // Cut between two items, where only the marker line keeps it from parsing.
+  const spaces = await run(process.execPath, ['-e', "process.stdout.write('[1,' + ' '.repeat(60e6) + '\\n2]')"], { timeoutMs: 60_000 });
+  assert.ok(spaces.stdout.endsWith('2]'));
+  assert.throws(() => JSON.parse(spaces.stdout));
+});
+
+test('exec: a character split between two chunks stays whole', async () => {
+  const r = await run(process.execPath, ['-e', `
+    const bytes = Buffer.from('設定 ü 🎉');
+    let i = 0;
+    const next = () => { if (i < bytes.length) { const b = bytes.subarray(i, ++i); process.stdout.write(b); process.stderr.write(b); setTimeout(next, 10); } };
+    next();
+  `], { timeoutMs: 10_000 });
+  assert.deepEqual([r.stdout, r.stderr], ['設定 ü 🎉', '設定 ü 🎉']);
+});
+
 test('exec: start/stop sends a signal to a long-running process', async () => {
   const p = start('/bin/sh', ['-c', 'trap "echo stopped; exit 0" INT; echo started; while true; do sleep 0.1; done']);
   await new Promise((r) => setTimeout(r, 300));

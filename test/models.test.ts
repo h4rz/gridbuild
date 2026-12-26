@@ -85,6 +85,24 @@ test('codex: reports failed turns, timeouts and a missing CLI, and companyAccoun
   assert.equal(parseCodexOutput('not json\n' + CODEX_OK).inputTokens, 12000);
 });
 
+test('codex: a finished turn after very long output counts, and an earlier message never stands in for a final one left out', async () => {
+  const message = (text: string) => JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } });
+  const codex = (final: string) => codexAgent({ command: 'codex', args: [] }, (_cmd, _args, opts) => run(process.execPath, ['-e', `
+    const command = JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', aggregated_output: 'x'.repeat(100_000) } }) + '\\n';
+    process.stdout.write(${JSON.stringify(message('{"summary":"not done yet"}') + '\n')});
+    for (let i = 0; i < 600; i++) process.stdout.write(command);
+    process.stdout.write(${final} + '\\n' + ${JSON.stringify(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 6 } }) + '\n')});
+  `], { timeoutMs: opts?.timeoutMs })).run({ prompt: 'p', cwd: '/', timeoutMs: 60_000 });
+
+  const r = await codex(JSON.stringify(message('{"summary":"done"}')));
+  assert.equal(r.error, undefined);
+  assert.deepEqual([r.ok, r.data], [true, { summary: 'done' }]);
+  assert.deepEqual([r.models?.[0].inputTokens, r.models?.[0].outputTokens], [5, 6]);
+
+  const lost = await codex(`JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'y'.repeat(40e6) } })`);
+  assert.deepEqual([lost.text, lost.data], ['', undefined]);
+});
+
 test('codex: optional schema fields become nullable for strict structured output, and nulls are dropped from the answer', () => {
   const drive = strictSchema(DRIVE_SCHEMA);
   assert.deepEqual(drive.required, Object.keys(DRIVE_SCHEMA.properties));

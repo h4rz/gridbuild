@@ -55,13 +55,44 @@ function groupAlive(pid: number): boolean {
   }
 }
 
+/** After the first `MAX_OUTPUT`, at least this much of the end is kept too. */
+const MAX_END = 5 * 1024 * 1024;
+/** On a line of its own where the middle of very long output was left out. Never valid JSON. */
+export const CUT = '[Gridbuild left out the middle of this output because it was too long]';
+
+/**
+ * Keeps the start of a command's output, where the first error is, and the end, where the result is.
+ * `older` and `end` take turns, so the last 5 to 10 MB are kept without copying on every chunk.
+ */
+function collect() {
+  let start = '';
+  let older = '';
+  let end = '';
+  let cut = false;
+  return {
+    add(text: string): void {
+      if (start.length < MAX_OUTPUT) { start += text; return; }
+      end += text;
+      if (end.length < MAX_END) return;
+      if (older) cut = true;
+      older = end;
+      end = '';
+    },
+    text(): string {
+      const rest = older + end;
+      // Drop the half line after the cut, so `not ok 1 - name` can't turn into `ok 1 - name`.
+      return cut ? `${start}\n${CUT}\n${rest.slice(rest.indexOf('\n') + 1)}` : start + rest;
+    },
+  };
+}
+
 function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number | undefined) {
   if (stopping) {
     const result = { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false };
     return { child: undefined, done: Promise.resolve(result), output: () => '' };
   }
-  let stdout = '';
-  let stderr = '';
+  const stdout = collect();
+  const stderr = collect();
   let timedOut = false;
   let child: ChildProcess;
   try {
@@ -86,12 +117,13 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
       settled = true;
       if (timer) clearTimeout(timer);
       live.delete(child);
-      resolve({ code, stdout, stderr, timedOut });
+      resolve({ code, stdout: stdout.text(), stderr: stderr.text(), timedOut });
     };
-    child.stdout?.on('data', (d) => { if (stdout.length < MAX_OUTPUT) stdout += d; });
-    child.stderr?.on('data', (d) => { if (stderr.length < MAX_OUTPUT) stderr += d; });
+    // Decoded as a stream, so a character split between two chunks stays whole.
+    child.stdout?.setEncoding('utf8').on('data', stdout.add);
+    child.stderr?.setEncoding('utf8').on('data', stderr.add);
     child.on('error', (err: NodeJS.ErrnoException) => {
-      stderr += err.code === 'ENOENT' ? `command not found: ${cmd}` : err.message;
+      stderr.add(err.code === 'ENOENT' ? `command not found: ${cmd}` : err.message);
       finish(err.code === 'ENOENT' ? 127 : 1);
     });
     child.on('close', (code) => finish(code ?? 1));
@@ -108,7 +140,7 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
   });
   child.stdin?.on('error', () => {});
   child.stdin?.end(opts.input ?? '');
-  return { child, done, output: () => stdout + stderr };
+  return { child, done, output: () => stdout.text() + stderr.text() };
 }
 
 export const run: Exec = (cmd, args, opts = {}) =>

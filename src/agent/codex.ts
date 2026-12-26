@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentEnv } from '../config.ts';
-import { firstLine, run, type Exec } from '../exec.ts';
+import { CUT, firstLine, run, type Exec } from '../exec.ts';
 import type { Agent, AgentResult } from '../types.ts';
 import { lastJsonBlock } from './claude.ts';
 
@@ -39,6 +39,8 @@ export interface CodexOutput {
 export function parseCodexOutput(stdout: string): CodexOutput {
   const out: CodexOutput = { text: '', completed: false, inputTokens: 0, outputTokens: 0, events: 0 };
   for (const line of stdout.split('\n')) {
+    // The final message may be in the part left out, so an earlier one can't stand in for it.
+    if (line === CUT) out.text = '';
     let e: any;
     try { e = JSON.parse(line); } catch { continue; }
     if (!e || typeof e !== 'object' || typeof e.type !== 'string') continue;

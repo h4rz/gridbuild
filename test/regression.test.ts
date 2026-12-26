@@ -68,6 +68,36 @@ for (const throwDuringBase of [false, true]) {
   });
 }
 
+test('regression: never PASS when the output was too long to keep whole, since the missing part could say otherwise', async () => {
+  const worktree = await fixtureRepo({ 'fixed.txt': 'no\n' });
+  const base = await gitIn(worktree, 'rev-parse', 'HEAD');
+  writeFiles(worktree, {
+    'fixed.txt': 'yes\n',
+    // On the base, the same name fails at the start and passes in the part left out.
+    'long.test.mjs': `
+      import { readFileSync } from 'node:fs';
+      const fixed = readFileSync('fixed.txt', 'utf8') === 'yes\\n';
+      const filler = ('# ' + 'x'.repeat(97) + '\\n').repeat(300_000);
+      process.stdout.write(fixed ? 'ok 1 - it works\\n' : 'not ok 1 - it works\\n' + filler + 'ok 2 - it works\\n' + filler);
+      process.exitCode = fixed ? 0 : 1;
+    `,
+  });
+  await gitIn(worktree, 'add', '-A');
+  await gitIn(worktree, 'commit', '-qm', 'Fix');
+  const fix = await gitIn(worktree, 'rev-parse', 'HEAD');
+  const outDir = tempDir();
+  const ctx: ProofContext = {
+    exec: run,
+    config: parseConfig({ test: 'node long.test.mjs' }, worktree),
+    agent: fakeAgent(() => ({})),
+    devices: [],
+    activity: { log: async () => {}, read: async () => [] },
+  };
+  const tests = await runTests(ctx, { worktree, outDir });
+  const result = await verifyRegression(ctx, { test: { name: 'it works', files: ['long.test.mjs'] }, base, fix, tests, worktree, outDir, timeoutMs: 60_000 });
+  assert.deepEqual([result.state, result.reason], ['NOT CHECKED', 'the test output was too long to keep whole']);
+});
+
 test('regression: reads the named test from vitest verbose output, colours and project names included', async () => {
   const file = join(tempDir(), 'tests.txt');
   await writeFile(file, [
