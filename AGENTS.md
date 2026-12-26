@@ -38,6 +38,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/redact.ts`: removes secrets from everything published (PR body, issue notes) and from the activity log.
 - `src/telemetry.ts`: anonymous usage counts (command, exit code, OS, versions, a random machine id), on by default, off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`, and always off under `node --test`. A background process sends them, so no command waits for the network. Never send code, repo or issue names, paths or anything the user typed.
 - `test/`: `node --test`, with fakes for every outside tool, so tests never call GitHub, Claude, Codex or a simulator. `node test/dry-run.ts` runs a whole task with a pretend AI engineer.
+- `.github/`: `ci.yml` runs the tests and the dry run on Linux and macOS (`main` requires its `CI passed` check), and `release.yml` drafts a release from a `v*` tag that matches `package.json`.
 
 Keep the interfaces (Source, Queue, DeviceProvider, Agent, Lessons, Activity) small and stable. `--dry-run` writes the branch, PR body and videos to a local folder instead of calling GitHub.
 
