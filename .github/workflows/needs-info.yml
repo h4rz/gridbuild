@@ -1,0 +1,30 @@
+name: Close issues with no reply
+
+# Only issues a maintainer labelled "needs info" are touched: they close after 14 days with no reply.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  close:
+    name: Close
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # remembers where it stopped between runs
+      issues: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          only-issue-labels: needs info
+          stale-issue-label: needs info
+          days-before-issue-stale: -1
+          days-before-issue-close: 14
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          remove-issue-stale-when-updated: true
+          close-issue-reason: not_planned
+          close-issue-message: Closing, because we asked for more information 14 days ago and got no reply. Comment with the details and we'll open it again.

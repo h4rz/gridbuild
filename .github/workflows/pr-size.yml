@@ -1,0 +1,37 @@
+name: Pull request size
+
+# Labels a pull request by the lines it changes outside test/, or inside it when it only changes tests.
+# pull_request_target has a token that can write, so never check out or run the pull request's code here.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Label the size
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pr = { ...context.repo, issue_number: context.payload.pull_request.number };
+            const files = await github.paginate(github.rest.pulls.listFiles, { ...context.repo, pull_number: pr.issue_number, per_page: 100 });
+            const lines = (list) => list.reduce((sum, f) => sum + f.changes, 0);
+            const changed = lines(files.filter((f) => !f.filename.startsWith('test/'))) || lines(files);
+            const sizes = [[10, 'size:XS'], [30, 'size:S'], [100, 'size:M'], [500, 'size:L'], [Infinity, 'size:XL']];
+            const size = sizes.find(([max]) => changed < max)[1];
+            const current = (await github.paginate(github.rest.issues.listLabelsOnIssue, { ...pr, per_page: 100 })).map((l) => l.name);
+            for (const [, name] of sizes) {
+              if (name !== size && current.includes(name)) await github.rest.issues.removeLabel({ ...pr, name });
+            }
+            if (!current.includes(size)) await github.rest.issues.addLabels({ ...pr, labels: [size] });
+            core.info(`${changed} lines: ${size}`);
