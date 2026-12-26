@@ -14,7 +14,7 @@ import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer,
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
-import { gifImage, toGif } from './proof/gif.ts';
+import { toClip, videoLink } from './proof/clip.ts';
 import { deviceSession, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { redact, writePrivate } from './redact.ts';
@@ -256,10 +256,6 @@ function planNote(d: RunnerDeps, task: Task, plan: PlanRecord): string {
 }
 
 /**
- * Publishes a GIF of each video, so it plays inline on GitHub; the full videos stay on this machine.
- * The links are keyed by the video's file name. A video ffmpeg can't convert gets no link.
- */
-/**
  * The AI engineer fills in the repo's pull request template (Gridbuild's own when there is none) from what
  * happened, and Gridbuild puts in the proof. Undefined when that fails: Gridbuild then writes its own body.
  */
@@ -283,26 +279,29 @@ async function writePullRequest(d: RunnerDeps, worktree: string, input: BodyInpu
   }
 }
 
-/** GIFs of the videos, published by the host. Returns video file name -> link. */
-export async function publishGifs(d: RunnerDeps, taskId: string, videos: string[]): Promise<Record<string, string>> {
-  const gifs: [string, string][] = [];
+/**
+ * Publishes a short version of each video; the full videos stay on this machine.
+ * Returns video file name -> link. A video ffmpeg can't convert gets no link.
+ */
+export async function publishVideos(d: RunnerDeps, taskId: string, videos: string[]): Promise<Record<string, string>> {
+  const clips: [string, string][] = [];
   for (const video of videos) {
     try {
-      gifs.push([basename(video), await toGif(d.exec, video)]);
+      clips.push([basename(video), await toClip(d.exec, video)]);
     } catch (err) {
-      await d.activity.log('proof.gif-failed', { task: taskId, file: video, error: message(err) });
+      await d.activity.log('proof.clip-failed', { task: taskId, file: video, error: message(err) });
     }
   }
-  if (!gifs.length) return {};
-  const links = await d.host.publishProof(taskId, gifs.map(([, gif]) => gif));
-  return Object.fromEntries(gifs.flatMap(([name, gif]) => (links[basename(gif)] ? [[name, links[basename(gif)]]] : [])));
+  if (!clips.length) return {};
+  const links = await d.host.publishProof(taskId, clips.map(([, clip]) => clip));
+  return Object.fromEntries(clips.flatMap(([name, clip]) => (links[basename(clip)] ? [[name, links[basename(clip)]]] : [])));
 }
 
 async function notReproducedNote(d: RunnerDeps, task: Task, before: Filmed): Promise<string> {
   const tried = before.videos.filter((v) => v.reproduced === false || v.attempt);
   let links: Record<string, string> = {};
   try {
-    links = await publishGifs(d, task.id, tried.map((v) => v.file));
+    links = await publishVideos(d, task.id, tried.map((v) => v.file));
   } catch (err) {
     await d.activity.log('proof.publish-failed', { task: task.id, error: message(err) });
   }
@@ -313,7 +312,7 @@ async function notReproducedNote(d: RunnerDeps, task: Task, before: Filmed): Pro
     return [
       `- ${device}: ${v.steps?.length ? v.steps.map(end).join('; ') : 'opened the app and followed the task'}.`,
       v.reason ? ` What happened: ${end(v.reason)}.` : '',
-      link ? `\n\n  ${gifImage(basename(v.file), link)}` : '',
+      link ? `\n\n  ${videoLink(basename(v.file), link)}` : '',
     ].join('');
   });
   return [
@@ -567,7 +566,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const videos = [...before.videos, ...after.videos];
       const checks: Check[] = [...fixChecks(d, { tests: p.tests, after, outDir: proofDir }), p.regression ?? regressionCheck('NOT CHECKED', 'the task was tested before regression verification was available'), ...(p.deviceChecks ?? [])];
       if (!p.links) {
-        p.links = await publishGifs(d, task.id, [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])]);
+        p.links = await publishVideos(d, task.id, [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])]);
         await persist();
       }
       const input: BodyInput = {

@@ -1,13 +1,12 @@
 // Where pull requests go. `githubHost` uses `gh` and `git push`; `dryRunHost` (dryrun.ts)
 // writes everything to a local folder instead.
-import { rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { firstLine, run, type Exec, type RunOptions } from '../exec.ts';
 import type { PullRequest, Task } from '../types.ts';
 import { AI_LABEL_DESCRIPTION } from '../public-repo.ts';
 import { resolveRepo, type Fork } from '../github.ts';
 import { branchFor } from '../worktree.ts';
-import { attachArgs } from '../proof/gif.ts';
 
 export interface OpenRequest {
   task: Task;
@@ -23,7 +22,7 @@ export interface OpenRequest {
 }
 
 export interface PrHost {
-  /** Puts proof files where the PR body can show them. Returns file name -> link (a local path when `gh --attach` uploads it). */
+  /** Puts proof files where the PR body can show them. Returns file name -> link. */
   publishProof(taskId: string, files: string[]): Promise<Record<string, string>>;
   /** Opens the PR for a pushed branch, or returns the one already open for it (in any state). */
   open(req: OpenRequest): Promise<PullRequest>;
@@ -41,19 +40,13 @@ export interface PrHost {
   openPrs?(): Promise<number>;
 }
 
-/** From a fork, the GIFs live on this branch of the fork, never in the fix diff. */
-export const PROOF_BRANCH = 'gridbuild-proof';
-
 /**
- * In your own repo, the GIFs are attached to the pull request with `gh --attach` (stored by GitHub like a
- * file dragged into the page, in no repo). With `fork`, the branch is in your fork and the pull request
- * goes to the upstream repo, always as a draft, with no labels: you can't add labels or attach files
- * there, so the GIFs go on the proof branch of your fork, never upstream. You check the diff and mark
- * it ready yourself.
+ * The videos are uploaded to GitHub like files dragged into the page, and stored in no repo. With `fork`,
+ * the branch is in your fork and the pull request goes to the upstream repo, always as a draft, with no
+ * labels: you can't add them there. You check the diff and mark it ready yourself.
  */
 export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir: string; repo?: string; publicRepo?: boolean; fork?: Fork; exec?: Exec }): PrHost {
   const exec = opts.exec ?? run;
-  let repoUrl: string | undefined;
   let repoName: string | undefined;
 
   async function repo(): Promise<string> {
@@ -109,7 +102,7 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
     throw new Error(`git push --dry-run failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`);
   }
 
-  /** Whether `gh --attach` would refuse the videos. It reads the same permission, which is empty for a GitHub App. */
+  /** Whether GitHub would refuse the videos in `publishProof`. The permission is empty for a GitHub App. */
   async function attachRefusal(o: RunOptions): Promise<string | undefined> {
     const target = await repo();
     const permission = await gh(['repo', 'view', target, '--json', 'viewerPermission', '--jq', '.viewerPermission'], o);
@@ -117,32 +110,23 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
   }
 
   return {
-    async publishProof(taskId, files) {
+    async publishProof(_taskId, files) {
       if (!files.length) return {};
-      // In your own repo the PR body shows the local files and `open` attaches them.
-      if (!fork) return Object.fromEntries(files.map((f) => [basename(f), f]));
-      // `origin` is your fork: nothing is ever added to someone else's repo.
-      repoUrl ??= await gh(['repo', 'view', fork.fork, '--json', 'url', '--jq', '.url']);
-      // Commit the files onto the proof branch with a private index, without touching any checkout.
-      const localRef = 'refs/gridbuild/proof';
-      const fetched = await exec('git', ['fetch', 'origin', `+refs/heads/${PROOF_BRANCH}:${localRef}`], { cwd: opts.repoDir, timeoutMs: 120_000 });
-      const parent = fetched.code === 0 ? await git(['rev-parse', localRef]) : undefined;
-      const index = join(opts.stateDir, `proof-index-${taskId}`);
-      const env = { GIT_INDEX_FILE: index };
-      try {
-        await git(parent ? ['read-tree', parent] : ['read-tree', '--empty'], { env });
-        for (const file of files) {
-          const sha = await git(['hash-object', '-w', file]);
-          await git(['update-index', '--add', '--cacheinfo', `100644,${sha},${taskId}/${basename(file)}`], { env });
-        }
-        const tree = await git(['write-tree'], { env });
-        const commit = await git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `Proof for ${taskId}`]);
-        await git(['push', 'origin', `${commit}:refs/heads/${PROOF_BRANCH}`], { timeoutMs: 300_000 });
-      } finally {
-        await rm(index, { force: true });
+      // The endpoint behind `gh --attach`. It needs write access to the repo it is told about, so from a
+      // fork that is your fork; the links work in any pull request.
+      const target = fork?.fork ?? (await repo());
+      const id = await gh(['api', `repos/${target}`, '--jq', '.id']);
+      const links: Record<string, string> = {};
+      for (const file of files) {
+        const query = new URLSearchParams({ name: basename(file), content_type: 'video/mp4', repository_id: id });
+        const url = await gh(['api', '-X', 'POST', `https://uploads.github.com/user-attachments/assets?${query}`, '-H', 'Content-Type: application/octet-stream', '--input', file, '--jq', '.url'], { timeoutMs: 300_000 }).catch((err: Error) => {
+          // GitHub answers 404, not 403, to an account that can't write.
+          throw /HTTP 404/.test(err.message) ? new Error(`Could not upload ${basename(file)}: the GitHub account \`gh\` uses has no write access to ${target}.`) : err;
+        });
+        if (!url.startsWith('https://')) throw new Error(`GitHub gave no link for ${basename(file)}.`);
+        links[basename(file)] = url;
       }
-      // `?raw=true` serves the file itself, so GitHub shows it inline.
-      return Object.fromEntries(files.map((f) => [basename(f), `${repoUrl}/blob/${PROOF_BRANCH}/${taskId}/${basename(f)}?raw=true`]));
+      return links;
     },
 
     async open(req) {
@@ -157,11 +141,11 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       await writeFile(bodyFile, req.body);
       if (existing) {
         // Refresh the title and description, so proof filmed after a resume shows up on the PR.
-        await gh(['pr', 'edit', String(existing.number), '--repo', target, '--title', req.title, '--body-file', bodyFile, ...attachArgs(req.body), ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
+        await gh(['pr', 'edit', String(existing.number), '--repo', target, '--title', req.title, '--body-file', bodyFile, ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
         return toPr(existing.url, existing.number);
       }
       const head = fork ? `${fork.owner}:${req.branch}` : req.branch;
-      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', req.title, '--body-file', bodyFile, ...attachArgs(req.body), ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])], { timeoutMs: 300_000 });
+      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', req.title, '--body-file', bodyFile, ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])], { timeoutMs: 300_000 });
       const url = out.split('\n').reverse().find((l) => l.startsWith('https://'));
       if (!url) throw new Error(`gh pr create gave no URL: ${firstLine(out)}`);
       const pr = toPr(url);
@@ -177,7 +161,7 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       const checks = await Promise.allSettled([
         findPr(req.branch, o).then((pr) => pr.ended),
         pushRefusal(req.branch, req.worktree, o),
-        // From a fork, the videos go on a branch of the fork instead.
+        // From a fork, the videos are uploaded through the fork, which you can write to.
         req.films && !fork ? attachRefusal(o) : undefined,
       ]);
       return {

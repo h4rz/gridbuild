@@ -127,7 +127,7 @@ test('runner: films "before" from the base commit, saves each phase, and resumes
   const body = opened[0].body;
   assert.ok(!body.includes('ghp_'), 'tokens never reach the PR body');
   assert.match(body, /Debug token was \[redacted\]/);
-  assert.match(body, /`android-after\.mp4`<br>\(attempt only, see Not checked\)/, 'no link from the host: the name only');
+  assert.match(body, /`android-after\.mp4` \|\n\nAttempt only, see Not checked: Android Emulator after\./, 'no link from the host: the name only');
   assert.match(body, /- Android Emulator after video: the AI engineer could not show the fix \(a sign-in screen got in the way\)/);
   const tests = (await deps.activity.read()).filter((e) => e.type === 'proof.failed');
   assert.equal(tests.length, 1);  assert.equal(agent.jobs.filter((j) => j.schema === FIX_SCHEMA).length, 1, 'no second fix when something kept the AI engineer from looking');

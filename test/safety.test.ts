@@ -28,7 +28,7 @@ function host(): PrHost & { opened: unknown[]; published: string[][] } {
     published,
     async publishProof(_id, files) {
       published.push(files);
-      return Object.fromEntries(files.map((f) => [f.split('/').pop()!, `https://github.com/example/app/blob/gridbuild-proof/${f.split('/').pop()}`]));
+      return Object.fromEntries(files.map((f) => [f.split('/').pop()!, `https://github.com/user-attachments/assets/${f.split('/').pop()}`]));
     },
     async open(req) { opened.push(req); return { url: 'https://github.com/example/app/pull/9', number: 9, branch: req.branch, worktree: req.worktree }; },
     async push() {},
@@ -141,7 +141,7 @@ test('not reproduced: stops before any fix, posts what it tried with the attempt
   assert.equal(agent.jobs.length, 2, 'only the two before videos');
   const [note] = source.reports;
   assert.match(note, /could not reproduce this, so it did not try a fix or open a pull request/);
-  assert.match(note, /- iOS Simulator: Opened Settings; Tapped Supported sites; Scrolled down\. What happened: the list scrolled to the end\.\n\n  !\[ios-before\]\(https:\/\/github\.com\/example\/app\/blob\/gridbuild-proof\/ios-before\.gif\)/);
+  assert.match(note, /- iOS Simulator: Opened Settings; Tapped Supported sites; Scrolled down\. What happened: the list scrolled to the end\.\n\n  https:\/\/github\.com\/user-attachments\/assets\/ios-before-short\.mp4\n/);
   assert.match(note, /- Android Emulator: .*every site was visible/);
   assert.match(note, /`gridbuild once github-7`/);
   const event = (await deps.activity.read()).find((e) => e.type === 'task.not-reproduced');

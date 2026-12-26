@@ -3,7 +3,7 @@
 import { basename } from 'node:path';
 import type { FixSummary } from '../agent/prompt.ts';
 import { checksSection, devicesSection, type Check } from '../proof/checks.ts';
-import { gifImage } from '../proof/gif.ts';
+import { CLIP_NOTE, videoLink } from '../proof/clip.ts';
 import { testLine, type TestResult, type Video } from '../proof/proof.ts';
 import type { Task } from '../types.ts';
 
@@ -52,12 +52,18 @@ function videosBlock(o: BodyInput): string {
     const v = o.videos.find((x) => x.platform === platform && x.phase === phase);
     if (!v) return 'not recorded';
     const name = basename(v.file);
-    // No link when its GIF could not be made or published: name the video, which stays on this machine.
-    return `${o.links[name] ? gifImage(name, o.links[name]) : `\`${name}\``}${v.attempt ? '<br>(attempt only, see Not checked)' : ''}`;
+    // No link when its short version could not be made or published: name the video, which stays on this machine.
+    return o.links[name] ? videoLink(name, o.links[name]) : `\`${name}\``;
   };
   // A platform with no video at all (not set up) gets no row; Not checked says why.
   const shown = PLATFORMS.filter(([p]) => o.videos.some((v) => v.platform === p));
-  return ['| | Before | After |', '|---|---|---|', ...(shown.length ? shown : PLATFORMS).map(([p, name]) => `| ${name} | ${cell(p, 'before')} | ${cell(p, 'after')} |`)].join('\n');
+  // Under the table: GitHub plays a video only when its link is alone in the cell.
+  const attempts = shown.flatMap(([p, name]) => ['before', 'after'].filter((phase) => o.videos.find((x) => x.platform === p && x.phase === phase)?.attempt).map((phase) => `${name} ${phase}`));
+  const notes = [
+    ...(o.videos.some((v) => o.links[basename(v.file)]) ? [CLIP_NOTE] : []),
+    ...(attempts.length ? [`Attempt only, see Not checked: ${attempts.join(', ')}.`] : []),
+  ];
+  return ['| | Before | After |', '|---|---|---|', ...(shown.length ? shown : PLATFORMS).map(([p, name]) => `| ${name} | ${cell(p, 'before')} | ${cell(p, 'after')} |`), ...(notes.length ? ['', notes.join(' ')] : [])].join('\n');
 }
 
 function testOutputBlock(tests?: TestResult): string {

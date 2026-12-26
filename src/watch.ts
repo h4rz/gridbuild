@@ -12,11 +12,11 @@ import { firstLine, type RunResult } from './exec.ts';
 import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
 import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { prTitle, taskTrailer } from './pr/body.ts';
-import { attachArgs, gifImage } from './proof/gif.ts';
+import { videoLink } from './proof/clip.ts';
 import { recordPhase, runTests, agentEvent, testLine } from './proof/proof.ts';
 import { openPrCap } from './public-repo.ts';
 import { redact, writePrivate } from './redact.ts';
-import { filmFix, fixNotSeen, publishGifs, runOnce, type Progress, type RunnerDeps } from './runner.ts';
+import { filmFix, fixNotSeen, publishVideos, runOnce, type Progress, type RunnerDeps } from './runner.ts';
 import { readState, writeState } from './state-file.ts';
 import type { QueueItem, Task } from './types.ts';
 import { baseCommit, branchFor, commitCode, createWorktree, discardChanges, git, hasChanges } from './worktree.ts';
@@ -317,17 +317,17 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     const tests = await runTests(ctx, { worktree: wt.path, outDir });
     const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base, doubt: fixNotSeen }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
     await d.host.push({ branch: wt.branch, worktree: wt.path });
-    const links = await publishGifs(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
+    const links = await publishVideos(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { changed?: unknown };
     const changed = typeof data.changed === 'string' && data.changed.trim() ? data.changed.trim() : firstLine(result.text);
-    const videos = Object.entries(links).map(([name, url]) => gifImage(name, url));
+    const videos = Object.entries(links).map(([name, url]) => videoLink(name, url));
     const comment = redact([
       `Updated after the review from @${r.by}.`,
       changed,
       tests ? `Tests: ${testLine(tests)}` : 'Tests: not run (no test command).',
-      videos.length ? `After the change:\n\n${videos.join(' ')}` : '',
+      videos.length ? `After the change:\n\n${videos.join('\n\n')}` : '',
     ].filter(Boolean).join('\n\n'));
-    await github.must(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', comment, ...attachArgs(comment)]);
+    await github.must(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', comment]);
     await activity.log('review.done', { task: task.id, pr: r.pr.url, round: r.round });
   } catch (err) {
     if (d.signal?.aborted) return task.id;

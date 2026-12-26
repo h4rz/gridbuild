@@ -69,7 +69,7 @@ export async function dryRunDemo(opts: { echo?: (line: string) => void } = {}) {
   const config = await loadConfig(repo);
   const deps: RunnerDeps = {
     config,
-    // The fake devices write placeholder videos, so a pretend ffmpeg makes the GIFs.
+    // The fake devices write placeholder videos, so a pretend ffmpeg shortens them.
     exec: async (cmd, args, o) => (cmd === 'ffmpeg' ? { stdout: '', stderr: '', timedOut: false, ...fakeFfmpeg(cmd, args)! } : run(cmd, args, o)),
     queue: fileQueue(config.stateDir),
     activity: fileActivity(config.stateDir, opts.echo),

@@ -1,9 +1,9 @@
 // Contributing from your fork to a repo you can't push to: branches go to the fork, the pull
-// request goes upstream as a draft, nothing is posted or labelled there, and the GIFs stay in the fork.
+// request goes upstream as a draft, nothing is posted or labelled there, and the videos are uploaded for the fork.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { FIX_SCHEMA } from '../src/agent/prompt.ts';
 import { parseConfig } from '../src/config.ts';
@@ -63,20 +63,22 @@ async function forkHost(exec: ReturnType<typeof ghUpstream>) {
   return { host: githubHost({ repoDir: repo, baseBranch: 'main', stateDir: tempDir(), repo: 'upstream/app', publicRepo: true, fork, exec }), req };
 }
 
-test('fork host: the GIFs go on the proof branch of your fork, never upstream', async () => {
-  const exec = ghUpstream();
-  const { host, req } = await forkHost(exec);
-  const forkRemote = await fixtureRepo({ 'b.txt': 'fork\n' });
-  const upstreamRemote = await fixtureRepo({ 'c.txt': 'upstream\n' });
-  await gitIn(req.worktree, 'remote', 'add', 'origin', forkRemote);
-  await gitIn(req.worktree, 'remote', 'add', 'upstream', upstreamRemote);
-  const gif = join(tempDir(), 'ios-before.gif');
-  writeFiles(dirname(gif), { 'ios-before.gif': 'gif\n' });
+test('fork host: the videos are uploaded for your fork, never for the upstream repo', async () => {
+  const uploads: string[] = [];
+  const exec = gitAndFakes((cmd, args) => {
+    if (cmd !== 'gh') return undefined;
+    if (args[1] === 'repos/me/app') return { stdout: '42\n' };
+    if (args[2] === 'POST') { uploads.push(args[3]); return { stdout: 'https://github.com/user-attachments/assets/abc\n' }; }
+    return { code: 1, stderr: 'unexpected call' };
+  });
+  const { host } = await forkHost(exec);
+  assert.deepEqual(await host.publishProof('github-5', ['/p/ios-before-short.mp4']), { 'ios-before-short.mp4': 'https://github.com/user-attachments/assets/abc' });
+  assert.equal(uploads.length, 1);
+  assert.equal(new URL(uploads[0]).searchParams.get('repository_id'), '42');
+  assert.ok(!exec.calls.some((c) => c.cmd === 'git' && c.args[0] === 'push'));
 
-  assert.deepEqual(await host.publishProof('github-5', [gif]), { 'ios-before.gif': 'https://github.com/me/app/blob/gridbuild-proof/github-5/ios-before.gif?raw=true' });
-  assert.equal(await gitIn(forkRemote, 'show', 'gridbuild-proof:github-5/ios-before.gif'), 'gif');
-  assert.equal(await gitIn(upstreamRemote, 'branch', '--list', 'gridbuild-proof'), '', 'nothing added upstream');
-  assert.ok(!exec.calls.some((c) => c.cmd === 'git' && c.args[0] === 'push' && c.args[1] !== 'origin'));
+  const other = gitAndFakes((cmd, args) => (cmd !== 'gh' ? undefined : args[2] === 'POST' ? { code: 1, stderr: 'gh: Not Found (HTTP 404)' } : { stdout: '42\n' }));
+  await assert.rejects((await forkHost(other)).host.publishProof('github-5', ['/p/a.mp4']), /account `gh` uses has no write access to me\/app/);
 });
 
 test('fork host: a draft pull request upstream from <owner>:<branch>, no labels', async () => {
@@ -112,7 +114,7 @@ test('fork host: the cap counts every pull request you have open upstream', asyn
   assert.ok(call.args.includes('q=repo:upstream/app is:pr is:open author:@me'));
 });
 
-test('runner: from a fork, notes stay on this machine and the GIFs are shown in the pull request', async () => {
+test('runner: from a fork, notes stay on this machine and the videos are shown in the pull request', async () => {
   const repo = await fixtureRepo({ 'a.txt': 'Helo\n' });
   const state = tempDir();
   const agent = fakeAgent((job) => {
@@ -129,7 +131,7 @@ test('runner: from a fork, notes stay on this machine and the GIFs are shown in 
   const host: PrHost = {
     async publishProof(_id, files) {
       published.push(...files);
-      return Object.fromEntries(files.map((f) => [basename(f), `https://github.com/me/app/blob/gridbuild-proof/${basename(f)}?raw=true`]));
+      return Object.fromEntries(files.map((f) => [basename(f), `https://github.com/user-attachments/assets/${basename(f)}`]));
     },
     async open(req) { opened.push(req); return { url: 'https://github.com/upstream/app/pull/7', number: 7, branch: req.branch, worktree: req.worktree }; },
     async push() {},
@@ -141,8 +143,8 @@ test('runner: from a fork, notes stay on this machine and the GIFs are shown in 
     agent, devices: [fakeDevice('android')], host, sources: [source], dryRun: false,
   };
   assert.ok(await runOnce(deps, '5'));
-  assert.ok(published.length && published.every((f) => f.endsWith('.gif')), 'only GIFs are published');
-  assert.match(opened[0].body, /!\[android-before\]\(https:\/\/github\.com\/me\/app\/blob\/gridbuild-proof\/android-before\.gif\?raw=true\)/);
+  assert.ok(published.length && published.every((f) => f.endsWith('-short.mp4')), 'only the short versions are published');
+  assert.match(opened[0].body, /\| https:\/\/github\.com\/user-attachments\/assets\/android-before-short\.mp4 \|/);
   assert.equal(posted.length, 0, 'nothing posted on the upstream issue');
 
   // A note a person must read (here a spending cap) is saved in the run folder instead.

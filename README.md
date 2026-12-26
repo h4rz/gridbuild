@@ -49,7 +49,7 @@ You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file
 3. Asks the coding agent for a plan and a size estimate. A big change waits for you to approve the plan.
 4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`, and using the skills your repo ships in `.agents/skills` or `.claude/skills` before its own way of working.
 5. Runs your tests and films the app again after the fix.
-6. Opens a pull request written to your repo's pull request template and contributing rules (or, without a template, with what was wrong, what changed and how it was tested), with before and after GIFs that play right in the pull request and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
+6. Opens a pull request written to your repo's pull request template and contributing rules (or, without a template, with what was wrong, what changed and how it was tested), with before and after videos that play right in the pull request and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
 
 The coding agent reads the issue's comments too, so a later decision in the thread counts. If someone already has an open pull request for the issue, Gridbuild stops before doing anything. It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
 
@@ -80,7 +80,7 @@ The coding agent reads the issue's comments too, so a later decision in the thre
 - **Lessons:** `lessons.max` (default 30) caps Gridbuild's own notes. See [When it can't reproduce the bug](#when-it-cant-reproduce-the-bug).
 - **Attribution:** each pull request ends with "Opened by Gridbuild" and each commit with "Gridbuild task <id>". Set `"pr": { "attribution": false }` to leave the name out.
 
-Each recording becomes a GIF (with `ffmpeg`) that `gh` attaches to the pull request, like a file you drag into it, so it plays inline and is stored in no repo. From a fork, where you can't attach files, the GIFs go on a `gridbuild-proof` branch of your fork instead, never upstream. The full videos stay in the task's run folder. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
+Each recording becomes a short MP4 (with `ffmpeg`): stretches where nothing happens are cut and the rest plays at 1.5x speed. `gh` uploads it to GitHub, like a file you drag into the pull request, so it plays inline, you can pause it and skip around, and it is stored in no repo. The full videos stay in the task's run folder. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
 
 Stop Gridbuild mid-task with Ctrl-C, and the next `gridbuild once` carries on from the last finished step without fixing or filming again. If it was stopped in the middle of a fix, Gridbuild leaves the half-done changes alone and marks the task as needing attention; `gridbuild status` says where they are.
 
@@ -118,7 +118,7 @@ Codex's `/model` lists the models your sign-in can use. If Codex says a model is
 
 ## When it can't reproduce the bug
 
-Before fixing anything, Gridbuild films each device while the coding agent tries to make the bug happen. If no device shows it, Gridbuild stops: no fix, no pull request. It posts on the issue what it tried, step by step, with GIFs of the attempts, and marks the task `not-reproduced`. Add better steps and run `gridbuild once <task id>` again.
+Before fixing anything, Gridbuild films each device while the coding agent tries to make the bug happen. If no device shows it, Gridbuild stops: no fix, no pull request. It posts on the issue what it tried, step by step, with videos of the attempts, and marks the task `not-reproduced`. Add better steps and run `gridbuild once <task id>` again.
 
 If filming itself went wrong, such as a missing tap tool, the coding agent writes a short lesson so Gridbuild does better next time. It wrote that after reading issue text anyone could have written, so the lesson waits in `lessons-pending.md` until you read it: `gridbuild lessons` lists them, `gridbuild lessons approve [n...]` keeps them, `gridbuild lessons drop [n...]` deletes them. Lessons live in Gridbuild's state folder, never in your repo.
 
@@ -190,7 +190,7 @@ cd app
 Then set `"github": { "repo": "owner/app" }` in `gridbuild.json`. Gridbuild reads the issue from `owner/app`, branches from its latest code, pushes to your fork, and opens the pull request on `owner/app` from there. Because the pull request carries your name in someone else's repo, you stay in charge of it:
 
 - **Always a draft.** You check the diff and mark it ready for review yourself.
-- **GIFs stay in your fork.** GitHub only lets people with write access attach files, so the GIFs go on the `gridbuild-proof` branch of your fork and show inline in the pull request; nothing is added to the other repo.
+- **Videos are uploaded through your fork.** GitHub only lets people with write access upload files, so Gridbuild uploads them for your fork and links them in the pull request; nothing is added to the other repo.
 - **Nothing is posted for you.** Notes such as a plan waiting for approval or a bug it couldn't reproduce stay in the task's run folder instead of going on the issue. No labels are added.
 - **Their limit on open pull requests.** The cap (`publicRepo.maxOpenPrs`, 3 by default) counts every pull request you have open there, not only Gridbuild's.
 
@@ -249,8 +249,8 @@ You need a JDK 17 or newer, the Android SDK (platform-tools, emulator, build too
 - A Mac with Xcode and the iOS Simulator (or Linux, for [Android only](#linux-android-only))
 - Android Studio with an emulator, for Android apps
 - [Claude Code](https://code.claude.com/docs) or the [Codex CLI](https://developers.openai.com/codex), signed in with your own account
-- [GitHub CLI](https://cli.github.com) (`gh`) 2.99 or newer, signed in
-- [ffmpeg](https://ffmpeg.org), to turn the recordings into GIFs (`brew install ffmpeg`)
+- [GitHub CLI](https://cli.github.com) (`gh`), signed in
+- [ffmpeg](https://ffmpeg.org), to shorten the recordings (`brew install ffmpeg`)
 - [agent-device](https://github.com/callstack/agent-device), recommended, so the coding agent can tap through your app (see [Tapping through the app](#tapping-through-the-app))
 
 Run `gridbuild doctor` to check them all.

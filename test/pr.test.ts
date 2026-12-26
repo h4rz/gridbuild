@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { prBody, prTitle, taskTrailer } from '../src/pr/body.ts';
-import { gifImage } from '../src/proof/gif.ts';
-import { githubHost, PROOF_BRANCH } from '../src/pr/host.ts';
+import { githubHost } from '../src/pr/host.ts';
 import { branchFor, commitCode, createWorktree } from '../src/worktree.ts';
 import { fakeExec, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 
@@ -27,7 +26,7 @@ test('body: has every section, the video links, test results and what was not ch
   assert.match(body, /^Fixes #14/);
   assert.match(body, /`npm test` passed\./);
   assert.match(body, /42 passing/);
-  assert.match(body, /\| iOS Simulator \| !\[ios-before\]\(https:\/\/l\/ios-before\.mp4\) \| !\[ios-after\]\(https:\/\/l\/ios-after\.mp4\)/);
+  assert.match(body, /\| iOS Simulator \| https:\/\/l\/ios-before\.mp4 \| https:\/\/l\/ios-after\.mp4 \|\n\nWaits are cut and the videos play at 1\.5x speed\.\n/);
   assert.doesNotMatch(body, /\| Android Emulator \|/, 'no row for a platform with no videos');
   assert.match(body, /- Slow networks\n- Android Emulator before video/);
   assert.equal(prTitle({ ...task, title: 'x'.repeat(150) }).length, 100);
@@ -35,7 +34,7 @@ test('body: has every section, the video links, test results and what was not ch
 
 test('body: a video that does not show the change is labelled an attempt', () => {
   const body = prBody({ task, videos: [{ platform: 'android', phase: 'after', file: '/p/android-after.mp4', attempt: true }], links: {}, notChecked: ['Android Emulator after video: the AI engineer could not show the fix (login wall). The video is only an attempt.'] });
-  assert.match(body, /\| Android Emulator \| not recorded \| `android-after\.mp4`<br>\(attempt only, see Not checked\) \|/, 'no GIF: the video stays on this machine');
+  assert.match(body, /\| Android Emulator \| not recorded \| `android-after\.mp4` \|\n\nAttempt only, see Not checked: Android Emulator after\.\n/, 'no link: the video stays on this machine');
   assert.match(body, /## Not checked\n\n- Android Emulator after video: the AI engineer could not show the fix/);
 });
 
@@ -71,7 +70,7 @@ test('worktree: a reused worktree must belong to this repo and be on the task br
   await assert.rejects(createWorktree(exec, { repoDir: repo, stateDir: state, taskId: 'github-1', baseRef: 'main' }), /is on branch something-else, not gridbuild\/github-1/);
 });
 
-test('github host: in your own repo the GIFs are attached with gh, never pushed, then the PR opens', async () => {
+test('github host: in your own repo the videos are uploaded, never pushed, then the PR opens', async () => {
   const remote = tempDir('gridbuild-remote-');
   await gitIn(remote, 'init', '-q', '--bare', '-b', 'main');
   const repo = await fixtureRepo({ 'a.txt': 'one\n' });
@@ -81,6 +80,8 @@ test('github host: in your own repo the GIFs are attached with gh, never pushed,
   let created = '[]';
   const exec = gitAndFakes((cmd, args) => {
     if (cmd !== 'gh') return undefined;
+    if (args[0] === 'api' && args[1] === 'repos/example/app') return { stdout: '42\n' };
+    if (args[0] === 'api' && args[2] === 'POST') return { stdout: `https://github.com/user-attachments/assets/${new URL(args[3]).searchParams.get('name')}\n` };
     if (args[0] === 'pr' && args[1] === 'list') return { stdout: created };
     if (args[0] === 'pr' && args[1] === 'create') {
       created = JSON.stringify([{ url: 'https://github.com/example/app/pull/7', number: 7 }]);
@@ -93,16 +94,22 @@ test('github host: in your own repo the GIFs are attached with gh, never pushed,
   writeFiles(wt.path, { 'a.txt': 'fixed\n' });
   await commitCode(exec, wt.path, 'Fix');
   const proofDir = join(state, 'runs', 'github-14', 'proof');
-  writeFiles(proofDir, { 'ios-before.gif': 'gif-1', 'ios-after.gif': 'gif-2' });
-  const before = join(proofDir, 'ios-before.gif');
-  const after = join(proofDir, 'ios-after.gif');
+  writeFiles(proofDir, { 'ios-before-short.mp4': 'clip-1', 'ios-after-short.mp4': 'clip-2' });
+  const before = join(proofDir, 'ios-before-short.mp4');
+  const after = join(proofDir, 'ios-after-short.mp4');
 
   const host = githubHost({ repoDir: repo, baseBranch: 'main', stateDir: state, repo: 'example/app', exec });
-  assert.deepEqual(await host.publishProof('github-14', [before, after]), { 'ios-before.gif': before, 'ios-after.gif': after });
-  assert.equal(await gitIn(remote, 'branch', '--list', PROOF_BRANCH), '', 'nothing stored in the repo');
+  assert.deepEqual(await host.publishProof('github-14', [before, after]), {
+    'ios-before-short.mp4': 'https://github.com/user-attachments/assets/ios-before-short.mp4',
+    'ios-after-short.mp4': 'https://github.com/user-attachments/assets/ios-after-short.mp4',
+  });
+  const upload = exec.calls.find((c) => c.args[2] === 'POST')!;
+  assert.equal(upload.args[3], 'https://uploads.github.com/user-attachments/assets?name=ios-before-short.mp4&content_type=video%2Fmp4&repository_id=42');
+  assert.equal(upload.args[upload.args.indexOf('--input') + 1], before);
+  assert.deepEqual((await gitIn(remote, 'branch', '--format=%(refname:short)')).split('\n'), ['main'], 'nothing stored in the repo');
 
   await host.push({ branch: wt.branch, worktree: wt.path });
-  const body = `Body\n\n${gifImage('ios-before.gif', before)} ${gifImage('ios-after.gif', after)} ${gifImage('gone.gif', join(proofDir, 'gone.gif'))}`;
+  const body = 'Body';
   const req = { task, branch: wt.branch, worktree: wt.path, title: 'Settings crash', body, draft: true, runDir: join(state, 'runs', 'github-14') };
   // The fake remote is a local folder, so the GitHub repo must be named.
   await assert.rejects(githubHost({ repoDir: repo, baseBranch: 'main', stateDir: state, exec }).open(req), /Set "github.repo"/);
@@ -120,8 +127,6 @@ test('github host: in your own repo the GIFs are attached with gh, never pushed,
   const create = exec.calls.find((c) => c.args[1] === 'create');
   assert.deepEqual(create?.args.slice(0, 8), ['pr', 'create', '--repo', 'example/app', '--base', 'main', '--head', 'gridbuild/github-14']);
   assert.ok(create?.args.includes('--draft'));
-  // gh uploads each GIF the body shows and puts its link in place of the path; a missing file is left alone.
-  for (const c of [create, edit]) assert.deepEqual(c?.args.flatMap((a, i) => (c.args[i - 1] === '--attach' ? [a] : [])), [before, after]);
   assert.equal(readFileSync(join(state, 'runs', 'github-14', 'pr-body.md'), 'utf8'), body);
 });
 

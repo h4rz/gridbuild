@@ -87,17 +87,6 @@ test('doctor: a hung simctl and a missing Android SDK are reported quickly and c
   assert.ok(!exec.calls.some((c) => c.cmd === 'gh' && c.args[0] === 'api'), 'doctor reads nothing from GitHub when gh is not signed in');
 });
 
-test('doctor: a gh too old to attach files is a warning that says how to update it', async () => {
-  const repo = await fixtureRepo({ 'gridbuild.json': JSON.stringify({}) });
-  const gh = (v: string) => gitAndFakes((cmd, args) => (cmd === 'gh' ? { stdout: args[0] === 'auth' ? 'token\n' : `gh version ${v} (2026-07-31)\n` } : undefined));
-  const check = async (v: string) => (await doctor({ repoDir: repo, exec: gh(v), platform: 'darwin' })).find((r) => r.name === 'GitHub CLI')!;
-  const old = await check('2.97.0');
-  assert.equal(old.status, 'warn');
-  assert.match(old.detail, /too old to attach the GIFs.*`brew upgrade gh`/);
-  assert.equal((await check('2.99.0')).status, 'ok');
-  assert.equal((await check('3.0.1')).status, 'ok');
-});
-
 test('cli: a second Gridbuild on the same repo stops with a clear message', async () => {
   const state = tempDir();
   const repo = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ stateDir: state }) });

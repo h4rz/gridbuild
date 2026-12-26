@@ -34,6 +34,8 @@ async function setup(o: { prs?: unknown[]; permission?: string; gh?: (args: stri
     if (args[0] === 'pr' && args[1] === 'list') return { stdout: JSON.stringify(o.prs ?? []) };
     if (args[0] === 'pr' && args[1] === 'create') return { stdout: 'https://github.com/example/app/pull/7\n' };
     if (args[0] === 'pr' && args[1] === 'edit') return {};
+    if (args[0] === 'api' && args[2] === 'POST') return { stdout: 'https://github.com/user-attachments/assets/abc\n' };
+    if (args[0] === 'api') return { stdout: '42\n' };
     if (args[0] === 'repo' && args.includes('viewerPermission')) return { stdout: `${o.permission ?? 'WRITE'}\n` };
     if (args[0] === 'repo') return { stdout: 'https://github.com/me/app\n' };
     return undefined;
