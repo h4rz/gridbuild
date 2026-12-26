@@ -1,10 +1,10 @@
-<p align="center"><img src="docs/assets/logo.svg" width="64" height="64" alt="Gridbuild logo"></p>
+<p align="center"><a href="https://gridbuild.h4rz.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg"><img src="docs/assets/logo.svg" width="64" height="64" alt="Gridbuild logo"></picture></a></p>
 
 <h1 align="center">Gridbuild</h1>
 
 <p align="center">An AI engineer for your mobile app, on your own machine. Give it a GitHub issue: it reproduces the bug, fixes it, runs your tests, films the app before and after on iOS and Android, and opens a pull request.</p>
 
-<p align="center"><a href="https://gridbuild.h4rz.dev">Website</a> · <a href="https://gridbuild.h4rz.dev/demo/gridbuild-demo.mp4">Watch the demo</a> · <a href="https://github.com/bluesky-social/social-app/pull/12433">See a merged pull request</a></p>
+<p align="center"><a href="https://gridbuild.h4rz.dev"><b>gridbuild.h4rz.dev</b></a> · <a href="https://gridbuild.h4rz.dev/demo/gridbuild-demo.mp4">Watch the demo</a> · <a href="https://github.com/bluesky-social/social-app/pull/12433">See a merged pull request</a></p>
 
 <a href="https://gridbuild.h4rz.dev/demo/gridbuild-demo.mp4"><img src="docs/assets/demo.jpg" alt="Demo video: Gridbuild takes a GitHub issue, films the bug on the Android emulator, fixes it, runs the tests and opens a pull request with before and after video."></a>
 
