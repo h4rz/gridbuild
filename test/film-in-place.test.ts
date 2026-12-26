@@ -215,6 +215,24 @@ test('in place: a server the build leaves running in the worktree is stopped, an
   }
 });
 
+test('in place: a server started in the clean checkout is stopped before the checkout goes, even one that ignores the request', { skip: noLsof }, async () => {
+  const pids = join(tempDir(), 'pids');
+  const server = `process.on('SIGTERM', () => {}); require('node:http').createServer().listen(0, () => require('node:fs').appendFileSync('${pids}', process.pid + '\\n'))`;
+  const t = await setup({ fix: { 'app.js': 'Hello\n', 'app.json': '{"a":1}\n' }, build: `nohup '${process.execPath}' -e "${server}" >/dev/null 2>&1 </dev/null & n=$(cat '${pids}' 2>/dev/null | wc -l); while [ "$(cat '${pids}' 2>/dev/null | wc -l)" -eq "$n" ]; do sleep 0.1; done` });
+  const real = t.deps.exec;
+  const started = () => readFileSync(pids, 'utf8').trim().split('\n').map(Number);
+  const up = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  try {
+    assert.ok(await t.once({ exec: (cmd, args, opts) => (cmd === 'lsof' ? run(cmd, args, opts) : real(cmd, args, opts)) }), (await t.item()).error);
+    assert.ok(t.builds()[1].cwd.endsWith(`after/${task.id}`));
+    assert.equal(started().length, 2);
+    for (let i = 0; i < 30 && started().some(up); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(started().filter(up), []);
+  } finally {
+    for (const pid of started().filter(up)) process.kill(pid, 'SIGKILL');
+  }
+});
+
 test('in place: adb, an emulator and a Gradle daemon started from the worktree keep running', async () => {
   const dir = realpathSync(tempDir());
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);

@@ -72,6 +72,8 @@ export async function createDetachedWorktree(exec: Exec, opts: { repoDir: string
 
 export async function removeDetachedWorktree(exec: Exec, repoDir: string, path: string): Promise<void> {
   if (existsSync(path)) {
+    // A server started here would outlive the folder, and the next build could connect to it.
+    await stopServers(exec, path);
     await exec('git', ['worktree', 'remove', '--force', path], { cwd: repoDir, timeoutMs: 60_000 });
     await rm(path, { recursive: true, force: true });
   }
@@ -135,15 +137,20 @@ export async function stopServers(exec: Exec, dir: string): Promise<void> {
   if (!listening.length) return;
   const folders = await exec('lsof', ['-a', '-p', listening.join(','), '-d', 'cwd', '-Fpcn'], { timeoutMs: 30_000 });
   const root = realpathSync(dir);
+  const stopped: number[] = [];
+  const signal = (id: number, s: NodeJS.Signals | 0) => { try { return process.kill(id, s); } catch { return false; } };
   let pid = 0;
   let tool = false;
   for (const line of folders.stdout.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
     else if (line.startsWith('c')) tool = /^c(adb|emulator|qemu|java)/.test(line);
     else if (pid > 1 && !tool && (line === `n${root}` || line.startsWith(`n${root}/`))) {
-      try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+      if (signal(pid, 'SIGTERM')) stopped.push(pid);
     }
   }
+  // Gone before the next build looks for it or its folder is removed: Metro can hang on when its folder goes.
+  for (let waited = 0; waited < 5000 && stopped.some((id) => signal(id, 0)); waited += 100) await new Promise((r) => setTimeout(r, 100));
+  for (const id of stopped) signal(id, 'SIGKILL');
 }
 
 export async function head(exec: Exec, dir: string): Promise<string> {
