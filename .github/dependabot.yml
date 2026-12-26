@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Gridbuild has no packages to update, only the actions its workflows use.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
