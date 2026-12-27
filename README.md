@@ -42,7 +42,7 @@ gridbuild lessons               # lessons written while filming, waiting for you
 
 You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file that describes the task). Gridbuild then:
 
-1. Makes a fresh git worktree on a `gridbuild/<task>` branch.
+1. Makes a fresh git worktree on a `gridbuild/<task>` branch, and installs your app's packages there with npm, pnpm, Yarn or Bun, whichever your lockfile is for. Your `run` and `test` commands don't need to.
 2. Films the app before the fix while the coding agent tries to make the bug happen. If it can't, it stops and says on the issue what it tried.
 3. Asks the coding agent for a plan and a size estimate. A big change waits for you to approve the plan.
 4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`, and using the skills your repo ships in `.agents/skills` or `.claude/skills` before its own way of working.

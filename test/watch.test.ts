@@ -102,8 +102,8 @@ function engineer(o: { reproduced?: boolean; fails?: boolean } = {}) {
   });
 }
 
-async function setup(gh: ReturnType<typeof fakeGitHub>, agent = engineer()) {
-  const repo = await fixtureRepo({ 'a.txt': 'Helo\n' });
+async function setup(gh: ReturnType<typeof fakeGitHub>, agent = engineer(), files: Record<string, string> = {}) {
+  const repo = await fixtureRepo({ 'a.txt': 'Helo\n', ...files });
   const state = tempDir();
   const issue = (ref: string): Task => ({ id: `github-${ref}`, source: 'github', ref, title: `Issue ${ref}`, body: 'Helo should be Hello', url: `https://github.com/example/app/issues/${ref}` });
   const source: Source = {
@@ -320,6 +320,20 @@ test('watch: failing tasks wait every time, even two taking turns while their la
     return r;
   };
   assert.deepEqual(await watchFor(deps, 4), [['Issue 2'], ['Issue 3'], ['Issue 2'], ['Issue 3']]);
+});
+
+test("watch: installs the app's packages before the AI engineer works on a review", async () => {
+  const gh = fakeGitHub({ issues: [issues[2]], writers: ['maya'], prs: [] });
+  const { deps, github } = await setup(gh, engineer(), { 'package.json': '{}', 'package-lock.json': '{}' });
+  assert.equal(await watchStep(deps, github), 'worked github-2');
+  const later = fakeGitHub({ writers: ['maya'], prs: [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }] });
+  const installs = () => later.exec.calls.filter((c) => c.cmd === 'npm').length;
+  let first: number | undefined;
+  const { run } = deps.agent;
+  const agent = { ...deps.agent, run: (job: Parameters<typeof run>[0]) => { first ??= installs(); return run(job); } };
+  const d = { ...deps, agent, exec: later.exec };
+  assert.equal(await watchStep(d, await connect(d)), 'reviewed github-2');
+  assert.equal(first, 1);
 });
 
 test('watch: a review it could not act on waits, and is not tried again', async () => {
