@@ -39,6 +39,13 @@ jobs:
       - run: npm test
       - name: Dry run of a whole task
         run: npm run dry-run
+      # The install command in the README, with this commit in place of main.
+      - name: Install from git and start it
+        run: |
+          git switch -c packed
+          cd "$RUNNER_TEMP"
+          npm install -g --install-links --allow-git=all "git+file://$GITHUB_WORKSPACE#packed"
+          gridbuild --help
 
   # The one check that main requires, so the list of machines above can change freely.
   ci-ok:

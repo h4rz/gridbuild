@@ -5,3 +5,6 @@
 # Local recordings from runs
 *.mp4
 *.mov
+
+# Made when the package is packed
+dist/

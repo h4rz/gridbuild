@@ -28,7 +28,7 @@ GitHub runs the same checks on Linux and macOS. They must pass before a pull req
 ## House rules
 
 - **No dependencies.** Gridbuild uses only what comes with Node, and runs tools such as `git` and `gh` through `src/exec.ts`, always with a timeout.
-- **No build step.** Node runs the TypeScript directly, so don't use enums, namespaces or parameter properties, and use `import type` for types.
+- **No build step.** Node runs the TypeScript directly from a clone (npm runs `scripts/build.ts` when it packs Gridbuild), so don't use enums, namespaces or parameter properties, and use `import type` for types.
 - **Plain English** in messages, docs and comments.
 
 [AGENTS.md](AGENTS.md) says what each file does and lists the rules that matter most.
