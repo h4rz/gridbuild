@@ -35,7 +35,7 @@ GitHub runs the same checks on Linux and macOS. They must pass before a pull req
 
 ## Using AI
 
-AI-written changes are fine; this project makes them. Say so in the pull request, read every line yourself, and test it. You answer for the change, not the tool.
+AI-written changes are fine; this project makes them. Say so in the pull request, read every line yourself, and test it. You answer for the change, not the tool. The AI note is for outside contributors, not maintainers.
 
 ## Be kind
 
