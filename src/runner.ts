@@ -564,7 +564,11 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const before = p.before ?? { videos: [], notChecked: [] };
       const after = p.after ?? { videos: [], notChecked: [] };
       const videos = [...before.videos, ...after.videos];
-      const checks: Check[] = [...fixChecks(d, { tests: p.tests, after, outDir: proofDir }), p.regression ?? regressionCheck('NOT CHECKED', 'the task was tested before regression verification was available'), ...(p.deviceChecks ?? [])];
+      const fixed = fixChecks(d, { tests: p.tests, after, outDir: proofDir });
+      const deviceChecks = p.deviceChecks ?? [];
+      const checks: Check[] = [...fixed, p.regression ?? regressionCheck('NOT CHECKED', 'the task was tested before regression verification was available'), ...deviceChecks];
+      // Failing tests, or a device that still shows the problem: not ready for review.
+      const failed = [...fixed, ...deviceChecks].some((c) => c.state === 'FAIL');
       if (!p.links) {
         p.links = await publishVideos(d, task.id, [...new Set([...videos.map((v) => v.file), ...checkVideos(checks)])]);
         await persist();
@@ -581,8 +585,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         checks,
       };
       const written = await writePullRequest(d, wt.path, input);
-      const tests = p.tests;
-      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: written?.title ?? prTitle(task), body: written?.body ?? redact(prBody(input)), draft: !!config.publicRepo?.draft || (!!tests && !tests.passed), labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
+      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: written?.title ?? prTitle(task), body: written?.body ?? redact(prBody(input)), draft: !!config.publicRepo?.draft || failed, labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
       await save('pr-opened', { pr });
       await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });
     }

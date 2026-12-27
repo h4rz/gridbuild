@@ -3,7 +3,7 @@
 import { basename, join } from 'node:path';
 import type { DeviceProvider, Task } from '../types.ts';
 import { videoLink } from './clip.ts';
-import { recordPhase, videoName, type ProofContext, type TestResult, type Video } from './proof.ts';
+import { recordPhase, stillBroken, videoName, type ProofContext, type TestResult, type Video } from './proof.ts';
 
 export type CheckState = 'PASS' | 'FAIL' | 'NOT CHECKED';
 
@@ -27,6 +27,7 @@ function videoCheck(device: DeviceProvider, filmed: Filmed, outDir: string, labe
   const file = join(outDir, videoName(device.platform, 'after', label));
   const video = filmed.videos.find((v) => v.file === file);
   if (video && !video.attempt) return { name, state: 'PASS', video: file };
+  if (video && stillBroken(video)) return { name, state: 'FAIL', reason: `the problem still happens: ${video.reason}`, video: file };
   const prefix = `${device.name} after video: `;
   const note = filmed.notChecked.find((n) => n.startsWith(prefix))?.slice(prefix.length);
   return { name, state: 'NOT CHECKED', reason: note ?? 'no video was recorded', video: video?.file };

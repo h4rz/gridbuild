@@ -28,6 +28,9 @@ export interface Video {
   reason?: string;
 }
 
+/** The after video saw the problem happen again: a FAIL, not something left unchecked. */
+export const stillBroken = (v: Video) => v.phase === 'after' && v.reproduced === true;
+
 export interface TestResult {
   command: string;
   passed: boolean;
@@ -164,8 +167,9 @@ export async function recordPhase(
         await ctx.activity.log('proof.recorded', { task: o.task.id, step, file });
       } else {
         // Kept so a reviewer can see what happened, but it proves nothing.
-        videos.push({ platform: device.platform, phase: o.phase, file, attempt: true, ...tried });
-        notChecked.push(`${device.name} ${o.phase} video: the AI engineer could not show ${o.phase === 'before' ? 'the problem' : 'the fix'} (${shown.why}). The video is only an attempt.`);
+        const video: Video = { platform: device.platform, phase: o.phase, file, attempt: true, ...tried };
+        videos.push(video);
+        if (!stillBroken(video)) notChecked.push(`${device.name} ${o.phase} video: the AI engineer could not show ${o.phase === 'before' ? 'the problem' : 'the fix'} (${shown.why}). The video is only an attempt.`);
         await ctx.activity.log('proof.failed', { task: o.task.id, step, file, reason: shown.why });
       }
     } catch (err) {
