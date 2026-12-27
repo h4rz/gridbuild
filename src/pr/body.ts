@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import type { FixSummary } from '../agent/prompt.ts';
 import { checksSection, devicesSection, type Check } from '../proof/checks.ts';
 import { CLIP_NOTE, videoLink } from '../proof/clip.ts';
-import { testLine, type TestResult, type Video } from '../proof/proof.ts';
+import { stillBroken, testLine, type TestResult, type Video } from '../proof/proof.ts';
 import type { Task } from '../types.ts';
 
 export const GRIDBUILD_URL = 'https://gridbuild.h4rz.dev';
@@ -58,9 +58,12 @@ function videosBlock(o: BodyInput): string {
   // A platform with no video at all (not set up) gets no row; Not checked says why.
   const shown = PLATFORMS.filter(([p]) => o.videos.some((v) => v.platform === p));
   // Under the table: GitHub plays a video only when its link is alone in the cell.
-  const attempts = shown.flatMap(([p, name]) => ['before', 'after'].filter((phase) => o.videos.find((x) => x.platform === p && x.phase === phase)?.attempt).map((phase) => `${name} ${phase}`));
+  const named = (which: (v: Video) => boolean | undefined) => shown.flatMap(([p, name]) => ['before', 'after'].filter((phase) => o.videos.some((x) => x.platform === p && x.phase === phase && which(x))).map((phase) => `${name} ${phase}`));
+  const broken = named(stillBroken);
+  const attempts = named((v) => v.attempt && !stillBroken(v));
   const notes = [
     ...(o.videos.some((v) => o.links[basename(v.file)]) ? [CLIP_NOTE] : []),
+    ...(broken.length ? [`Still broken, see Checks: ${broken.join(', ')}.`] : []),
     ...(attempts.length ? [`Attempt only, see Not checked: ${attempts.join(', ')}.`] : []),
   ];
   return ['| | Before | After |', '|---|---|---|', ...(shown.length ? shown : PLATFORMS).map(([p, name]) => `| ${name} | ${cell(p, 'before')} | ${cell(p, 'after')} |`), ...(notes.length ? ['', notes.join(' ')] : [])].join('\n');
@@ -106,7 +109,7 @@ export function prFacts(o: BodyInput & { agent: string }): string {
     'Checks Gridbuild ran after the fix (the {{checks}} table shows these):',
     ...(o.checks ?? []).map((c) => `- ${c.name}: ${c.state}${c.reason ? ` (${c.reason})` : ''}`),
     'Videos (the {{videos}} block shows them):',
-    ...o.videos.map((v) => `- ${v.platform} ${v.phase}${v.attempt ? ': only an attempt, it does not show the change' : ''}${v.steps?.length ? `; steps: ${v.steps.join('; ')}` : ''}${v.reason ? `; ${v.reason}` : ''}`),
+    ...o.videos.map((v) => `- ${v.platform} ${v.phase}${stillBroken(v) ? ': the problem still happens' : v.attempt ? ': only an attempt, it does not show the change' : ''}${v.steps?.length ? `; steps: ${v.steps.join('; ')}` : ''}${v.reason ? `; ${v.reason}` : ''}`),
     "Not checked, as the AI engineer wrote it while fixing (before Gridbuild's checks above ran):",
     ...[...(s?.notChecked ?? []), ...o.notChecked].map((n) => `- ${n.trim()}`),
     ...(o.tests && !o.tests.passed ? ['- Tests fail on this branch.'] : []),

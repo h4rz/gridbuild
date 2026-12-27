@@ -218,3 +218,41 @@ test('runner: when the after video shows the fix not working, the AI engineer ge
   assert.match(host.opened[0].body, /Fixed it for real\./);
   assert.doesNotMatch(host.opened[0].body, /could not show the fix/);
 });
+
+test('runner: an after video that still shows the bug is a FAIL and makes a draft; one that shows nothing is NOT CHECKED', async () => {
+  const broken = { shown: false, reproduced: true, reason: 'it still says Helo' };
+  const blocked = { shown: false, note: 'a sign-in screen was in the way' };
+  const good = { shown: true, note: 'Shows Hello' };
+  const cases = [
+    { name: 'still broken', main: broken, extra: broken, draft: true, video: 'FAIL: the problem still happens: it still says Helo', device: 'FAIL: the problem still happens: it still says Helo' },
+    { name: 'still broken on an extra device only', main: good, extra: broken, draft: true, video: 'PASS', device: 'FAIL: the problem still happens: it still says Helo' },
+    { name: 'could not look', main: blocked, extra: blocked, draft: false, video: 'NOT CHECKED: the AI engineer could not show the fix (a sign-in screen was in the way)', device: 'NOT CHECKED: the AI engineer could not show the fix (a sign-in screen was in the way)' },
+  ];
+  for (const c of cases) {
+    let fixes = 0;
+    const agent = fakeAgent((job) => {
+      if (job.schema === FIX_SCHEMA) {
+        writeFiles(job.cwd, { 'a.txt': `Hello ${++fixes}\n` });
+        return { data: { wrong: 'A typo.', changed: 'Changed it.', tested: 'Read it.', notChecked: [] } };
+      }
+      if (job.schema === DRIVE_SCHEMA) {
+        if (!job.prompt.includes('after the fix')) return { data: { shown: true, reproduced: true, note: 'Shows Helo' } };
+        return { data: job.prompt.includes('Small iPhone') ? c.extra : c.main };
+      }
+      return { data: { plan: 'Fix it', files: ['a.txt'], estimatedLines: 1 } };
+    });
+    const { deps, host } = await setup(agent);
+    deps.devices = [fakeDevice('ios')];
+    deps.deviceChecks = [{ ...fakeDevice('ios'), name: 'Small iPhone' }];
+    await deps.queue.add(task);
+    assert.ok(await runOnce(deps, 'github-3'), c.name);
+    const { body, draft } = host.opened[0] as { body: string; draft: boolean };
+    assert.equal(fixes, c.main === broken ? 1 + deps.config.proof.retries : 1, `${c.name}: every retry is used first`);
+    assert.ok(body.includes(`| iOS Simulator video | ${c.video}`), `${c.name}\n${body}`);
+    assert.ok(body.includes(`| Small iPhone | ${c.device}`), `${c.name}\n${body}`);
+    assert.equal(draft, c.draft, c.name);
+    // A FAIL was checked, so it isn't listed as unchecked too.
+    assert.equal(/could not show the fix|Attempt only/.test(body), c.main === blocked, c.name);
+    assert.equal(body.includes('Still broken, see Checks: iOS Simulator after.'), c.main === broken, c.name);
+  }
+});

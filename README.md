@@ -151,9 +151,9 @@ Public GitHub repos get these safeguards automatically. Set `publicRepo` to chan
 { "publicRepo": { "draft": true, "maxOpenPrs": 3, "taskMinutes": 90 } }
 ```
 
-Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull requests. The `ai-assisted` label, disclosure line and default task time limit still apply. Failing tests still make a draft.
+Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull requests. The `ai-assisted` label, disclosure line and default task time limit still apply. Failing tests, or a device that still shows the bug, still make a draft.
 
-- **Drafts:** pull requests open as drafts, so a maintainer decides when each is ready. Failing tests always make a draft.
+- **Drafts:** pull requests open as drafts, so a maintainer decides when each is ready. Failing tests, or a device that still shows the bug, always make a draft.
 - **Disclosure:** every pull request gets the `ai-assisted` label and a line saying an AI engineer wrote it, even with attribution off.
 - **Cap on open pull requests:** at `maxOpenPrs` open Gridbuild pull requests, no new task starts until one is merged or closed.
 - **Time limit:** one run of a task may take `taskMinutes`. A task that goes over stops, keeps what it has done, and carries on with a fresh clock on the next `gridbuild once`.
