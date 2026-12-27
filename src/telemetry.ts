@@ -1,8 +1,9 @@
 // Anonymous usage counts: which command ran and how it ended, so the project can see how
 // Gridbuild is used. Never code, repo names, paths, issue text or anything typed by the user.
-// On by default; off with --no-telemetry, GRIDBUILD_TELEMETRY=0 or DO_NOT_TRACK=1.
+// Off unless someone said yes on this machine: `gridbuild init` asks once, or takes --telemetry.
+// --no-telemetry, GRIDBUILD_TELEMETRY=0 and DO_NOT_TRACK=1 turn it off whatever the answer was.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,29 +23,49 @@ export interface UsageEvent {
 
 const off = (v: string | undefined) => !!v && /^(0|false|off|no)$/i.test(v.trim());
 
-/** Off when asked, and always under `node --test` so the tests never reach the network. */
-export function telemetryEnabled(flagOff: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (flagOff || env.NODE_TEST_CONTEXT) return false;
-  if (env.DO_NOT_TRACK && !off(env.DO_NOT_TRACK)) return false;
-  return !off(env.GRIDBUILD_TELEMETRY);
+const configDir = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'gridbuild');
+
+const read = (file: string): string => {
+  try { return readFileSync(file, 'utf8').trim(); } catch { return ''; }
+};
+
+/** This machine's saved answer, or undefined when no one has answered. */
+export function savedAnswer(dir = configDir()): boolean | undefined {
+  const answer = read(join(dir, 'telemetry'));
+  return answer === 'yes' ? true : answer === 'no' ? false : undefined;
 }
 
-export const NOTICE = 'Gridbuild sends anonymous usage counts: the command, how it ended, your OS and versions. Never code, repo names, paths or issue text. Turn it off with --no-telemetry or GRIDBUILD_TELEMETRY=0.';
+export function saveAnswer(yes: boolean, dir = configDir()): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'telemetry'), yes ? 'yes\n' : 'no\n', { mode: 0o600 });
+}
 
-/** A random id for this machine, made on first use, so counts can tell machines apart. `isNew` is true the first time. */
-export function machineId(dir = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'gridbuild')): { id: string; isNew: boolean } {
+/** Turned off here, whatever the saved answer: by the user, or by `node --test` so tests never reach the network. */
+export function telemetryBlocked(flagOff: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  return flagOff || !!env.NODE_TEST_CONTEXT || (!!env.DO_NOT_TRACK && !off(env.DO_NOT_TRACK)) || off(env.GRIDBUILD_TELEMETRY);
+}
+
+export function telemetryEnabled(flagOff: boolean, env: NodeJS.ProcessEnv = process.env, dir = configDir()): boolean {
+  return !telemetryBlocked(flagOff, env) && savedAnswer(dir) === true;
+}
+
+export const QUESTION = `
+Send anonymous usage counts, so the project can see how Gridbuild is used? Each one holds the command,
+how it ended, whether a pull request came out, Claude Code or Codex, your OS, the Gridbuild and Node
+versions, and a random id for this machine. Never code, repo or issue names, paths or issue text.`;
+
+/** A random id for this machine, made on first use, so counts can tell machines apart. */
+export function machineId(dir = configDir()): string {
   const file = join(dir, 'telemetry-id');
+  const saved = read(file);
+  if (/^[0-9a-f-]{36}$/.test(saved)) return saved;
   try {
-    if (existsSync(file)) {
-      const id = readFileSync(file, 'utf8').trim();
-      if (/^[0-9a-f-]{36}$/.test(id)) return { id, isNew: false };
-    }
     mkdirSync(dir, { recursive: true });
     const id = randomUUID();
     writeFileSync(file, id + '\n', { mode: 0o600 });
-    return { id, isNew: true };
+    return id;
   } catch {
-    return { id: 'unknown', isNew: false };
+    return 'unknown';
   }
 }
 
@@ -73,11 +94,9 @@ const SEND_LIMIT_MS = 5000;
  * Sends one event from a small background process (the end of this file), so a slow or blocked
  * network never holds up the command. Never throws: a failure only means one count is lost.
  */
-export function sendUsage(e: UsageEvent, version: string, notice: (text: string) => void, url = TELEMETRY_URL): void {
-  const { id, isNew } = machineId();
-  if (isNew) notice(NOTICE);
+export function sendUsage(e: UsageEvent, version: string, url = TELEMETRY_URL): void {
   const env = Object.fromEntries(NETWORK_ENV.map((name) => [name, process.env[name]]));
-  runDetached(process.execPath, [fileURLToPath(import.meta.url), url], JSON.stringify(payload(e, id, version)), env);
+  runDetached(process.execPath, [fileURLToPath(import.meta.url), url], JSON.stringify(payload(e, machineId(), version)), env);
 }
 
 // The background process: posts what sendUsage wrote to its input, then exits.

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setup, type Ask, type Item } from '../src/setup.ts';
+import { defaultAsk, settleUsageCounts, setup, type Ask, type Item } from '../src/setup.ts';
+import { savedAnswer } from '../src/telemetry.ts';
 import { fakeDevice, fakeExec, tempDir } from './fakes.ts';
 
 /** A Mac with Homebrew, npm, git, Xcode and gh (signed out); nothing else until the fake terminal installs it. */
@@ -91,4 +92,44 @@ test('init: an existing gridbuild.json is kept, and its coding agent is used wit
   assert.deepEqual(ask.asked.filter((q) => /coding agent|which devices|try again/i.test(q)), []);
   assert.equal(readFileSync(file, 'utf8'), text);
   assert.match(lines.join('\n'), /Coding agent: Codex, from your gridbuild\.json[\s\S]*Kept your gridbuild\.json/);
+});
+
+test('init: with every answer given it asks nothing, installs only what was named, and writes the answers', async () => {
+  const repo = tempDir();
+  const { exec, terminal, ran } = machine();
+  const ask = scripted([]);
+  const lines: string[] = [];
+  await setup({
+    repoDir: repo, exec, terminal, ask, interactive: false, write: (l) => lines.push(l), platform: 'darwin', env: {}, devices: devices(),
+    answers: { provider: 'codex', platforms: ['ios'], iosRun: 'make ios', test: 'make test', baseBranch: 'develop', deepLink: 'app://home', retries: 0, install: ['codex', 'argent'] },
+  });
+  assert.deepEqual([ask.asked, ask.offered], [[], []]);
+  assert.deepEqual(ran, ['npm install -g @openai/codex']);
+  const said = lines.join('\n');
+  assert.match(said, /argent: nothing to install/, 'not a React Native app');
+  assert.match(said, /agent-device is not installed .*gridbuild init --install agent-device/);
+  assert.match(said, /Sign in to Codex: `codex login`/);
+  assert.deepEqual(JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8')), {
+    baseBranch: 'develop',
+    test: 'make test',
+    agent: { provider: 'codex' },
+    proof: { seconds: 90, deepLink: 'app://home', retries: 0, ios: { run: 'make ios' } },
+  });
+});
+
+test('init: usage counts are asked about once, off unless the answer is yes, and a flag changes the answer', async () => {
+  const dir = join(tempDir(), 'gridbuild');
+  const ask = scripted([]); // says yes to every confirm
+  const settle = (o: { answer?: boolean; ask?: Ask; env?: NodeJS.ProcessEnv }) => settleUsageCounts({ env: {}, dir, write: () => {}, ...o });
+  await settle({});
+  await settle({ ask, env: { DO_NOT_TRACK: '1' } });
+  assert.deepEqual([ask.asked, savedAnswer(dir)], [[], undefined], 'nobody was asked, so there is no answer');
+  await settle({ ask: defaultAsk });
+  assert.equal(savedAnswer(dir), false, 'pressing Enter means no');
+  await settle({ ask });
+  assert.deepEqual(ask.asked, [], 'asked only once');
+  await settle({ answer: true });
+  assert.equal(savedAnswer(dir), true);
+  await settle({ answer: false });
+  assert.equal(savedAnswer(dir), false);
 });

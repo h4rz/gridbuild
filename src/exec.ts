@@ -165,18 +165,18 @@ export const start: Start = (cmd, args, opts = {}) => {
 };
 
 /** A command that talks to the person at the terminal, such as an installer or a sign-in. */
-export type Interactive = (cmd: string, args: string[], opts?: { timeoutMs?: number }) => Promise<number>;
+export type Interactive = (cmd: string, args: string[], opts?: { timeoutMs?: number; noInput?: boolean }) => Promise<number>;
 
 /**
  * For `gridbuild init`: runs an installer or sign-in on this terminal, so it can ask its own
  * questions. Not in its own process group, since only the terminal's foreground group may read
- * from it; still killed after a timeout.
+ * from it; still killed after a timeout. With `noInput` it can't ask anything.
  */
 export const runInTerminal: Interactive = (cmd, args, opts = {}) =>
   new Promise((resolve) => {
     let child: ChildProcess;
     try {
-      child = spawn(cmd, args, { stdio: 'inherit' });
+      child = spawn(cmd, args, { stdio: [opts.noInput ? 'ignore' : 'inherit', 'inherit', 'inherit'] });
     } catch {
       return resolve(127);
     }

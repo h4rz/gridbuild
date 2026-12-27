@@ -188,7 +188,7 @@ test('doctor: checks the Codex CLI and its login, and reports a model outside th
   assert.deepEqual([by.Codex.status, by.Codex.detail], ['ok', 'codex-cli 1.0.0, Logged in using ChatGPT']);
   assert.equal(by['Claude Code'], undefined);
   assert.equal(by['AI account'].status, 'problem');
-  assert.match(by['AI account'].detail, /"gpt-b" is not in "agent.allowedModels"/);
+  assert.match(by['AI account'].fix ?? '', /"gpt-b" is not in "agent.allowedModels"/);
 });
 
 test('cli: a Codex run plans with the plan model and writes with the write model, and status shows cost by model', async () => {

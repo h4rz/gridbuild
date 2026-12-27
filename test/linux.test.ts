@@ -134,7 +134,8 @@ test('linux: doctor checks adb, the emulator, an AVD, /dev/kvm, Java and build t
   assert.equal(by['iOS Simulator'].status, 'warn', 'proof.ios is set, so it is flagged, but it does not fail');
   assert.match(by['iOS Simulator'].detail, /NOT CHECKED: iOS needs a Mac, so proof\.ios is not filmed on this machine/);
   assert.equal(by['Device tools'].status, 'warn', 'Android is filmed here, and no device tool is installed');
-  assert.match(by['Device tools'].detail, /on Android the AI engineer taps at screen positions with adb\. Install agent-device/);
+  assert.match(by['Device tools'].detail, /on Android the AI engineer taps at screen positions with adb/);
+  assert.match(by['Device tools'].fix ?? '', /Install agent-device/);
   assert.equal(by['Android Emulator'].status, 'ok');
   assert.match(by.Java.detail, /openjdk version "17/);
   assert.equal(by['Android build tools'].status, 'ok');
@@ -152,11 +153,11 @@ test('linux: doctor checks adb, the emulator, an AVD, /dev/kvm, Java and build t
   }));
   const bad = Object.fromEntries(broken.map((r) => [r.name, r]));
   assert.equal(bad.Java.status, 'problem');
-  assert.match(bad.Java.detail, /openjdk-17-jdk/);
+  assert.match(bad.Java.fix ?? '', /openjdk-17-jdk/);
   assert.equal(bad['Android build tools'].status, 'problem');
   assert.equal(bad['Android Emulator'].status, 'problem');
-  assert.match(bad['Android Emulator'].detail, /adb is not installed/);
-  assert.match(bad['Android Emulator'].detail, /no-kvm is missing or not usable/);
+  assert.match(bad['Android Emulator'].fix ?? '', /adb is not installed/);
+  assert.match(bad['Android Emulator'].fix ?? '', /no-kvm is missing or not usable/);
 });
 
 test('linux: `init` leaves iOS out of the starter config', () => {
