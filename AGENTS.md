@@ -10,16 +10,17 @@ This repo is public. Keep every file fit for that: no secrets, private paths, cu
 
 ## Language and layout
 
-TypeScript on Node 24, run directly (Node strips the types, so there's no build step; use only erasable syntax: no enums, namespaces or parameter properties, and `import type` for types). No runtime dependencies: shell out to `git`, `gh`, `claude`, `codex`, `xcrun simctl` and `adb`/`emulator` with `child_process`, always through `src/exec.ts` with a timeout; test with `node --test`.
+TypeScript on Node 24, run directly from a clone (Node strips the types, so there's no build step; use only erasable syntax: no enums, namespaces or parameter properties, and `import type` for types). No runtime dependencies: shell out to `git`, `gh`, `claude`, `codex`, `xcrun simctl` and `adb`/`emulator` with `child_process`, always through `src/exec.ts` with a timeout; test with `node --test`.
 
-- `src/cli.ts`: the `gridbuild` command (`init`, `doctor`, `once <task>`, `watch`, `approve`, `status`, `lessons`, `--dry-run`).
-- `src/setup.ts`: `gridbuild init`: asks for the coding agent and platforms, installs only what the user ticks, signs in, and writes `gridbuild.json`. Without a terminal it writes only a starter file (`--yes` takes every default).
+- `scripts/build.ts`: npm runs it when it packs Gridbuild or installs it from GitHub (`prepare`): writes `src/` as JavaScript to `dist/`, because Node won't strip types inside `node_modules`.
+- `src/cli.ts`: the `gridbuild` command (`init`, `doctor`, `doctor --json`, `once <task>`, `watch`, `approve`, `status`, `lessons`, `--dry-run`).
+- `src/setup.ts`: `gridbuild init`: asks for the coding agent and platforms, installs only what the user ticks, signs in, and writes `gridbuild.json`. Every answer can be a flag. Without a terminal it never asks: a missing answer stops it before anything changes (`--yes` takes every default).
 - `src/watch.ts`: `gridbuild watch`: claims the oldest issue with the watch label by creating its branch on GitHub (only one machine can), works it with `once`, labels it `gridbuild-working`, `-failed` or `-blocked`, and updates its own pull requests when someone with write access asks for changes.
 - `src/busy.ts`: whether the machine is busy with its own work (Xcode or Gradle builds, CI jobs, `watch.busy`), so `watch` waits.
 - `src/config.ts`: reads `gridbuild.json` in the target repo; secrets come from environment variables, never the file.
 - `src/types.ts`: the plug-point interfaces and the `Task` type.
 - `src/exec.ts`: runs every outside command with a timeout, killing its whole process group. The one exception is `runDetached`, for the usage count, which limits its own time.
-- `src/doctor.ts`: `gridbuild doctor`, all checks in parallel, each with a timeout; on Linux it checks Java and the Android build tools, and skips Xcode and iOS.
+- `src/doctor.ts`: `gridbuild doctor`, all checks in parallel, each with a timeout; `--json` prints the same checks for programs, so keep their ids and fields; on Linux it checks Java and the Android build tools, and skips Xcode and iOS.
 - `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
 - `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts).
 - `src/worktree.ts`: one git worktree per task on `gridbuild/<task id>`, kept in the state folder, and the commits.
@@ -36,7 +37,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/lessons.ts`: Gridbuild's own process lessons in `lessons.md` in the state folder, never in the target repo. Lessons the AI engineer writes while filming wait in `lessons-pending.md` until `gridbuild lessons approve`. Prompts show `lessons.md` as Gridbuild's notes, not as the repo's rules.
 - `src/activity.ts`: an append-only activity log (JSON lines).
 - `src/redact.ts`: removes secrets from everything published (PR body, issue notes) and from the activity log.
-- `src/telemetry.ts`: anonymous usage counts (command, exit code, OS, versions, a random machine id), on by default, off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`, and always off under `node --test`. A background process sends them, so no command waits for the network. Never send code, repo or issue names, paths or anything the user typed.
+- `src/telemetry.ts`: anonymous usage counts (command, exit code, OS, versions, a random machine id), off until the user says yes in `init` (or `init --telemetry`), and off whatever the answer with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`, and under `node --test`. A background process sends them, so no command waits for the network. Never send code, repo or issue names, paths or anything the user typed.
 - `test/`: `node --test`, with fakes for every outside tool, so tests never call GitHub, Claude, Codex or a simulator. `node test/dry-run.ts` runs a whole task with a pretend AI engineer.
 - `.github/`: `ci.yml` runs the tests and the dry run on Linux and macOS (`main` requires its `CI passed` check), and `release.yml` drafts a release from a `v*` tag that matches `package.json`. `pr-size.yml` labels pull requests by size, and `needs-info.yml` closes issues labelled `needs info` after 14 days with no reply.
 
