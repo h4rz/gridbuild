@@ -88,9 +88,6 @@ export async function recordPhase(
   /** The build changed a lockfile: once that is put back, what it installed no longer matches. */
   let lockChanged = false;
   await mkdir(o.outDir, { recursive: true });
-  const films = ctx.devices.some((d) => ctx.config.proof[d.platform] && !d.unsupported);
-  // A `run` command may install them in its own way, so a failure here is told, and the build still tried.
-  const noPackages = films ? await installPackages(ctx, { task: o.task.id, dir: o.worktree }) : undefined;
 
   for (const device of ctx.devices) {
     const setup = ctx.config.proof[device.platform];
@@ -104,6 +101,9 @@ export async function recordPhase(
     }
     const step = `${device.platform}-${o.phase}${o.label ? `-${o.label}` : ''}`;
     try {
+      // For each device: the clean-up after the last one may have taken files the install made.
+      // A `run` command may install them in its own way, so a failure here is told, and the build still tried.
+      const noPackages = await installPackages(ctx, { task: o.task.id, dir: o.worktree });
       const deviceId = await device.prepare();
       // Before the build opens the app, so the runner agent-device starts doesn't cover it.
       const tools = ctx.deviceTools ?? NO_DEVICE_TOOLS;

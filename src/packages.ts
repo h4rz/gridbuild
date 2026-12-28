@@ -8,7 +8,7 @@ import { agentEnv, type Config } from './config.ts';
 import type { Exec } from './exec.ts';
 import { writePrivate } from './redact.ts';
 import type { Activity } from './types.ts';
-import { hasChanges } from './worktree.ts';
+import { hasChanges, head } from './worktree.ts';
 
 /** When a folder has more than one, the package manager package.json names wins, then the first here. */
 const LOCKFILES: [file: string, command: string, args: string[]][] = [
@@ -20,22 +20,33 @@ const LOCKFILES: [file: string, command: string, args: string[]][] = [
   ['npm-shrinkwrap.json', 'npm', ['ci', '--prefer-offline', '--no-audit', '--no-fund']],
 ];
 
+/** Settings that change what an install does. */
+const SETTINGS = ['package.json', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'pnpm-workspace.yaml', 'bunfig.toml', 'patches/**', '.yarn/patches/**'];
+
+/** A script an install runs that may make code from the app's own, unlike these two. */
+const GENERATES = /"(preinstall|install|postinstall|prepare)"\s*:\s*"(?!(husky|patch-package)[^&|;"]*")/;
+
 /** In node_modules, once an install finished: what it was made from. */
 const STAMP = '.gridbuild-installed';
 
 /**
  * Installs what the lockfiles in `dir` say: the one at the root (a monorepo's covers all its apps), and any
- * beside a React Native app. Does nothing when that was done and no lockfile, package.json or patch changed since.
+ * beside or above a React Native app. Does nothing when that was done and nothing it depends on changed since:
+ * lockfiles, settings and patches, or any file at all when an install script may make code from it.
  * Call it on a checkout with no uncommitted work. Returns what went wrong, if anything.
  */
 export async function installPackages(
   d: { config: Config; exec: Exec; activity: Activity },
   o: { task: string; dir: string },
 ): Promise<string | undefined> {
-  const listed = await d.exec('git', ['ls-files', '-s', '-z', '--', ...[...LOCKFILES.map(([f]) => f), 'package.json', 'patches/**', '.yarn/patches/**'].map((f) => `:(glob)**/${f}`)], { cwd: o.dir, timeoutMs: 60_000 });
+  const listed = await d.exec('git', ['ls-files', '-s', '-z', '--', ...[...LOCKFILES.map(([f]) => f), ...SETTINGS].map((f) => `:(glob)**/${f}`)], { cwd: o.dir, timeoutMs: 60_000 });
   if (listed.code !== 0) return undefined;
   const files = new Set(listed.stdout.split('\0').map((l) => l.slice(l.indexOf('\t') + 1)));
-  const stamp = createHash('sha256').update(listed.stdout).digest('hex');
+  const inManifests = (args: string[]) => d.exec('git', ['grep', ...args, '--', ':(glob)**/package.json'], { cwd: o.dir, timeoutMs: 60_000 });
+  const scripts = await inManifests(['-hE', '"(preinstall|install|postinstall|prepare)"']);
+  const commit = GENERATES.test(scripts.stdout) ? await head(d.exec, o.dir) : '';
+  const stamp = createHash('sha256').update(listed.stdout + commit).digest('hex');
+  const mobile = (await inManifests(['-lF', '"react-native"'])).stdout.split('\n');
   const problems: string[] = [];
   // The root first: an app inside may use what it installs.
   for (const folder of [...new Set([...files].map(dirname))].sort((a, b) => a.length - b.length)) {
@@ -43,7 +54,7 @@ export async function installPackages(
     if (!found.length || !files.has(join(folder, 'package.json'))) continue;
     const cwd = join(o.dir, folder);
     const manifest = await readFile(join(cwd, 'package.json'), 'utf8').catch(() => '');
-    if (folder !== '.' && !manifest.includes('"react-native"')) continue;
+    if (folder !== '.' && !mobile.some((f) => f.startsWith(`${folder}/`))) continue;
     const marker = join(cwd, 'node_modules', STAMP);
     if ((await readFile(marker, 'utf8').catch(() => '')) === stamp) continue;
 

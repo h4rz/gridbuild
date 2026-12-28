@@ -153,7 +153,7 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
      * It also beats the project's settings, so one that asks for every CPU type is left alone.
      */
     async buildEnv(_deviceId, worktree) {
-      const every = await exec('git', ['grep', '-qE', 'ONLY_ACTIVE_ARCH.*NO'], { cwd: worktree, timeoutMs: 30_000 });
+      const every = await exec('git', ['grep', '-qE', 'ONLY_ACTIVE_ARCH.*(NO|0)'], { cwd: worktree, timeoutMs: 30_000 });
       if (every.code !== 1) return {}; // 1: the project doesn't say
       const file = join(tmpdir(), 'gridbuild-one-cpu.xcconfig');
       await writeFile(file, 'ONLY_ACTIVE_ARCH = YES\n');

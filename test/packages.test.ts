@@ -56,6 +56,9 @@ test('packages: only the root and React Native apps with their own lockfile', as
   });
   await t.install();
   assert.deepEqual(t.ran(), [': pnpm install --frozen-lockfile --prefer-offline', '/mobile: yarn install --frozen-lockfile --prefer-offline']);
+  const nested = await setup({ 'mobile/package.json': '{"workspaces":["app"]}', 'mobile/package-lock.json': '{}', 'mobile/app/package.json': app });
+  await nested.install();
+  assert.equal(nested.calls().length, 1, 'a workspace whose app is one level down');
   const swift = await setup({ 'App.swift': '' });
   assert.equal(await swift.install(), undefined);
   assert.deepEqual(swift.ran(), [], 'an app with no lockfile needs nothing');
@@ -85,6 +88,18 @@ test('packages: installed again only when a lockfile, package.json or patch chan
   await messy.install();
   await messy.install();
   assert.equal(messy.calls().length, 2);
+});
+
+test('packages: installed again after any change when an install script may make code from the app\'s own', async () => {
+  for (const [script, installs] of [['node build.js', 2], ['patch-package && node build.js', 2], ['patch-package', 1]] as const) {
+    const t = await setup({ 'package.json': JSON.stringify({ scripts: { postinstall: script } }), 'package-lock.json': '{}', 'src.js': 'old' });
+    await t.install();
+    await t.install();
+    writeFileSync(join(t.dir, 'src.js'), 'new');
+    await gitIn(t.dir, 'commit', '-qam', 'fix');
+    await t.install();
+    assert.equal(t.calls().length, installs, script);
+  }
 });
 
 test('packages: install scripts never see GitHub credentials, and are not told this is CI', async () => {
