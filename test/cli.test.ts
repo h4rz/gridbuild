@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run } from '../src/exec.ts';
-import { doctor, formatDoctor } from '../src/doctor.ts';
+import { doctor, doctorJson, formatDoctor } from '../src/doctor.ts';
 import { isMac } from '../src/platform.ts';
 import { fixtureRepo, gitAndFakes, gitIn, tempDir } from './fakes.ts';
 
@@ -45,9 +45,9 @@ test('cli: lessons lists the pending ones, approve and drop take numbers, and st
   assert.equal((await cli(['lessons', 'approve', '9', '--repo', repo])).code, 1);
 });
 
-test('cli: init writes a starter config for an Expo app, then status reads no tasks', async () => {
+test('cli: init with flags writes the config for an Expo app, then status reads no tasks', async () => {
   const repo = await fixtureRepo({ 'package.json': JSON.stringify({ scripts: { test: 'jest' }, dependencies: { expo: '^54.0.0' } }) });
-  const init = await cli(['init'], repo);
+  const init = await cli(['init', '--agent', 'claude', '--platforms', isMac() ? 'ios,android' : 'android'], repo);
   assert.equal(init.code, 0, init.stderr);
   const config = JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8'));
   assert.equal(config.baseBranch, 'main');
@@ -56,7 +56,9 @@ test('cli: init writes a starter config for an Expo app, then status reads no ta
   assert.match(config.proof.android.run, /expo run:android .*--no-bundler/);
   if (isMac()) assert.match(config.proof.ios.run, /expo run:ios .*--no-bundler/);
   else assert.equal(config.proof.ios, undefined, 'iOS needs a Mac');
-  assert.equal((await cli(['init'], repo)).code, 1, 'never overwrites');
+  const again = await cli(['init', '--test', 'yarn test'], repo);
+  assert.equal(again.code, 1, 'never overwrites');
+  assert.match(again.stderr, /gridbuild\.json is already there, and init never changes it/);
 
   const state = tempDir();
   const withState = { ...config, stateDir: state };
@@ -80,14 +82,70 @@ test('doctor: a hung simctl and a missing Android SDK are reported quickly and c
   assert.ok(Date.now() - began < 5000);
   const by = Object.fromEntries(results.map((r) => [r.name, r]));
   assert.equal(by['iOS Simulator'].status, 'problem');
-  assert.match(by['iOS Simulator'].detail, /did not answer within 15 seconds/);
+  assert.match(by['iOS Simulator'].fix ?? '', /did not answer within 15 seconds/);
   assert.equal(by['Android Emulator'].status, 'warn', 'Android is not set up in this config, so it is only a warning');
-  assert.match(by['Android Emulator'].detail, /adb is not installed/);
-  assert.match(by['GitHub CLI'].detail, /not signed in. Run `gh auth login`/);
+  assert.match(by['Android Emulator'].fix ?? '', /adb is not installed/);
+  assert.match(by['GitHub CLI'].detail, /not signed in/);
+  assert.match(by['GitHub CLI'].fix ?? '', /Run `gh auth login`/);
   assert.equal(by['Claude Code'].status, 'ok');
   assert.equal(by.Repo.status, 'ok');
   assert.match(formatDoctor(results), /2 problems to fix\.$/);
   assert.ok(!exec.calls.some((c) => c.cmd === 'gh' && c.args[0] === 'api'), 'doctor reads nothing from GitHub when gh is not signed in');
+});
+
+test('cli: init with no one at the terminal says which answers are missing and changes nothing', async () => {
+  const repo = await fixtureRepo({ 'a.txt': 'a' });
+  const file = join(repo, 'gridbuild.json');
+  const none = await cli(['init'], repo);
+  assert.equal(none.code, 2);
+  assert.match(none.stderr, /--agent claude\|codex:/);
+  assert.match(none.stderr, /--platforms ios,android:/);
+  const noRun = await cli(['init', '--agent', 'codex', '--platforms', 'android'], repo);
+  assert.equal(noRun.code, 2);
+  assert.match(noRun.stderr, /--android-run '<command>'/);
+  assert.doesNotMatch(noRun.stderr, /--agent|--platforms|--ios-run/);
+  for (const [args, why] of [
+    [['--agent', 'gemini'], /--agent must be claude or codex/],
+    [['--platforms', 'web'], /--platforms takes ios, android/],
+    [['--platforms', 'android', '--ios-run', 'x'], /--ios-run needs --platforms to include ios/],
+    [['--yes', '--android-run', 'x'], /--android-run needs --platforms to include android/],
+    [['--retries', 'two'], /--retries must be a whole number/],
+    [['--install', 'xcode'], /--install takes gh, claude/],
+  ] as [string[], RegExp][]) {
+    const r = await cli(['init', ...args], repo);
+    assert.equal(r.code, 1, args.join(' '));
+    assert.match(r.stderr, why);
+  }
+  assert.equal(existsSync(file), false);
+  const extra = await cli(['init', '--agent', 'claude', '--platforms', 'android', '--android-run', 'x', '--telemetry', 'false'], repo);
+  assert.equal(extra.code, 2, 'must not read "--telemetry false" as yes');
+  assert.equal(existsSync(file), false);
+  const misplaced = await cli(['status', '--agent', 'codex'], repo);
+  assert.equal(misplaced.code, 2);
+  assert.match(misplaced.stderr, /--agent only works with `gridbuild init`/);
+});
+
+test('cli: doctor --json prints one entry per check, with what to do about it', async () => {
+  const repo = await fixtureRepo({ 'a.txt': 'a' });
+  const r = await cli(['doctor', '--json', '--repo', repo]);
+  assert.equal(r.code, 1);
+  const { ready, checks } = JSON.parse(r.stdout);
+  assert.equal(ready, false);
+  for (const c of checks) {
+    assert.deepEqual(Object.keys(c), ['id', 'name', 'status', 'detail', 'fix']);
+    if (c.status === 'problem' || c.status === 'warn') assert.ok(c.fix, `${c.id} says what to do`);
+  }
+  assert.equal(new Set(checks.map((c: { id: string }) => c.id)).size, checks.length, 'ids are unique');
+  assert.match(checks.find((c: { id: string }) => c.id === 'config').fix, /gridbuild init/);
+});
+
+test('doctor --json: leaves out secrets, and the part of the API key that Codex prints', async () => {
+  const key = `ghp_${'a1B2'.repeat(9)}`;
+  assert.ok(!doctorJson([{ id: 'x', name: 'X', status: 'problem', detail: `bad ${key}`, fix: `unset ${key}` }]).includes(key));
+  const repo = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ agent: { provider: 'codex' } }) });
+  const exec = gitAndFakes((cmd, args) => (cmd === 'codex' ? { stdout: args[0] === 'login' ? 'Logged in using an API key - sk-proj-***AB12\n' : 'codex 1.0.0\n' } : { code: 127 }));
+  const codex = (await doctor({ repoDir: repo, exec, devices: [] })).find((c) => c.id === 'coding-agent');
+  assert.equal(codex?.detail, 'codex 1.0.0, Logged in using an API key');
 });
 
 test('cli: a second Gridbuild on the same repo stops with a clear message', async () => {
@@ -110,11 +168,15 @@ test('cli and doctor: refuse a github.repo that is not origin', async () => {
   const once = await run(process.execPath, [CLI, 'once', '42', '--repo', repo], { timeoutMs: 30_000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(once.code, 1);
   assert.match(once.stderr, /"github\.repo" is upstream\/app, but origin is github\.com\/me\/app, which is neither that repo nor your fork of it/);
+  await gitIn(repo, 'remote', 'set-url', 'origin', 'https://s3cr3t-token@git.example.com/me/app.git');
+  const elsewhere = (await doctor({ repoDir: repo, exec: gitAndFakes(() => ({ code: 127 })), devices: [] })).find((r) => r.id === 'github-repo');
+  assert.match(elsewhere?.fix ?? '', /origin is not a GitHub repo/);
+  await gitIn(repo, 'remote', 'set-url', 'origin', 'git@github.com:me/app.git');
   const notFork = gitAndFakes((cmd, args) => (cmd === 'gh' && args[1] === 'repos/me/app' ? { stdout: '\n' } : { code: 127 }));
   const results = await doctor({ repoDir: repo, exec: notFork, devices: [] });
   const check = results.find((r) => r.name === 'GitHub repo');
   assert.equal(check?.status, 'problem');
-  assert.match(check?.detail ?? '', /gh repo fork upstream\/app --clone/);
+  assert.match(check?.fix ?? '', /gh repo fork upstream\/app --clone/);
 });
 
 test('doctor: an old .gridbuild/lessons.md is a warning that says where its app lessons go', async () => {
@@ -122,7 +184,8 @@ test('doctor: an old .gridbuild/lessons.md is a warning that says where its app 
   const find = async () => (await doctor({ repoDir: repo, exec: gitAndFakes(() => ({ code: 127 })), devices: [] })).find((r) => r.name === 'Old lessons');
   const warn = await find();
   assert.equal(warn?.status, 'warn');
-  assert.match(warn?.detail ?? '', /2 lessons\). Move its app lessons into AGENTS\.md or CLAUDE\.md/);
+  assert.match(warn?.detail ?? '', /2 lessons\)/);
+  assert.match(warn?.fix ?? '', /Move its app lessons into AGENTS\.md or CLAUDE\.md/);
   await rm(join(repo, '.gridbuild'), { recursive: true });
   assert.equal((await find())?.status, 'skip');
 });
@@ -132,7 +195,7 @@ test('cli: once --dry-run runs the whole task through the Claude adapter, with a
   // Stands in for `claude -p --output-format json`: reads the prompt, fixes the file, prints a result.
   const fakeClaude = join(state, 'fake-claude.mjs');
   writeFileSync(fakeClaude, `#!/usr/bin/env node
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 const prompt = readFileSync(0, 'utf8');
 if (!process.argv.includes('-p')) process.exit(3);
 if (prompt.includes('plan the fix')) {

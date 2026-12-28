@@ -19,13 +19,34 @@ Gridbuild is free and open source (MIT). Everything here runs on your own machin
 
 ## Quick start
 
-You need Node 24 or newer. There is nothing to install: Gridbuild has no dependencies.
+You need Node 24.2 or newer.
 
 ```sh
-git clone https://github.com/h4rz/gridbuild.git
-alias gridbuild="node $PWD/gridbuild/src/cli.ts"
-node gridbuild/test/dry-run.ts  # a whole task on a throwaway repo, with a pretend AI engineer and devices: no accounts needed
+npm install -g --install-links --allow-git=all github:h4rz/gridbuild
+```
 
+It has no dependencies. Run the same command again to update. npm needs both options to install a command straight from GitHub. It may warn that an install script wasn't run or approved: ignore it.
+
+### Let your coding agent set it up
+
+Paste this into Claude Code, Codex or another coding agent, in your app's repo:
+
+```text
+Set up Gridbuild in this repo. Follow https://gridbuild.h4rz.dev/agent-guide.txt
+```
+
+It asks for your choices, then passes them on with flags, so nothing waits for a terminal:
+
+```sh
+gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device
+gridbuild doctor --json         # each check: its id, status (ok, problem, warn or skip), what was found and the fix
+```
+
+If an answer is missing, `init` changes nothing and says which flag to add. An app that isn't built with Expo also needs `--ios-run` and `--android-run`. `gridbuild --help` lists every flag.
+
+### Set it up yourself
+
+```sh
 cd ~/code/your-app
 gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, writes gridbuild.json
 gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, device tools, and who can merge
@@ -42,7 +63,7 @@ gridbuild lessons               # lessons written while filming, waiting for you
 
 You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file that describes the task). Gridbuild then:
 
-1. Makes a fresh git worktree on a `gridbuild/<task>` branch.
+1. Makes a fresh git worktree on a `gridbuild/<task>` branch, and installs your app's packages there with npm, pnpm, Yarn or Bun, whichever your lockfile is for. Your `run` and `test` commands don't need to.
 2. Films the app before the fix while the coding agent tries to make the bug happen. If it can't, it stops and says on the issue what it tried.
 3. Asks the coding agent for a plan and a size estimate. A big change waits for you to approve the plan.
 4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`, and using the skills your repo ships in `.agents/skills` or `.claude/skills` before its own way of working.
@@ -69,7 +90,7 @@ The coding agent reads the issue's comments too, so a later decision in the thre
 ```
 
 - **GitHub:** issues are read with `gh`, and pull requests go to the repo behind `origin`. If you set `"github": { "repo": "owner/name" }`, it must be that same repo, or `origin` must be your fork of it (see [Contributing to someone else's repo](#contributing-to-someone-elses-repo)).
-- **Proof:** each `run` command builds the app, installs it on the device and opens it, then exits. `$GRIDBUILD_DEVICE_ID` holds the simulator or emulator id. Gridbuild checks that the app is really open, then the coding agent gets past anything in front of it, such as a welcome tour or a permission question. Only then does the device record, while the coding agent shows the problem, then the fix, within `seconds`. A recording that comes out empty or damaged is filmed again once. Set `deepLink` to start on the right screen. See [Tapping through the app](#tapping-through-the-app) for the tools it uses. While it fixes, the coding agent also runs your `run` command itself and checks the fix on the device before it finishes, so the fix step can take up to `buildMinutes` longer. If the after video still shows the fix not working, the coding agent gets what the device showed and tries again before the pull request opens (`proof.retries`: `gridbuild init` asks, 3 by default; 0 turns it off). Leave a platform out to skip its video. See [Device checks](#device-checks) for more devices. A simulator or emulator Gridbuild started is shut down when the command finishes; one that was already running is left alone. After Ctrl-C a simulator stays up for the next run.
+- **Proof:** each `run` command builds the app, installs it on the device and opens it, then exits. `$GRIDBUILD_DEVICE_ID` holds the simulator or emulator id. Gridbuild checks that the app is really open, then the coding agent gets past anything in front of it, such as a welcome tour or a permission question. Only then does the device record, while the coding agent shows the problem, then the fix, within `seconds`. A recording that comes out empty or damaged is filmed again once. Set `deepLink` to start on the right screen. See [Tapping through the app](#tapping-through-the-app) for the tools it uses. While it fixes, the coding agent also runs your `run` command itself and checks the fix on the device before it finishes, so the fix step can take up to `buildMinutes` longer. If the after video still shows the fix not working, the coding agent gets what the device showed and tries again before the pull request opens (`proof.retries`: `gridbuild init` asks, 3 by default; 0 turns it off). Gridbuild builds the app only for the CPU type the simulator or emulator runs. Your project's own settings win: a list of CPU types without the emulator's, `ONLY_ACTIVE_ARCH = NO` in the repo, or your own `XCODE_XCCONFIG_FILE` passed with `agent.env`. Leave a platform out to skip its video. See [Device checks](#device-checks) for more devices. A simulator or emulator Gridbuild started is shut down when the command finishes; one that was already running is left alone. After Ctrl-C a simulator stays up for the next run.
 - **Coding agent:** `agent.provider` is `"claude"` (Claude Code, the default) or `"codex"` (OpenAI's Codex CLI). Also `agent.model`, `agent.minutes` (default 45), `agent.args` and `agent.env`. Permission prompts are off by default, because no one is there to answer them; set `agent.args` to change that. See [Models and accounts](#models-and-accounts) and [Security](#security).
 - **Plans:** `plan.check` (default `true`) asks for a plan before any code is written; `plan.threshold` (default `200`) is the estimated lines changed above which the plan waits for you. See [Big tasks](#big-tasks).
 - **Approvals:** `approval.label` (default `gridbuild-approved`) is the GitHub label that approves a plan; `approval.allowedUsers` adds people who may approve besides those with write access.
@@ -243,7 +264,7 @@ You need a JDK 17 or newer, the Android SDK (platform-tools, emulator, build too
 
 ## Requirements
 
-- Node 24 or newer
+- Node 24.2 or newer
 - A Mac with Xcode and the iOS Simulator (or Linux, for [Android only](#linux-android-only))
 - Android Studio with an emulator, for Android apps
 - [Claude Code](https://code.claude.com/docs) or the [Codex CLI](https://developers.openai.com/codex), signed in with your own account
@@ -255,15 +276,17 @@ Run `gridbuild doctor` to check them all.
 
 ## Usage counts
 
-Gridbuild sends anonymous usage counts so the project can see how it's used: which command ran, how it ended, whether a pull request came out, the coding agent (Claude Code or Codex), your OS, and the Gridbuild and Node versions, with a random id made on first run and kept in `~/.config/gridbuild/telemetry-id`. It never sends code, repo or issue names, paths, issue text or anything you typed. Your code still goes to the AI provider you use, as it would without Gridbuild.
+Gridbuild sends anonymous usage counts so the project can see how it's used: which command ran, how it ended, whether a pull request came out, the coding agent (Claude Code or Codex), your OS, and the Gridbuild and Node versions, with a random id made on first run and kept in `~/.config/gridbuild/telemetry-id`. It never sends code, repo or issue names, paths, issue text or anything you typed. Your code still goes to the AI provider you use, as it would without Gridbuild. The first run tells you about this.
 
-Turn it off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`. The code is in `src/telemetry.ts`.
+Turn it off on this machine with `gridbuild init --no-telemetry`, and back on with `gridbuild init --telemetry`. For one run, use `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`. The code is in `src/telemetry.ts`.
 
 ## Development
 
 ```sh
+git clone https://github.com/h4rz/gridbuild.git && cd gridbuild
+node src/cli.ts --help   # runs from the source, with no build step
 npm test
-node test/dry-run.ts
+node test/dry-run.ts     # a whole task on a throwaway repo, with a pretend AI engineer and devices: no accounts needed
 ```
 
 The tests use stand-ins for every outside tool, so they never call GitHub, Claude, Codex or a simulator.

@@ -170,5 +170,6 @@ test('doctor: says when agent-device is too old, and how to update it', async ()
   const exec = gitAndFakes((cmd) => (cmd === 'agent-device' ? { stdout: '0.21.31\n' } : { code: 127 }));
   const found = (await doctor({ repoDir: repo, exec, devices: [fakeDevice('android')] })).find((r) => r.name === 'Device tools');
   assert.equal(found?.status, 'warn');
-  assert.match(found!.detail, /agent-device 0\.21\.31 is too old to use.*npm install -g agent-device@latest/);
+  assert.match(found!.detail, /agent-device 0\.21\.31 is too old to use/);
+  assert.match(found!.fix!, /npm install -g agent-device@latest/);
 });

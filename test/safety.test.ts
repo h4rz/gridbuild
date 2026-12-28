@@ -16,7 +16,8 @@ import { fileQueue } from '../src/queue.ts';
 import { githubSource } from '../src/github.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
 import type { Agent, Source, Task } from '../src/types.ts';
-import { fakeAgent, fakeDevice, fakeExec, fixtureRepo, gitAndFakes, tempDir, writeFiles } from './fakes.ts';
+import { hasChanges, isPristine } from '../src/worktree.ts';
+import { fakeAgent, fakeDevice, fakeExec, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const issue: Task = { id: 'github-7', source: 'github', ref: '7', title: 'The list will not scroll', body: 'Open Settings, then Supported sites.', url: 'https://github.com/example/app/issues/7' };
 
@@ -237,4 +238,12 @@ test('cli: approve lets a waiting plan go ahead and status lists what waits', as
   assert.match(r.stdout, /Approved github-7\. Run `gridbuild once github-7` to go on/);
   assert.equal((await fileQueue(state).list())[0].state, 'queued');
   assert.match((await cli(['approve', issue.id, '--repo', repo])).stderr, /is queued, not waiting for approval/);
+});
+
+test('worktree: new files count as unfinished work even when git is set to hide them', async () => {
+  const dir = await fixtureRepo({ 'a.txt': 'a\n' });
+  await gitIn(dir, 'config', 'status.showUntrackedFiles', 'no');
+  writeFiles(dir, { 'new.txt': 'half done\n' });
+  assert.equal(await hasChanges(gitAndFakes(), dir), true);
+  assert.equal(await isPristine(gitAndFakes(), dir), false);
 });

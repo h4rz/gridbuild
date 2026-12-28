@@ -9,13 +9,12 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { approve, isWaiting, requestApproval } from './approval.ts';
-import { CONFIG_FILE, ConfigError, loadConfig, type Config } from './config.ts';
+import { ConfigError, loadConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
 import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
 import { iosSimulator } from './devices/ios.ts';
-import { isMac } from './platform.ts';
-import { doctor, formatDoctor } from './doctor.ts';
+import { doctor, doctorJson, formatDoctor } from './doctor.ts';
 import { run, runInTerminal, shutdown } from './exec.ts';
 import { fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
@@ -26,7 +25,7 @@ import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
 import { runOnce, type RunnerDeps } from './runner.ts';
 import { watch } from './watch.ts';
-import { defaultAsk, readRepo, setup, terminalAsk, writeStarter } from './setup.ts';
+import { ANSWER_OPTIONS, defaultAsk, missingAnswers, readAnswers, settleUsageCounts, setup, terminalAsk, type Answers } from './setup.ts';
 import { sendUsage, telemetryEnabled, type UsageEvent } from './telemetry.ts';
 import type { ActivityEvent, Agent } from './types.ts';
 
@@ -39,6 +38,7 @@ Commands:
                  you tick, sign in, and write gridbuild.json (--yes takes every default)
   doctor         Check git, gh, the coding agent (Claude Code or Codex), the iOS Simulator,
                  the Android Emulator, the device tools, and who can merge to the base branch
+                 (--json: for programs)
   once <task>    Fix one task now: a GitHub issue number (42), or a Markdown file
                  describing the task
   watch          Keep working the repo's issues labelled "gridbuild", oldest first, while
@@ -54,8 +54,23 @@ Options:
   --repo <dir>   The app's repo (default: the current folder)
   --dry-run      Don't push, open pull requests or post comments. Write the branch
                  name, PR body and proof to a local folder instead
-  --no-telemetry Don't send anonymous usage counts (or set GRIDBUILD_TELEMETRY=0)
+  --no-telemetry Don't send anonymous usage counts for this run (or set GRIDBUILD_TELEMETRY=0).
+                 With init, never send them from this machine
   -h, --help     Show this help
+
+Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
+  --agent <name>           claude or codex
+  --platforms <list>       What to film on: ios,android or one of them
+  --ios-run <command>      Builds, installs and opens the app on the simulator, then exits
+  --android-run <command>  The same for the emulator. Expo apps don't need these two
+  --test <command>         Runs your tests (default: npm test, if there is a test script)
+  --base-branch <name>     Where pull requests go (default: the repo's own)
+  --deep-link <url>        Opens the app on the right screen
+  --retries <n>            Tries again when the fix doesn't work on the device (default: 3)
+  --install <list>         What it may install: gh, claude, codex, agent-device, argent,
+                           ios-simulator, or none
+  --no-telemetry           Never send anonymous usage counts from this machine; --telemetry turns them back on
+  -y, --yes                Ask nothing: take the default for the rest, installs included
 `;
 
 const out = (text: string) => process.stdout.write(text + '\n');
@@ -122,29 +137,27 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
 }
 
 /**
- * `gridbuild init`. In a terminal, it sets up this machine (see setup.ts), then runs doctor. With
- * no one at the terminal it only writes a starter gridbuild.json, unless `--yes` takes every default.
+ * `gridbuild init`: sets up this machine (see setup.ts), then runs doctor. It asks only a person at
+ * a terminal. With no one there it needs its answers as flags, or `--yes` to take every default.
  */
-async function init(repoDir: string, yes: boolean): Promise<number> {
+async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: boolean | undefined): Promise<number> {
   if ((await run('git', ['rev-parse', '--show-toplevel'], { cwd: repoDir, timeoutMs: 15_000 })).code !== 0) {
     err(`${repoDir} is not a git repository. Run init in your app's repo.`);
     return 1;
   }
-  const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !yes;
   if (!interactive && !yes) {
-    const repo = await readRepo(run, repoDir);
-    const file = join(repoDir, CONFIG_FILE);
-    if (!writeStarter(repoDir, repo, { ios: isMac() && (repo.ios || !repo.android), android: repo.android || !repo.ios })) {
-      err(`${file} already exists.`);
-      return 1;
+    const missing = await missingAnswers(run, repoDir, answers);
+    if (missing.length) {
+      err(`No one is at the terminal to ask, so init needs these too:\n${missing.map((m) => `  ${m}`).join('\n')}\n\nNothing was changed. \`gridbuild --help\` lists every option.`);
+      return 2;
     }
-    out(`Wrote ${file}.
-
-Run \`gridbuild init\` in a terminal to set up this machine too: it asks which coding agent to use,
-installs what you pick and signs you in. Or run \`gridbuild doctor\` to see what's missing.`);
-    return 0;
+    // Installs only what was named.
+    answers = { ...answers, install: answers.install ?? [] };
   }
-  await setup({ repoDir, exec: run, terminal: runInTerminal, ask: interactive ? terminalAsk(out) : defaultAsk, interactive, write: out });
+  const ask = interactive ? terminalAsk(out) : defaultAsk;
+  await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out });
+  settleUsageCounts({ answer: telemetry, write: out });
   out(`\nWhere things stand (gridbuild doctor):\n`);
   const results = await doctor({ repoDir });
   out(formatDoctor(results));
@@ -272,7 +285,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { ...ANSWER_OPTIONS, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
     err(`${(e as Error).message}\n\n${HELP}`);
@@ -287,17 +300,26 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     out(HELP);
     return 0;
   }
+  const misplaced = Object.keys(values).find((name) => (name === 'json' ? command !== 'doctor' : name in ANSWER_OPTIONS && command !== 'init'));
+  if (misplaced && COMMANDS.includes(command)) {
+    err(`--${misplaced} only works with \`gridbuild ${misplaced === 'json' ? 'doctor' : 'init'}\`.`);
+    return 2;
+  }
   const repoDir = resolve(values.repo ?? process.cwd());
   const dryRun = !!values['dry-run'];
 
   try {
     switch (command) {
       case 'init':
-        return await init(repoDir, !!values.yes);
+        if (rest.length) {
+          err(`init takes no "${rest[0]}". Nothing was changed. If it is part of an answer with spaces, put quotes around the answer.`);
+          return 2;
+        }
+        return await init(repoDir, !!values.yes, readAnswers(values), usage.off ? false : values.telemetry);
       case 'doctor': {
-        out(`Gridbuild doctor (${repoDir})\n`);
+        if (!values.json) out(`Gridbuild doctor (${repoDir})\n`);
         const results = await doctor({ repoDir });
-        out(formatDoctor(results));
+        out(values.json ? doctorJson(results) : formatDoctor(results));
         return results.some((r) => r.status === 'problem') ? 1 : 0;
       }
       case 'status':

@@ -8,9 +8,10 @@ import { loadConfig, PUBLIC_REPO_DEFAULTS, type Config } from './config.ts';
 import { firstLine, run, type Exec } from './exec.ts';
 import { androidEmulator, androidSdkDir, buildToolsProblem } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
-import { describeDeviceTools, findDeviceTools } from './devices/tools.ts';
+import { describeDeviceTools, findDeviceTools, MIN_AGENT_DEVICE } from './devices/tools.ts';
 import { fileLessons, LEGACY_LESSONS_PATH } from './lessons.ts';
 import { IOS_NEEDS_MAC, isLinux, isMac } from './platform.ts';
+import { redact } from './redact.ts';
 import type { DeviceProvider } from './types.ts';
 import { checkRepo, resolveRepo } from './github.ts';
 
@@ -18,10 +19,18 @@ import { readRepoPrivacy } from './public-repo.ts';
 
 export type CheckStatus = 'ok' | 'problem' | 'warn' | 'skip';
 
-export interface CheckResult {
-  name: string;
+export interface Finding {
   status: CheckStatus;
+  /** What was found. */
   detail: string;
+  /** What to do about it, in full sentences. Always there for a problem or a warning. */
+  fix?: string;
+}
+
+export interface CheckResult extends Finding {
+  /** Stays the same between versions, for programs that read `doctor --json`. */
+  id: string;
+  name: string;
 }
 
 const CHECK_LIMIT_MS = 45_000;
@@ -49,8 +58,7 @@ export async function iosTapTools(exec: Exec, agentCommand: string): Promise<str
  * Whether Gridbuild's GitHub account could merge into the base branch without anyone else: it is
  * an admin, or the branch needs no review. Reads the repo, the branch and its rules with `gh api`.
  */
-export async function mergeCheck(exec: Exec, repo: string, base: string): Promise<CheckResult> {
-  const name = 'Merge access';
+export async function mergeCheck(exec: Exec, repo: string, base: string): Promise<Finding> {
   const api = async (path: string): Promise<any> => {
     const r = await exec('gh', ['api', path], { timeoutMs: 20_000 });
     if (r.code !== 0) return undefined;
@@ -58,33 +66,32 @@ export async function mergeCheck(exec: Exec, repo: string, base: string): Promis
   };
   const info = await api(`repos/${repo}`);
   const perms = info?.permissions;
-  if (!perms) return { name, status: 'warn', detail: `could not read your access to ${repo} with \`gh api\`` };
-  if (!perms.push && !perms.maintain && !perms.admin) return { name, status: 'warn', detail: `this GitHub account can't push to ${repo}, so Gridbuild can't push its branches. Give it write access.` };
+  if (!perms) return { status: 'warn', detail: `could not read your access to ${repo}`, fix: `Check that \`gh api repos/${repo}\` works.` };
+  if (!perms.push && !perms.maintain && !perms.admin) return { status: 'warn', detail: `this GitHub account can't push to ${repo}, so Gridbuild can't push its branches`, fix: 'Give it write access.' };
   const fix = `Protect ${base} with a required review in Settings > Branches, and give Gridbuild an account with write access only.`;
-  if (perms.admin) return { name, status: 'warn', detail: `this GitHub account is an admin of ${repo}, so it can merge into ${base} even past branch protection. ${fix}` };
+  if (perms.admin) return { status: 'warn', detail: `this GitHub account is an admin of ${repo}, so it can merge into ${base} even past branch protection`, fix };
   const branch = await api(`repos/${repo}/branches/${encodeURIComponent(base)}`);
   const rules = await api(`repos/${repo}/rules/branches/${encodeURIComponent(base)}`);
   const reviewRule = Array.isArray(rules) && rules.some((r: any) => r?.type === 'pull_request' && (r.parameters?.required_approving_review_count ?? 0) > 0);
-  if (reviewRule) return { name, status: 'ok', detail: `${base} needs an approving review before this account can merge` };
-  if (!branch?.protected) return { name, status: 'warn', detail: `this GitHub account can merge into ${base} without a review: ${base} is not protected. ${fix}` };
+  if (reviewRule) return { status: 'ok', detail: `${base} needs an approving review before this account can merge` };
+  if (!branch?.protected) return { status: 'warn', detail: `this GitHub account can merge into ${base} without a review: ${base} is not protected`, fix };
   // Classic protection: only admins can read its review settings.
   const protection = await api(`repos/${repo}/branches/${encodeURIComponent(base)}/protection`);
   if (protection && !(protection.required_pull_request_reviews?.required_approving_review_count > 0)) {
-    return { name, status: 'warn', detail: `${base} is protected but needs no review, so this GitHub account can merge into it. ${fix}` };
+    return { status: 'warn', detail: `${base} is protected but needs no review, so this GitHub account can merge into it`, fix };
   }
-  return { name, status: 'ok', detail: protection ? `${base} needs an approving review before this account can merge` : `${base} is protected (this account can't see whether it needs a review)` };
+  return { status: 'ok', detail: protection ? `${base} needs an approving review before this account can merge` : `${base} is protected (this account can't see whether it needs a review)` };
 }
 
-export async function publicRepoCheck(exec: Exec, repo: string, config: Config): Promise<CheckResult> {
-  const name = 'Public repo';
+export async function publicRepoCheck(exec: Exec, repo: string, config: Config): Promise<Finding> {
   const privateRepo = await readRepoPrivacy(exec, repo);
   const p = config.publicRepo ?? (privateRepo === false ? PUBLIC_REPO_DEFAULTS : undefined);
   if (p) {
     const cap = p.maxOpenPrs === undefined ? 'no cap on open pull requests' : `at most ${p.maxOpenPrs} open pull requests`;
-    return { name, status: 'ok', detail: `on${privateRepo ? ' (the repo is private)' : ''}: ${p.draft ? 'draft pull requests, ' : ''}the "ai-assisted" label, ${cap}, ${p.taskMinutes} minutes per task` };
+    return { status: 'ok', detail: `on${privateRepo ? ' (the repo is private)' : ''}: ${p.draft ? 'draft pull requests, ' : ''}the "ai-assisted" label, ${cap}, ${p.taskMinutes} minutes per task` };
   }
-  if (privateRepo) return { name, status: 'skip', detail: `${repo} is private` };
-  return { name, status: 'warn', detail: `Could not read GitHub visibility for ${repo}. Check gh access or set "publicRepo": {}.` };
+  if (privateRepo) return { status: 'skip', detail: `${repo} is private` };
+  return { status: 'warn', detail: `could not read GitHub visibility for ${repo}`, fix: 'Check gh access or set "publicRepo": {} in gridbuild.json.' };
 }
 
 /** Defaults to this machine's platform; tests pass `linux` to see what a Linux box reports. */
@@ -107,182 +114,194 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
     return r.code === 0 ? firstLine(r.stdout || r.stderr) : undefined;
   };
 
-  const checks: Promise<CheckResult>[] = [
-    (async () => {
+  const checks: { id: string; name: string; check: () => Promise<Finding> }[] = [
+    { id: 'node', name: 'Node.js', check: async () => {
       const major = Number(process.versions.node.split('.')[0]);
-      return { name: 'Node.js', status: major >= 24 ? 'ok' : 'problem', detail: major >= 24 ? process.versions.node : `${process.versions.node}; Gridbuild needs Node 24 or newer` };
-    })(),
+      return major >= 24 ? { status: 'ok', detail: process.versions.node } : { status: 'problem', detail: `${process.versions.node} is too old`, fix: 'Install Node 24.2 or newer.' };
+    } },
 
-    (async () => {
+    { id: 'git', name: 'git', check: async () => {
       const v = await version('git');
-      return { name: 'git', status: v ? 'ok' : 'problem', detail: v ?? (isMac(platform) ? 'not found. Install the Xcode command line tools: `xcode-select --install`.' : 'not found. Install it with your package manager, for example `sudo apt install git`.') };
-    })(),
+      return v ? { status: 'ok', detail: v } : { status: 'problem', detail: 'not found', fix: isMac(platform) ? 'Install the Xcode command line tools: `xcode-select --install`.' : 'Install it with your package manager, for example `sudo apt install git`.' };
+    } },
 
-    (async () => {
+    { id: 'github-cli', name: 'GitHub CLI', check: async () => {
       const v = await version('gh');
-      if (!v) return { name: 'GitHub CLI', status: 'problem', detail: 'not found. Install it from https://cli.github.com, then run `gh auth login`.' };
+      if (!v) return { status: 'problem', detail: 'not found', fix: 'Install it from https://cli.github.com, then run `gh auth login`.' };
       // `gh auth token` reads the local keychain only; the token is never printed.
       const auth = await exec('gh', ['auth', 'token'], { timeoutMs: 15_000 });
-      return auth.code === 0
-        ? { name: 'GitHub CLI', status: 'ok', detail: `${v}, signed in` }
-        : { name: 'GitHub CLI', status: 'problem', detail: `${v}, but not signed in. Run \`gh auth login\`.` };
-    })(),
+      return auth.code === 0 ? { status: 'ok', detail: `${v}, signed in` } : { status: 'problem', detail: `${v}, but not signed in`, fix: 'Run `gh auth login`.' };
+    } },
 
-    (async () => {
+    { id: 'coding-agent', name: config?.agent.provider === 'codex' ? 'Codex' : 'Claude Code', check: async () => {
       const cmd = config?.agent.command ?? 'claude';
+      const v = await version(cmd);
       if (config?.agent.provider === 'codex') {
-        const v = await version(cmd);
-        if (!v) return { name: 'Codex', status: 'problem', detail: `\`${cmd}\` not found. Install the Codex CLI (https://developers.openai.com/codex) and sign in with your own account.` };
-        if (config.agent.companyAccountOnly) return { name: 'Codex', status: 'ok', detail: `${v}, using the API key or gateway (see AI account)` };
-        // `codex login status` reads the local login only.
+        if (!v) return { status: 'problem', detail: `\`${cmd}\` not found`, fix: 'Install the Codex CLI (https://developers.openai.com/codex) and sign in with your own account.' };
+        if (config.agent.companyAccountOnly) return { status: 'ok', detail: `${v}, using the API key or gateway (see AI account)` };
+        // `codex login status` reads the local login only. With an API key it prints part of the key after " - ".
         const login = await exec(cmd, ['login', 'status'], { timeoutMs: 15_000 });
         return login.code === 0
-          ? { name: 'Codex', status: 'ok', detail: `${v}, ${firstLine(login.stdout || login.stderr) || 'signed in'}` }
-          : { name: 'Codex', status: 'problem', detail: `${v}, but not signed in. Run \`codex login\`.` };
+          ? { status: 'ok', detail: `${v}, ${firstLine(login.stdout || login.stderr).replace(/ - .*/, '') || 'signed in'}` }
+          : { status: 'problem', detail: `${v}, but not signed in`, fix: 'Run `codex login`.' };
       }
-      const v = await version(cmd);
-      return v
-        ? { name: 'Claude Code', status: 'ok', detail: v }
-        : { name: 'Claude Code', status: 'problem', detail: `\`${cmd}\` not found. Install Claude Code (https://code.claude.com/docs) and sign in with your own account.` };
-    })(),
+      return v ? { status: 'ok', detail: v } : { status: 'problem', detail: `\`${cmd}\` not found`, fix: 'Install Claude Code (https://code.claude.com/docs) and sign in with your own account.' };
+    } },
 
-    (async () => {
-      if (!config) return { name: 'AI account', status: 'skip', detail: 'no gridbuild.json' };
+    { id: 'ai-account', name: 'AI account', check: async () => {
+      if (!config) return { status: 'skip', detail: 'no gridbuild.json' };
       const problems = agentProblems(config.agent);
-      return problems.length
-        ? { name: 'AI account', status: 'problem', detail: problems.join('; ') }
-        : { name: 'AI account', status: 'ok', detail: describeAgent(config.agent) };
-    })(),
+      return problems.length ? { status: 'problem', detail: 'not allowed by your "agent" settings', fix: problems.join('; ') } : { status: 'ok', detail: describeAgent(config.agent) };
+    } },
 
-    (async () => {
-      if (!config) return { name: 'gridbuild.json', status: 'problem', detail: configError };
+    { id: 'config', name: 'gridbuild.json', check: async () => {
+      if (!config) return { status: 'problem', detail: 'missing or not valid', fix: configError };
       const proof = (['ios', 'android'] as const).filter((p) => config!.proof[p]).join(', ') || 'none';
-      return { name: 'gridbuild.json', status: 'ok', detail: `videos: ${proof}; state in ${config.stateDir}` };
-    })(),
+      return { status: 'ok', detail: `videos: ${proof}; state in ${config.stateDir}` };
+    } },
 
-    (async () => {
+    { id: 'repo', name: 'Repo', check: async () => {
       const top = await exec('git', ['rev-parse', '--show-toplevel'], { cwd: o.repoDir, timeoutMs: 15_000 });
-      if (top.code !== 0) return { name: 'Repo', status: 'problem', detail: `${o.repoDir} is not a git repository` };
+      if (top.code !== 0) return { status: 'problem', detail: `${o.repoDir} is not a git repository`, fix: "Run Gridbuild in your app's repo, or pass `--repo <dir>`." };
       const notes: string[] = [];
+      const fixes: string[] = [];
       if (config) {
         const base = config.baseBranch;
         const local = await exec('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${base}`], { cwd: o.repoDir, timeoutMs: 15_000 });
         const remote = await exec('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], { cwd: o.repoDir, timeoutMs: 15_000 });
-        if (local.code !== 0 && remote.code !== 0) notes.push(`base branch "${base}" not found; set "baseBranch" in gridbuild.json`);
+        if (local.code !== 0 && remote.code !== 0) {
+          notes.push(`base branch "${base}" not found`);
+          fixes.push('Set "baseBranch" in gridbuild.json.');
+        }
       }
       const email = await exec('git', ['config', 'user.email'], { cwd: o.repoDir, timeoutMs: 15_000 });
-      if (!email.stdout.trim()) notes.push('no git identity for commits; run `git config user.name` and `git config user.email`');
-      return notes.length ? { name: 'Repo', status: 'problem', detail: notes.join('; ') } : { name: 'Repo', status: 'ok', detail: top.stdout.trim() };
-    })(),
+      if (!email.stdout.trim()) {
+        notes.push('no git identity for commits');
+        fixes.push('Run `git config user.name` and `git config user.email`.');
+      }
+      return notes.length ? { status: 'problem', detail: notes.join('; '), fix: fixes.join(' ') } : { status: 'ok', detail: top.stdout.trim() };
+    } },
 
-    (async () => {
+    { id: 'old-lessons', name: 'Old lessons', check: async () => {
       const old = (await readFile(join(o.repoDir, LEGACY_LESSONS_PATH), 'utf8').catch(() => '')).trim();
-      if (!old) return { name: 'Old lessons', status: 'skip', detail: `no ${LEGACY_LESSONS_PATH}` };
+      if (!old) return { status: 'skip', detail: `no ${LEGACY_LESSONS_PATH}` };
       const n = old.split('\n').filter((l) => l.startsWith('- ')).length;
       return {
-        name: 'Old lessons',
         status: 'warn',
-        detail: `${LEGACY_LESSONS_PATH} is no longer written${n ? ` (${n} lesson${n > 1 ? 's' : ''})` : ''}. Move its app lessons into AGENTS.md or CLAUDE.md, then delete it. Until then Gridbuild still shows it to the AI engineer.`,
+        detail: `${LEGACY_LESSONS_PATH} is no longer written${n ? ` (${n} lesson${n > 1 ? 's' : ''})` : ''}`,
+        fix: 'Move its app lessons into AGENTS.md or CLAUDE.md, then delete it. Until then Gridbuild still shows it to the AI engineer.',
       };
-    })(),
+    } },
 
-    (async () => {
-      if (!config) return { name: 'Pending lessons', status: 'skip', detail: 'no gridbuild.json' };
+    { id: 'pending-lessons', name: 'Pending lessons', check: async () => {
+      if (!config) return { status: 'skip', detail: 'no gridbuild.json' };
       const n = (await fileLessons(config.stateDir).pending()).length;
-      if (!n) return { name: 'Pending lessons', status: 'ok', detail: 'none waiting for review' };
-      return { name: 'Pending lessons', status: 'warn', detail: `${n} lesson${n === 1 ? '' : 's'} from filming waiting for review. Run \`gridbuild lessons\` to read them, then approve or drop them.` };
-    })(),
+      if (!n) return { status: 'ok', detail: 'none waiting for review' };
+      return { status: 'warn', detail: `${n} lesson${n === 1 ? '' : 's'} from filming waiting for review`, fix: 'Run `gridbuild lessons` to read them, then approve or drop them.' };
+    } },
 
-    (async () => {
+    { id: 'github-repo', name: 'GitHub repo', check: async () => {
       const repo = config?.github.repo;
-      if (!repo) return { name: 'GitHub repo', status: 'skip', detail: 'pull requests go to the repo behind origin' };
+      if (!repo) return { status: 'skip', detail: 'pull requests go to the repo behind origin' };
       const { problem, fork } = await checkRepo(exec, o.repoDir, repo);
-      if (problem) return { name: 'GitHub repo', status: 'problem', detail: problem };
-      return { name: 'GitHub repo', status: 'ok', detail: fork ? `${repo}, through your fork ${fork.fork}: draft pull requests` : `${repo}, the same as origin` };
-    })(),
+      if (problem) return { status: 'problem', detail: `can't open pull requests on ${repo} from here`, fix: problem };
+      return { status: 'ok', detail: fork ? `${repo}, through your fork ${fork.fork}: draft pull requests` : `${repo}, the same as origin` };
+    } },
 
-    (async () => {
-      const name = 'Device tools';
-      if (!config || (!config.proof.ios && !config.proof.android)) return { name, status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
+    { id: 'device-tools', name: 'Device tools', check: async () => {
+      if (!config || (!config.proof.ios && !config.proof.android)) return { status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
       const ios = !!config.proof.ios && isMac(platform);
       const android = !!config.proof.android;
-      if (!ios && !android) return { name, status: 'skip', detail: `NOT CHECKED: ${IOS_NEEDS_MAC}` };
+      if (!ios && !android) return { status: 'skip', detail: `NOT CHECKED: ${IOS_NEEDS_MAC}` };
       const tools = await findDeviceTools(exec);
       if (tools.agentDevice) {
-        return { name, status: 'ok', detail: tools.argent ? describeDeviceTools(tools) : `${describeDeviceTools(tools)}. For a React Native app, add Argent (\`npx argent@latest init\`) to also see its components, console logs and requests.` };
+        return { status: 'ok', detail: describeDeviceTools(tools), ...(tools.argent ? {} : { fix: 'For a React Native app, add Argent (`npx argent@latest init`) to also see its components, console logs and requests.' }) };
       }
-      if (tools.oldAgentDevice) return { name, status: 'warn', detail: `${describeDeviceTools(tools)}.` };
-      const install = 'Install agent-device (`npm install -g agent-device`) so the AI engineer taps and types by what is on screen';
-      if (tools.argent) return { name, status: 'ok', detail: describeDeviceTools(tools) };
+      if (tools.oldAgentDevice) return { status: 'warn', detail: `agent-device ${tools.oldAgentDevice} is too old to use: Gridbuild needs ${MIN_AGENT_DEVICE} or newer`, fix: 'Update it: `npm install -g agent-device@latest`.' };
+      const fix = 'Install agent-device (`npm install -g agent-device`) so the AI engineer taps and types by what is on screen.';
+      if (tools.argent) return { status: 'ok', detail: describeDeviceTools(tools) };
       if (ios) {
         const found = await iosTapTools(exec, config.agent.command);
-        if (found.length) return { name, status: 'ok', detail: `${found.join(', ')} on iOS. ${install}.` };
-        return { name, status: 'warn', detail: `none found, so on iOS the AI engineer can open links and take screenshots but not tap or type. ${install}.` };
+        if (found.length) return { status: 'ok', detail: `${found.join(', ')} on iOS`, fix };
+        return { status: 'warn', detail: 'none found, so on iOS the AI engineer can open links and take screenshots but not tap or type', fix };
       }
-      return { name, status: 'warn', detail: `none found, so on Android the AI engineer taps at screen positions with adb. ${install}.` };
-    })(),
+      return { status: 'warn', detail: 'none found, so on Android the AI engineer taps at screen positions with adb', fix };
+    } },
 
-    (async () => {
-      const name = 'ffmpeg';
-      if (!config || (!config.proof.ios && !config.proof.android)) return { name, status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
+    { id: 'ffmpeg', name: 'ffmpeg', check: async () => {
+      if (!config || (!config.proof.ios && !config.proof.android)) return { status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
       const v = await version('ffmpeg', ['-version']);
       return v
-        ? { name, status: 'ok', detail: `${v.replace(/ Copyright.*/, '')}, shortens each video for the pull request` }
-        : { name, status: 'problem', detail: `not found, so pull requests can't show the videos. Install it: ${isMac(platform) ? '`brew install ffmpeg`' : '`sudo apt install ffmpeg`'}.` };
-    })(),
+        ? { status: 'ok', detail: `${v.replace(/ Copyright.*/, '')}, shortens each video for the pull request` }
+        : { status: 'problem', detail: "not found, so pull requests can't show the videos", fix: `Install it: ${isMac(platform) ? '`brew install ffmpeg`' : '`sudo apt install ffmpeg`'}.` };
+    } },
 
-    (async () => {
-      if (!config) return { name: 'Merge access', status: 'skip', detail: 'no gridbuild.json' };
+    { id: 'merge-access', name: 'Merge access', check: async () => {
+      if (!config) return { status: 'skip', detail: 'no gridbuild.json' };
       const repo = await resolveRepo(exec, o.repoDir, config.github.repo);
-      if (!repo) return { name: 'Merge access', status: 'skip', detail: 'origin is not a GitHub repo' };
-      if ((await exec('gh', ['auth', 'token'], { timeoutMs: 15_000 })).code !== 0) return { name: 'Merge access', status: 'skip', detail: 'gh is not signed in' };
+      if (!repo) return { status: 'skip', detail: 'origin is not a GitHub repo' };
+      if ((await exec('gh', ['auth', 'token'], { timeoutMs: 15_000 })).code !== 0) return { status: 'skip', detail: 'gh is not signed in' };
       return mergeCheck(exec, repo, config.baseBranch);
-    })(),
+    } },
 
-    (async () => {
-      if (!config) return { name: 'Public repo', status: 'skip', detail: 'no gridbuild.json' };
+    { id: 'public-repo', name: 'Public repo', check: async () => {
+      if (!config) return { status: 'skip', detail: 'no gridbuild.json' };
       const repo = await resolveRepo(exec, o.repoDir, config.github.repo);
-      if (!repo) return { name: 'Public repo', status: 'skip', detail: 'origin is not a GitHub repo' };
-      if ((await exec('gh', ['auth', 'token'], { timeoutMs: 15_000 })).code !== 0) return { name: 'Public repo', status: 'skip', detail: 'gh is not signed in' };
+      if (!repo) return { status: 'skip', detail: 'origin is not a GitHub repo' };
+      if ((await exec('gh', ['auth', 'token'], { timeoutMs: 15_000 })).code !== 0) return { status: 'skip', detail: 'gh is not signed in' };
       return publicRepoCheck(exec, repo, config);
-    })(),
+    } },
 
     ...(isLinux(platform) ? [
-      (async (): Promise<CheckResult> => {
+      { id: 'java', name: 'Java', check: async (): Promise<Finding> => {
         const wanted = !config || !!config.proof.android;
         const v = await exec('java', ['-version'], { timeoutMs: 15_000 });
-        // `java -version` prints to stderr.
+        // `java -version` prints to stderr, after the JAVA_TOOL_OPTIONS it picked up, which can hold a password.
         return v.code === 0
-          ? { name: 'Java', status: 'ok', detail: firstLine(v.stderr || v.stdout) }
-          : { name: 'Java', status: wanted ? 'problem' : 'warn', detail: 'not found. Android builds need a JDK 17 or newer, for example `sudo apt install openjdk-17-jdk`.' };
-      })(),
-      (async (): Promise<CheckResult> => {
+          ? { status: 'ok', detail: (v.stderr || v.stdout).split('\n').find((l) => / version /.test(l) && !l.startsWith('Picked up ')) ?? 'installed' }
+          : { status: wanted ? 'problem' : 'warn', detail: 'not found', fix: 'Android builds need a JDK 17 or newer, for example `sudo apt install openjdk-17-jdk`.' };
+      } },
+      { id: 'android-build-tools', name: 'Android build tools', check: async (): Promise<Finding> => {
         const wanted = !config || !!config.proof.android;
         const problem = buildToolsProblem(androidSdkDir(platform));
-        return problem ? { name: 'Android build tools', status: wanted ? 'problem' : 'warn', detail: problem } : { name: 'Android build tools', status: 'ok', detail: 'installed' };
-      })(),
+        return problem ? { status: wanted ? 'problem' : 'warn', detail: 'not ready', fix: problem } : { status: 'ok', detail: 'installed' };
+      } },
     ] : []),
 
-    ...devices.map(async (device): Promise<CheckResult> => {
+    ...devices.map((device) => ({ id: device.platform, name: device.name, check: async (): Promise<Finding> => {
       const wanted = !config || !!config.proof[device.platform];
-      if (device.unsupported) return { name: device.name, status: wanted && config ? 'warn' : 'skip', detail: `NOT CHECKED: ${device.unsupported}${wanted && config ? `, so proof.${device.platform} is not filmed on this machine` : ''}` };
+      if (device.unsupported) {
+        return wanted && config
+          ? { status: 'warn', detail: `NOT CHECKED: ${device.unsupported}, so proof.${device.platform} is not filmed on this machine`, fix: 'Run Gridbuild on a Mac to film it.' }
+          : { status: 'skip', detail: `NOT CHECKED: ${device.unsupported}` };
+      }
       const problems = await device.check();
-      if (!problems.length) return { name: device.name, status: wanted ? 'ok' : 'skip', detail: wanted ? 'ready' : `ready, but no proof.${device.platform} in gridbuild.json` };
-      return { name: device.name, status: wanted ? 'problem' : 'warn', detail: problems.join(' ') };
-    }),
+      if (!problems.length) return { status: wanted ? 'ok' : 'skip', detail: wanted ? 'ready' : `ready, but no proof.${device.platform} in gridbuild.json` };
+      return { status: wanted ? 'problem' : 'warn', detail: 'not ready', fix: problems.join(' ') };
+    } })),
   ];
 
-  return Promise.all(checks.map((check, i) => Promise.race([
-    check.catch((err): CheckResult => ({ name: `check ${i + 1}`, status: 'problem', detail: (err as Error).message })),
-    new Promise<CheckResult>((r) => setTimeout(() => r({ name: `check ${i + 1}`, status: 'problem', detail: 'did not finish in time' }), CHECK_LIMIT_MS).unref()),
-  ])));
+  return Promise.all(checks.map(async ({ id, name, check }) => {
+    const failed = (detail: string): Finding => ({ status: 'problem', detail, fix: 'Run `gridbuild doctor` again. If it keeps happening, report it: https://github.com/h4rz/gridbuild/issues' });
+    const finding = await Promise.race([
+      check().catch((err) => failed((err as Error).message)),
+      new Promise<Finding>((r) => setTimeout(() => r(failed('did not finish in time')), CHECK_LIMIT_MS).unref()),
+    ]);
+    return { id, name, ...finding };
+  }));
 }
 
 const MARK: Record<CheckStatus, string> = { ok: '✓', problem: '✗', warn: '!', skip: '-' };
 
 export function formatDoctor(results: CheckResult[]): string {
-  const lines = results.map((r) => `  ${MARK[r.status]} ${r.name}: ${r.detail}`);
+  const lines = results.map((r) => `  ${MARK[r.status]} ${r.name}: ${r.detail}${r.fix ? `. ${r.fix}` : ''}`);
   const problems = results.filter((r) => r.status === 'problem').length;
   lines.push('', problems ? `${problems} problem${problems > 1 ? 's' : ''} to fix.` : 'Ready.');
   return lines.join('\n');
+}
+
+/** For `gridbuild doctor --json`. Programs read this, so only add to it. */
+export function doctorJson(results: CheckResult[]): string {
+  const checks = results.map(({ id, name, status, detail, fix }) => ({ id, name, status, detail: redact(detail), fix: fix ? redact(fix) : null }));
+  return JSON.stringify({ ready: !results.some((r) => r.status === 'problem'), checks }, null, 2);
 }

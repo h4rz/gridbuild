@@ -1,8 +1,9 @@
 // Anonymous usage counts: which command ran and how it ended, so the project can see how
 // Gridbuild is used. Never code, repo names, paths, issue text or anything typed by the user.
-// On by default; off with --no-telemetry, GRIDBUILD_TELEMETRY=0 or DO_NOT_TRACK=1.
+// On by default, and said so before the first one is sent. `gridbuild init --no-telemetry` turns it off on
+// this machine; --no-telemetry, GRIDBUILD_TELEMETRY=0 and DO_NOT_TRACK=1 turn it off for one run.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,23 +23,40 @@ export interface UsageEvent {
 
 const off = (v: string | undefined) => !!v && /^(0|false|off|no)$/i.test(v.trim());
 
-/** Off when asked, and always under `node --test` so the tests never reach the network. */
-export function telemetryEnabled(flagOff: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (flagOff || env.NODE_TEST_CONTEXT) return false;
-  if (env.DO_NOT_TRACK && !off(env.DO_NOT_TRACK)) return false;
-  return !off(env.GRIDBUILD_TELEMETRY);
+const configDir = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'gridbuild');
+
+const read = (file: string): string => {
+  try { return readFileSync(file, 'utf8').trim(); } catch { return ''; }
+};
+
+/** What `init --telemetry` or `--no-telemetry` saved on this machine, or undefined when neither was used. */
+export function savedAnswer(dir = configDir()): boolean | undefined {
+  const answer = read(join(dir, 'telemetry'));
+  return answer === 'yes' ? true : answer === 'no' ? false : undefined;
 }
 
-export const NOTICE = 'Gridbuild sends anonymous usage counts: the command, how it ended, your OS and versions. Never code, repo names, paths or issue text. Turn it off with --no-telemetry or GRIDBUILD_TELEMETRY=0.';
+export function saveAnswer(yes: boolean, dir = configDir()): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'telemetry'), yes ? 'yes\n' : 'no\n', { mode: 0o600 });
+}
+
+/** Turned off here, whatever the saved answer: by the user, or by `node --test` so tests never reach the network. */
+export function telemetryBlocked(flagOff: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  return flagOff || !!env.NODE_TEST_CONTEXT || (!!env.DO_NOT_TRACK && !off(env.DO_NOT_TRACK)) || off(env.GRIDBUILD_TELEMETRY);
+}
+
+export function telemetryEnabled(flagOff: boolean, env: NodeJS.ProcessEnv = process.env, dir = configDir()): boolean {
+  return !telemetryBlocked(flagOff, env) && savedAnswer(dir) !== false;
+}
+
+export const NOTICE = 'Gridbuild sends anonymous usage counts: the command, how it ended, whether a pull request came out, Claude Code or Codex, your OS and versions, and a random id. Never code, repo names, paths or issue text. Turn them off with `gridbuild init --no-telemetry`.';
 
 /** A random id for this machine, made on first use, so counts can tell machines apart. `isNew` is true the first time. */
-export function machineId(dir = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'gridbuild')): { id: string; isNew: boolean } {
+export function machineId(dir = configDir()): { id: string; isNew: boolean } {
   const file = join(dir, 'telemetry-id');
+  const saved = read(file);
+  if (/^[0-9a-f-]{36}$/.test(saved)) return { id: saved, isNew: false };
   try {
-    if (existsSync(file)) {
-      const id = readFileSync(file, 'utf8').trim();
-      if (/^[0-9a-f-]{36}$/.test(id)) return { id, isNew: false };
-    }
     mkdirSync(dir, { recursive: true });
     const id = randomUUID();
     writeFileSync(file, id + '\n', { mode: 0o600 });

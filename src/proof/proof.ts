@@ -6,6 +6,7 @@ import { basename, join } from 'node:path';
 import { DRIVE_SCHEMA, drivePrompt, READY_SECONDS, readRepoSkills } from '../agent/prompt.ts';
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
+import { installPackages } from '../packages.ts';
 import { redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Task } from '../types.ts';
@@ -103,6 +104,9 @@ export async function recordPhase(
     const tools = ctx.deviceTools ?? NO_DEVICE_TOOLS;
     let session: DeviceSession | undefined;
     try {
+      // For each device: the clean-up after the last one may have taken files the install made.
+      // A `run` command may install them in its own way, so a failure here is told, and the build still tried.
+      const noPackages = await installPackages(ctx, { task: o.task.id, dir: o.worktree });
       const deviceId = await device.prepare();
       // Before the build opens the app, so the runner agent-device starts doesn't cover it.
       const pinned = await startDeviceSession(ctx.exec, tools, { stateDir: ctx.config.stateDir, name: deviceSession(basename(ctx.config.stateDir), o.task.id, step), platform: device.platform, deviceId });
@@ -117,7 +121,7 @@ export async function recordPhase(
       await writePrivate(join(o.outDir, `build-${step}.log`), build.stdout + build.stderr);
       if (build.code !== 0) {
         buildFailed.push(device.platform);
-        throw new Error(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
+        throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
       }
 
       const { app, problem } = await waitForApp(device, deviceId, since);
