@@ -73,6 +73,30 @@ test('filming: a video that is empty or can\'t be played is filmed again once, t
   assert.deepEqual([none.agent.jobs.length, none.notChecked], [2, ['iOS Simulator before video: the AI engineer never started the recording']]);
 });
 
+test('filming: a second go restarts the app, and a link never reopens an app that closed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const clock = setInterval(() => t.mock.timers.tick(1000), 1);
+  t.after(() => clearInterval(clock));
+  const wt = tempDir();
+  const go = async (app: string | undefined) => {
+    const opens: string[] = [];
+    let videos = 0;
+    const exec = fakeExec((cmd, args) => {
+      if (args.includes('open')) opens.push(args.slice(args.indexOf('open')).join(' '));
+      return cmd === 'ffmpeg' && !videos++ ? { code: 183, stderr: 'moov atom not found' } : fakeFfmpeg(cmd, args) ?? {};
+    });
+    const agent = fakeAgent(() => ({ data: { shown: true, reproduced: true, note: 'x' } }));
+    const device = { ...fakeDevice('ios'), frontApp: async () => app };
+    await recordPhase({ config: parseConfig({ proof: { deepLink: 'app://list', ios: { run: 'true' } } }, wt), exec, agent, devices: [device], activity: fileActivity(tempDir()), deviceTools: { agentDevice: true, argent: false } }, { task, worktree: wt, outDir: tempDir(), phase: 'before' });
+    return { opens, links: device.opened, prompt: agent.jobs[0].prompt };
+  };
+  const open = await go('com.example.app');
+  assert.deepEqual([open.opens, open.links], [['open com.example.app --no-snapshot', 'open com.example.app --no-snapshot --relaunch'], ['app://list', 'app://list']]);
+  const closed = await go(undefined);
+  assert.deepEqual([closed.opens, closed.links], [[], []]);
+  assert.match(closed.prompt, /then open the app and app:\/\/list to show it/);
+});
+
 test('filming: a recorder that won\'t start gets one more try while the app is ready, then says why', async () => {
   let tries = 0;
   const plain = fakeDevice('ios');
@@ -87,7 +111,7 @@ test('filming: checks a real video by reading it through', { skip: (await run('f
   await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=d=1:s=64x64', '-pix_fmt', 'yuv420p', file]);
   await checkVideo(run, file);
   const damaged = readFileSync(file);
-  damaged.fill(0x55, 1000, 3000); // inside the pictures: the file itself still opens
+  damaged.fill(0x55, 1000, 1500); // inside the pictures: the file itself still opens
   writeFileSync(`${file}.damaged.mp4`, damaged);
   await assert.rejects(checkVideo(run, `${file}.damaged.mp4`), /can't be played/);
   await run('/bin/sh', ['-c', `head -c 2000 '${file}' > '${file}.cut.mp4'`]);

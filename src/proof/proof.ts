@@ -125,16 +125,17 @@ export async function recordPhase(
       const file = join(o.outDir, videoName(device.platform, o.phase, o.label));
       const env = tools.agentDevice ? devicesEnv([{ platform: device.platform, session }]) : undefined;
       const held = session;
-      const film = async () => {
-        // A second go may find the app closed, or on another screen.
-        if (app && tools.agentDevice) await openInSession(ctx.exec, held, app);
-        if (ctx.config.proof.deepLink) await device.openUrl(deviceId, ctx.config.proof.deepLink);
+      const film = async (again = false) => {
+        // A second go may find the app closed, or on another screen: start it afresh.
+        if (app && tools.agentDevice) await openInSession(ctx.exec, held, app, again);
+        // A link would open a closed app before anyone films why it closed.
+        if (ctx.config.proof.deepLink && !problem) await device.openUrl(deviceId, ctx.config.proof.deepLink);
         return filmOnce(ctx, { ...o, device, deviceId, step, file, tools, env, problem });
       };
       const { tried, shown } = await film().catch(async (err) => {
         if (!(err instanceof RecordingFailed)) throw err;
         await ctx.activity.log('proof.retry', { task: o.task.id, step, reason: err.message });
-        return film();
+        return film(true);
       });
       if (shown.ok) {
         videos.push({ platform: device.platform, phase: o.phase, file, ...tried });

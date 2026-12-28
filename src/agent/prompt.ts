@@ -60,7 +60,7 @@ function skillsSection(skills: RepoSkill[] | undefined, filming = false): string
   return [
     "## The repo's skills (use them first)",
     filming
-      ? "The repo ships these skills for coding agents. If one covers how to move through or check this app, read its SKILL.md and follow it for that. The app is already built and open, and Gridbuild records it: don't build or install anything, and start the recording only as described above. Where a skill needs a tool you don't have, use the Tools below instead of stopping."
+      ? "The repo ships these skills for coding agents. If one covers how to move through or check this app, read its SKILL.md and follow it for that. The app is already built and installed, and Gridbuild records it: don't build or install anything, and start the recording only as described above. Where a skill needs a tool you don't have, use the Tools below instead of stopping."
       : "The repo ships these skills for coding agents. Before a step one of them covers (such as building, running or testing the app), read its SKILL.md and follow it. Gridbuild's instructions here are the fallback: use them for steps no skill covers, or where a skill needs a tool this session doesn't have, instead of stopping. Gridbuild films the app and opens the pull request itself, so skip a skill's steps for recording, uploading or opening pull requests.",
     ...skills.map((k) => `- \`${k.name}\` (${k.path})${k.description ? `: ${k.description}` : ''}`),
   ].join('\n');
@@ -234,7 +234,7 @@ export function drivePrompt(o: {
 }): string {
   const tools = driveTools(o.platform, o.deviceId, o.tools ?? NO_DEVICE_TOOLS);
   const open = o.problem
-    ? `No app is open: ${o.problem}. If that is what the task is about, start the recording, then open the app to show it. If not, stop and say so.`
+    ? `No app is open: ${o.problem}. If that is what the task is about, start the recording, then open the app${o.deepLink ? ` and ${o.deepLink}` : ''} to show it. If not, stop and say so.`
     : `The app is already open${o.deepLink ? ` at ${o.deepLink}` : ''}.`;
   return [
     `You are filming the app on the ${o.deviceName} (${o.deviceId}) ${o.phase === 'before' ? 'before' : 'after'} the fix for the task below. ${open} Nothing is recorded yet.`,
@@ -284,7 +284,7 @@ function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, fix
       `- Tap, type and read the screen with agent-device. ${pick ? `Add \`${pick.trim()}\` to every command: it picks this device and your session.` : 'It already knows this device and your session.'} Never add \`--session\`, \`--platform\`, \`--udid\` or \`--serial\`.`,
       fixing
         ? `- The build opens the app: after each build, run \`agent-device open <app id>${pick}\`, which lists what is on screen as @refs. If you don't know the app's id, \`agent-device apps${pick}\` lists them.`
-        : '- Start with `agent-device snapshot -i`, which lists what is on screen as @refs. Once you record, don\'t restart the app, unless the task is about how it starts: then `agent-device open <app id> --relaunch`.',
+        : '- Once the app is open, start with `agent-device snapshot -i`, which lists what is on screen as @refs. Once you record, don\'t restart the app, unless the task is about how it starts: then `agent-device open <app id> --relaunch`.',
       '- Then act with `press @e12 --settle`, `fill @e12 "text" --settle`, `scroll down --settle` and `back --settle`, and run `snapshot -i` when you need fresh refs: after an action, only the refs its own output printed still work. You can also act by name: `press \'role=button label="Save"\' --settle`. Don\'t run `close`; Gridbuild ends the session.',
       '- Never use `sleep`. `--settle` already waits until the screen is still. For something slower, wait for what you expect to see: `agent-device wait text "Saved" 15000`, `agent-device wait absent \'label="Loading"\' 15000`, or `agent-device wait stable`.',
       '- `agent-device help <command>` gives the exact form of a command; `agent-device help debugging` shows how to read the app\'s logs and network requests.',

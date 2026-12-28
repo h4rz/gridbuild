@@ -143,8 +143,8 @@ export async function startDeviceSession(
 }
 
 /** Brings the app to the front, so the session holds it from the start. Throws with the reason when it can't. */
-export async function openInSession(exec: Exec, session: DeviceSession, app: string): Promise<void> {
-  const r = await agentDevice(exec, session, ['open', app, '--no-snapshot'], 120_000);
+export async function openInSession(exec: Exec, session: DeviceSession, app: string, relaunch = false): Promise<void> {
+  const r = await agentDevice(exec, session, ['open', app, '--no-snapshot', ...(relaunch ? ['--relaunch'] : [])], 120_000);
   if (r.code !== 0) throw new Error(`the app (${app}) could not be brought to the front: ${whyFailed(r)}`);
 }
 
