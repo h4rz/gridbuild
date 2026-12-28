@@ -23,6 +23,7 @@ TypeScript on Node 24, run directly (Node strips the types, so there's no build 
 - `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
 - `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts).
 - `src/worktree.ts`: one git worktree per task on `gridbuild/<task id>`, kept in the state folder, and the commits.
+- `src/packages.ts`: installs the app's packages in a checkout from its lockfile (npm, pnpm, Yarn or Bun), only when something changed since the last time.
 - `src/queue.ts`: the tasks on this machine and their state (`queue.json`), and the state folder's lock.
 - `src/state-file.ts`: JSON files in the state folder, written whole (temporary file, then rename) and read with a clear error when damaged.
 - `src/approval.ts`: plan approvals (`gridbuild approve`, or on GitHub).

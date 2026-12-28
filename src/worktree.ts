@@ -94,12 +94,13 @@ export async function dropBuild(exec: Exec, dir: string): Promise<void> {
 }
 
 export async function hasChanges(exec: Exec, dir: string): Promise<boolean> {
-  return (await git(exec, dir, ['status', '--porcelain'])) !== '';
+  // Someone's git may be set to hide new files, which `discardChanges` would then delete.
+  return (await git(exec, dir, ['status', '--porcelain', '--untracked-files=normal'])) !== '';
 }
 
 /** Nothing here but the checkout: no changes, and no files git ignores either, such as an earlier build or someone's .env. */
 export async function isPristine(exec: Exec, dir: string): Promise<boolean> {
-  return (await git(exec, dir, ['status', '--porcelain', '--ignored'])) === '';
+  return (await git(exec, dir, ['status', '--porcelain', '--untracked-files=normal', '--ignored'])) === '';
 }
 
 const SCRIPT = /\.(jsx?|tsx?|[cm]js|dart|snap)$/;
