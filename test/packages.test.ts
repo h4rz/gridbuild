@@ -95,10 +95,11 @@ test('packages: installed again after any change when an install script may make
     const t = await setup({ 'package.json': JSON.stringify({ scripts: { postinstall: script } }), 'package-lock.json': '{}', 'src.js': 'old' });
     await t.install();
     await t.install();
-    writeFileSync(join(t.dir, 'src.js'), 'new');
+    writeFiles(t.dir, { 'src.js': 'new', 'node_modules/.yarn-integrity': '' });
     await gitIn(t.dir, 'commit', '-qam', 'fix');
     await t.install();
     assert.equal(t.calls().length, installs, script);
+    assert.equal(existsSync(join(t.dir, 'node_modules/.yarn-integrity')), installs === 1, 'or Yarn skips the script');
   }
 });
 

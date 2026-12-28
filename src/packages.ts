@@ -2,7 +2,7 @@
 // The lockfile decides the package manager, and is never changed. Each one reuses its own cache on this machine.
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { agentEnv, type Config } from './config.ts';
 import type { Exec } from './exec.ts';
@@ -25,6 +25,9 @@ const SETTINGS = ['package.json', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile
 
 /** A script an install runs that may make code from the app's own, unlike these two. */
 const GENERATES = /"(preinstall|install|postinstall|prepare)"\s*:\s*"(?!(husky|patch-package)[^&|;"]*")/;
+
+/** Where pnpm, Yarn 1 and Yarn 2+ note that nothing changed. With these gone they run install scripts again, and leave the packages alone. */
+const UP_TO_DATE = ['node_modules/.pnpm-workspace-state-v1.json', 'node_modules/.yarn-integrity', '.yarn/install-state.gz'];
 
 /** In node_modules, once an install finished: what it was made from. */
 const STAMP = '.gridbuild-installed';
@@ -51,7 +54,7 @@ export async function installPackages(
   // The root first: an app inside may use what it installs.
   for (const folder of [...new Set([...files].map(dirname))].sort((a, b) => a.length - b.length)) {
     const found = LOCKFILES.filter(([f]) => files.has(join(folder, f)));
-    if (!found.length || !files.has(join(folder, 'package.json'))) continue;
+    if (!found.length || !['package.json', 'pnpm-workspace.yaml'].some((f) => files.has(join(folder, f)))) continue;
     const cwd = join(o.dir, folder);
     const manifest = await readFile(join(cwd, 'package.json'), 'utf8').catch(() => '');
     if (folder !== '.' && !mobile.some((f) => f.startsWith(`${folder}/`))) continue;
@@ -62,6 +65,7 @@ export async function installPackages(
     const [lockfile, command, defaults] = found.find(([, c]) => c === named) ?? found[0];
     // Yarn 2 and later name the same option differently, and have no --prefer-offline.
     const args = command === 'yarn' && (await readFile(join(cwd, lockfile), 'utf8')).includes('__metadata:') ? ['install', '--immutable'] : defaults;
+    for (const f of UP_TO_DATE) await rm(join(cwd, f), { force: true });
     const started = Date.now();
     const r = await d.exec(command, args, {
       cwd,
