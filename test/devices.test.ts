@@ -15,13 +15,14 @@ const SIMS = JSON.stringify({
   },
 });
 
-function fakeStart(output = '', code = 0) {
+/** With `running`, the process goes on until it is stopped or `running.end()` is called. */
+function fakeStart(output = '', code = 0, running?: { end?: () => void }) {
   const started: { cmd: string; args: string[]; opts?: RunOptions }[] = [];
   const stopped: string[] = [];
   const start = (cmd: string, args: string[], opts?: RunOptions): Proc => {
     started.push({ cmd, args, opts });
     const result = { code, stdout: '', stderr: output, timedOut: false };
-    return { output: () => output, done: Promise.resolve(result), stop: async (signal = 'SIGINT') => { stopped.push(signal); return result; } };
+    return { output: () => output, done: running ? new Promise((r) => { running.end = () => r(result); }) : Promise.resolve(result), stop: async (signal = 'SIGINT') => { stopped.push(signal); running?.end?.(); return result; } };
   };
   return { start, started, stopped };
 }
@@ -90,13 +91,15 @@ test('android: missing adb and emulator are reported clearly', async () => {
 
 test('android: uses ANDROID_HOME tools, finds a running emulator, and records with screenrecord', async () => {
   assert.deepEqual(parseAdbDevices('List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\nR58M\tdevice\n'), ['emulator-5554']);
+  const recorder: { end?: () => void } = {};
   const exec = fakeExec((cmd, args) => {
+    if (args.includes('kill')) recorder.end?.();
     if (args[0] === 'devices') return { stdout: 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\tdevice\n' };
     if (args[0] === '-list-avds') return { stdout: 'Other_Phone\nPixel_9\n' };
     if (args.slice(2).join(' ') === 'emu avd name') return { stdout: `${args[1] === 'emulator-5556' ? 'Pixel_9' : 'Other_Phone'}\r\nOK\r\n` };
     return {};
   });
-  const { start, started } = fakeStart('4242\n');
+  const { start, started } = fakeStart('4242\n', 0, recorder);
   const android = androidEmulator({ platform: 'darwin', sdkDir: '/sdk', avd: 'Pixel_9', exec, start });
   assert.deepEqual(await android.check(), []);
   assert.equal(exec.calls[0].cmd, '/sdk/platform-tools/adb');
@@ -122,4 +125,41 @@ test('ios: a failed recording says why, not the display note simctl prints first
 test('ios: a recorder that quits before it starts fails at once, before anyone films', async () => {
   const { start } = fakeStart('Note: No display specified. Defaulting to display: X\nError: A recording is already in progress', 1);
   await assert.rejects(iosSimulator({ platform: 'darwin', exec: fakeExec(() => ({ stdout: SIMS })), start }).record('AAA', '/tmp/x.mp4'), /^Error: iOS recording failed: Error: A recording is already in progress$/);
+});
+
+test('android: a recorder that fails at once, or stops before the filming is done, says so', async () => {
+  const exec = fakeExec(() => ({}));
+  await assert.rejects(androidEmulator({ sdkDir: '/sdk', exec, start: fakeStart('4242\nERROR: unable to create video/avc codec instance\n').start }).record('emulator-5554', '/tmp/x.mp4'),
+    /^Error: Android recording failed: ERROR: unable to create video\/avc codec instance$/);
+  const recorder: { end?: () => void } = {};
+  const rec = await androidEmulator({ sdkDir: '/sdk', exec, start: fakeStart('4242\n', 0, recorder).start }).record('emulator-5554', '/tmp/x.mp4');
+  recorder.end!();
+  await new Promise((r) => setImmediate(r));
+  await assert.rejects(rec.stop(), /stopped recording before the filming was done/);
+});
+
+test('ios: the open app is the one that started last, never Apple\'s own or a test runner', async () => {
+  const list = (...apps: string[]) => ['PID\tStatus\tLabel', '-\t0\tcom.apple.homed', ...apps].join('\n');
+  let listed = list('100\t0\tUIKitApplication:com.example.old[1a][rb-legacy]', '90\t0\tUIKitApplication:com.example.app[2b][rb-legacy]', '300\t0\tUIKitApplication:com.apple.Preferences[3c][rb-legacy]', '400\t0\tUIKitApplication:com.example.uitests.xctrunner[4d][rb-legacy]');
+  const exec = fakeExec((cmd) => (cmd === 'ps' ? { stdout: '  100 Sun Dec 27 13:02:26 2026\n   90 Sun Dec 27 13:05:01 2026\n' } : { stdout: listed }));
+  const ios = iosSimulator({ platform: 'darwin', exec });
+  assert.equal(await ios.frontApp!('AAA'), 'com.example.app');
+  assert.deepEqual(exec.calls[1].args, ['-o', 'pid=,lstart=', '-p', '100,90']);
+  listed = list('300\t0\tUIKitApplication:com.apple.Preferences[3c][rb-legacy]');
+  assert.equal(await ios.frontApp!('AAA'), undefined);
+});
+
+test('android: the open app is the one in front, or the one behind its permission question; the home screen is no app', async () => {
+  const home = 'com.example.launcher/.Home\n';
+  const front = (activities: string) => androidEmulator({ sdkDir: '/sdk', exec: fakeExec((_cmd, args) => ({ stdout: args.includes('dumpsys') ? activities : home })) }).frontApp!('emulator-5554');
+  assert.equal(await front('  topResumedActivity=ActivityRecord{3f2 u0 com.example.app/.Main t12}\n'), 'com.example.app');
+  assert.equal(await front([
+    '  topResumedActivity=ActivityRecord{9aa u0 com.google.android.permissioncontroller/com.android.permissioncontroller.GrantActivity t12}',
+    '  * Hist  #0: ActivityRecord{77b u0 com.example.other/.Main t11}',
+    '  * Hist  #1: ActivityRecord{9aa u0 com.google.android.permissioncontroller/com.android.permissioncontroller.GrantActivity t12}',
+    '  * Hist  #0: ActivityRecord{3f2 u0 com.example.app/.Main t12}',
+    '  mLastPausedActivity: ActivityRecord{9aa u0 com.google.android.permissioncontroller/com.android.permissioncontroller.GrantActivity t12}',
+  ].join('\n')), 'com.example.app');
+  assert.equal(await front('  topResumedActivity=ActivityRecord{1c u0 com.example.launcher/.Home t2}\n'), undefined);
+  assert.equal(await front('nothing'), undefined);
 });
