@@ -1,5 +1,8 @@
 // iOS Simulator through `xcrun simctl`. Every call has a timeout: simctl can hang when
 // CoreSimulator is stuck, and doctor must say so instead of hanging too.
+import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { firstLine, run, start, type Exec, type RunResult, type Start } from '../exec.ts';
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
 import type { DeviceProvider } from '../types.ts';
@@ -142,6 +145,19 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', c.udid, setting, was], { timeoutMs: 30_000 });
       // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
       if (c.booted) await exec('xcrun', ['simctl', 'shutdown', c.udid], { timeoutMs: 60_000 });
+    },
+
+    /**
+     * A release build compiles for Apple silicon and Intel unless told otherwise, and the simulator runs one.
+     * Only a settings file reaches Xcode through `expo run:ios` and the like without changing the project.
+     * It also beats the project's settings, so one that asks for every CPU type is left alone.
+     */
+    async buildEnv(_deviceId, worktree) {
+      const every = await exec('git', ['grep', '-qE', 'ONLY_ACTIVE_ARCH.*NO'], { cwd: worktree, timeoutMs: 30_000 });
+      if (every.code !== 1) return {}; // 1: the project doesn't say
+      const file = join(tmpdir(), 'gridbuild-one-cpu.xcconfig');
+      await writeFile(file, 'ONLY_ACTIVE_ARCH = YES\n');
+      return { XCODE_XCCONFIG_FILE: file };
     },
 
     async openUrl(deviceId, url) {
