@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { defaultAsk, settleUsageCounts, setup, type Ask, type Item } from '../src/setup.ts';
-import { savedAnswer } from '../src/telemetry.ts';
+import { settleUsageCounts, setup, type Ask, type Item } from '../src/setup.ts';
+import { telemetryEnabled } from '../src/telemetry.ts';
 import { fakeDevice, fakeExec, tempDir } from './fakes.ts';
 
 /** A Mac with Homebrew, npm, git, Xcode and gh (signed out); nothing else until the fake terminal installs it. */
@@ -128,19 +128,15 @@ test('init: on Linux, --platforms android is kept in a repo that has only an ios
   assert.deepEqual(JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8')).proof.android, { run: 'make android' });
 });
 
-test('init: usage counts are asked about once, off unless the answer is yes, and a flag changes the answer', async () => {
+test('init: usage counts stay on without a flag, and --no-telemetry keeps them off on this machine', () => {
   const dir = join(tempDir(), 'gridbuild');
-  const ask = scripted([]); // says yes to every confirm
-  const settle = (o: { answer?: boolean; ask?: Ask; env?: NodeJS.ProcessEnv }) => settleUsageCounts({ env: {}, dir, write: () => {}, ...o });
-  await settle({});
-  await settle({ ask, env: { DO_NOT_TRACK: '1' } });
-  assert.deepEqual([ask.asked, savedAnswer(dir)], [[], undefined], 'nobody was asked, so there is no answer');
-  await settle({ ask: defaultAsk });
-  assert.equal(savedAnswer(dir), false, 'pressing Enter means no');
-  await settle({ ask });
-  assert.deepEqual(ask.asked, [], 'asked only once');
-  await settle({ answer: true });
-  assert.equal(savedAnswer(dir), true);
-  await settle({ answer: false });
-  assert.equal(savedAnswer(dir), false);
+  const lines: string[] = [];
+  const settle = (answer?: boolean, env: NodeJS.ProcessEnv = {}) => {
+    settleUsageCounts({ answer, env, dir, write: (l) => lines.push(l) });
+    return telemetryEnabled(false, {}, dir);
+  };
+  assert.deepEqual([settle(), settle(false), settle(), settle(true)], [true, false, false, true]);
+  assert.deepEqual(lines.map((l) => /: (on|off)\./.exec(l)?.[1]), ['on', 'off', 'off', 'on']);
+  settle(undefined, { DO_NOT_TRACK: '1' });
+  assert.match(lines.at(-1)!, /: off\./);
 });

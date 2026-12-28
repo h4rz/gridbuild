@@ -12,7 +12,7 @@ import { iosSimulator } from './devices/ios.ts';
 import { findDeviceTools, type DeviceTools } from './devices/tools.ts';
 import type { Exec, Interactive } from './exec.ts';
 import { IOS_NEEDS_MAC, isMac } from './platform.ts';
-import { QUESTION, saveAnswer, savedAnswer, telemetryBlocked } from './telemetry.ts';
+import { saveAnswer, telemetryEnabled } from './telemetry.ts';
 import type { DeviceProvider } from './types.ts';
 
 export type Provider = 'claude' | 'codex';
@@ -443,16 +443,8 @@ Next:
   2. Try one task without touching GitHub: \`gridbuild once <issue number> --dry-run\`.`);
 }
 
-/**
- * Whether this machine sends usage counts: `answer` from a flag, else asked once, when `ask` is
- * given. Not asked when they are turned off anyway.
- */
-export async function settleUsageCounts(o: { answer?: boolean; ask?: Ask; write: (line: string) => void; env?: NodeJS.ProcessEnv; dir?: string }): Promise<void> {
-  let answer = o.answer;
-  if (answer === undefined && o.ask && savedAnswer(o.dir) === undefined && !telemetryBlocked(false, o.env)) {
-    o.write(QUESTION);
-    answer = await o.ask.confirm('Send them?', false);
-  }
-  if (answer !== undefined) saveAnswer(answer, o.dir);
-  o.write(`\nUsage counts: ${savedAnswer(o.dir) ? 'on. Turn them off with `gridbuild init --no-telemetry`.' : 'off.'}`);
+/** Saves a --telemetry or --no-telemetry given to init for this machine, and says whether usage counts are on. */
+export function settleUsageCounts(o: { answer?: boolean; write: (line: string) => void; env?: NodeJS.ProcessEnv; dir?: string }): void {
+  if (o.answer !== undefined) saveAnswer(o.answer, o.dir);
+  o.write(`\nAnonymous usage counts: ${telemetryEnabled(false, o.env, o.dir) ? 'on. Turn them off with `gridbuild init --no-telemetry`.' : 'off.'}`);
 }

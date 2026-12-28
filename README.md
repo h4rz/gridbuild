@@ -38,7 +38,7 @@ Set up Gridbuild in this repo. Follow https://gridbuild.h4rz.dev/agent-guide.txt
 It asks for your choices, then passes them on with flags, so nothing waits for a terminal:
 
 ```sh
-gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device --no-telemetry
+gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device
 gridbuild doctor --json         # each check: its id, status (ok, problem, warn or skip), what was found and the fix
 ```
 
@@ -276,11 +276,9 @@ Run `gridbuild doctor` to check them all.
 
 ## Usage counts
 
-Gridbuild sends nothing about how you use it unless you say yes. `gridbuild init` asks once, and `gridbuild init --telemetry` or `--no-telemetry` answers for you or changes your answer. The answer is kept for this machine in `~/.config/gridbuild/telemetry`.
+Gridbuild sends anonymous usage counts so the project can see how it's used: which command ran, how it ended, whether a pull request came out, the coding agent (Claude Code or Codex), your OS, and the Gridbuild and Node versions, with a random id made on first run and kept in `~/.config/gridbuild/telemetry-id`. It never sends code, repo or issue names, paths, issue text or anything you typed. Your code still goes to the AI provider you use, as it would without Gridbuild. The first run tells you about this.
 
-If you say yes, it sends anonymous usage counts so the project can see how it's used: which command ran, how it ended, whether a pull request came out, the coding agent (Claude Code or Codex), your OS, and the Gridbuild and Node versions, with a random id kept in `~/.config/gridbuild/telemetry-id`. It never sends code, repo or issue names, paths, issue text or anything you typed. Your code still goes to the AI provider you use, as it would without Gridbuild.
-
-`--no-telemetry` on any command, `GRIDBUILD_TELEMETRY=0` and `DO_NOT_TRACK=1` turn it off even after a yes. The code is in `src/telemetry.ts`.
+Turn it off on this machine with `gridbuild init --no-telemetry`, and back on with `gridbuild init --telemetry`. For one run, use `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`. The code is in `src/telemetry.ts`.
 
 ## Development
 

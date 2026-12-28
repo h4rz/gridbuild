@@ -1,7 +1,7 @@
 // Anonymous usage counts: which command ran and how it ended, so the project can see how
 // Gridbuild is used. Never code, repo names, paths, issue text or anything typed by the user.
-// Off unless someone said yes on this machine: `gridbuild init` asks once, or takes --telemetry.
-// --no-telemetry, GRIDBUILD_TELEMETRY=0 and DO_NOT_TRACK=1 turn it off whatever the answer was.
+// On by default, and said so before the first one is sent. `gridbuild init --no-telemetry` turns it off on
+// this machine; --no-telemetry, GRIDBUILD_TELEMETRY=0 and DO_NOT_TRACK=1 turn it off for one run.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -29,7 +29,7 @@ const read = (file: string): string => {
   try { return readFileSync(file, 'utf8').trim(); } catch { return ''; }
 };
 
-/** This machine's saved answer, or undefined when no one has answered. */
+/** What `init --telemetry` or `--no-telemetry` saved on this machine, or undefined when neither was used. */
 export function savedAnswer(dir = configDir()): boolean | undefined {
   const answer = read(join(dir, 'telemetry'));
   return answer === 'yes' ? true : answer === 'no' ? false : undefined;
@@ -46,26 +46,23 @@ export function telemetryBlocked(flagOff: boolean, env: NodeJS.ProcessEnv = proc
 }
 
 export function telemetryEnabled(flagOff: boolean, env: NodeJS.ProcessEnv = process.env, dir = configDir()): boolean {
-  return !telemetryBlocked(flagOff, env) && savedAnswer(dir) === true;
+  return !telemetryBlocked(flagOff, env) && savedAnswer(dir) !== false;
 }
 
-export const QUESTION = `
-Send anonymous usage counts, so the project can see how Gridbuild is used? Each one holds the command,
-how it ended, whether a pull request came out, Claude Code or Codex, your OS, the Gridbuild and Node
-versions, and a random id for this machine. Never code, repo or issue names, paths or issue text.`;
+export const NOTICE = 'Gridbuild sends anonymous usage counts: the command, how it ended, whether a pull request came out, Claude Code or Codex, your OS and versions, and a random id. Never code, repo names, paths or issue text. Turn them off with `gridbuild init --no-telemetry`.';
 
-/** A random id for this machine, made on first use, so counts can tell machines apart. */
-export function machineId(dir = configDir()): string {
+/** A random id for this machine, made on first use, so counts can tell machines apart. `isNew` is true the first time. */
+export function machineId(dir = configDir()): { id: string; isNew: boolean } {
   const file = join(dir, 'telemetry-id');
   const saved = read(file);
-  if (/^[0-9a-f-]{36}$/.test(saved)) return saved;
+  if (/^[0-9a-f-]{36}$/.test(saved)) return { id: saved, isNew: false };
   try {
     mkdirSync(dir, { recursive: true });
     const id = randomUUID();
     writeFileSync(file, id + '\n', { mode: 0o600 });
-    return id;
+    return { id, isNew: true };
   } catch {
-    return 'unknown';
+    return { id: 'unknown', isNew: false };
   }
 }
 
@@ -94,9 +91,11 @@ const SEND_LIMIT_MS = 5000;
  * Sends one event from a small background process (the end of this file), so a slow or blocked
  * network never holds up the command. Never throws: a failure only means one count is lost.
  */
-export function sendUsage(e: UsageEvent, version: string, url = TELEMETRY_URL): void {
+export function sendUsage(e: UsageEvent, version: string, notice: (text: string) => void, url = TELEMETRY_URL): void {
+  const { id, isNew } = machineId();
+  if (isNew) notice(NOTICE);
   const env = Object.fromEntries(NETWORK_ENV.map((name) => [name, process.env[name]]));
-  runDetached(process.execPath, [fileURLToPath(import.meta.url), url], JSON.stringify(payload(e, machineId(), version)), env);
+  runDetached(process.execPath, [fileURLToPath(import.meta.url), url], JSON.stringify(payload(e, id, version)), env);
 }
 
 // The background process: posts what sendUsage wrote to its input, then exits.

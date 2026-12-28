@@ -54,8 +54,8 @@ Options:
   --repo <dir>   The app's repo (default: the current folder)
   --dry-run      Don't push, open pull requests or post comments. Write the branch
                  name, PR body and proof to a local folder instead
-  --no-telemetry Don't send anonymous usage counts, even if you said yes to them
-                 (or set GRIDBUILD_TELEMETRY=0)
+  --no-telemetry Don't send anonymous usage counts for this run (or set GRIDBUILD_TELEMETRY=0).
+                 With init, never send them from this machine
   -h, --help     Show this help
 
 Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
@@ -69,7 +69,7 @@ Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --retries <n>            Tries again when the fix doesn't work on the device (default: 3)
   --install <list>         What it may install: gh, claude, codex, agent-device, argent,
                            ios-simulator, or none
-  --telemetry              Send anonymous usage counts from this machine; --no-telemetry says no
+  --no-telemetry           Never send anonymous usage counts from this machine; --telemetry turns them back on
   -y, --yes                Ask nothing: take the default for the rest, installs included
 `;
 
@@ -157,7 +157,7 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
   }
   const ask = interactive ? terminalAsk(out) : defaultAsk;
   await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out });
-  await settleUsageCounts({ answer: telemetry, ask: interactive ? ask : undefined, write: out });
+  settleUsageCounts({ answer: telemetry, write: out });
   out(`\nWhere things stand (gridbuild doctor):\n`);
   const results = await doctor({ repoDir });
   out(formatDoctor(results));
@@ -389,7 +389,7 @@ if (import.meta.main) {
   process.exitCode = await main(process.argv.slice(2), usage);
   if (usage.command && telemetryEnabled(!!usage.off)) {
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-    sendUsage({ command: usage.command, exitCode: process.exitCode, dryRun: usage.dryRun, provider: usage.provider, pr: usage.pr }, version);
+    sendUsage({ command: usage.command, exitCode: process.exitCode, dryRun: usage.dryRun, provider: usage.provider, pr: usage.pr }, version, err);
   }
   // Stop what Gridbuild started and still runs, such as an emulator it booted; else Node waits on it forever.
   // On Ctrl-C the signal handler above does this and exits once the claim is given back.
