@@ -143,15 +143,17 @@ test('ios: the open app is the one that started last, never Apple\'s own or a te
   let listed = list('100\t0\tUIKitApplication:com.example.old[1a][rb-legacy]', '90\t0\tUIKitApplication:com.example.app[2b][rb-legacy]', '300\t0\tUIKitApplication:com.apple.Preferences[3c][rb-legacy]', '400\t0\tUIKitApplication:com.example.uitests.xctrunner[4d][rb-legacy]');
   const exec = fakeExec((cmd) => (cmd === 'ps' ? { stdout: '  100 Sun Dec 27 13:02:26 2026\n   90 Sun Dec 27 13:05:01 2026\n' } : { stdout: listed }));
   const ios = iosSimulator({ platform: 'darwin', exec });
-  assert.equal(await ios.frontApp!('AAA'), 'com.example.app');
+  const build = Date.parse('Sun Dec 27 13:05:00 2026');
+  assert.equal(await ios.frontApp!('AAA', build), 'com.example.app');
+  assert.equal(await ios.frontApp!('AAA', build + 60_000), undefined, 'an app from before the build is not the one it opened');
   assert.deepEqual(exec.calls[1].args, ['-o', 'pid=,lstart=', '-p', '100,90']);
   listed = list('300\t0\tUIKitApplication:com.apple.Preferences[3c][rb-legacy]');
-  assert.equal(await ios.frontApp!('AAA'), undefined);
+  assert.equal(await ios.frontApp!('AAA', build), undefined);
 });
 
 test('android: the open app is the one in front, or the one behind its permission question; the home screen is no app', async () => {
   const home = 'com.example.launcher/.Home\n';
-  const front = (activities: string) => androidEmulator({ sdkDir: '/sdk', exec: fakeExec((_cmd, args) => ({ stdout: args.includes('dumpsys') ? activities : home })) }).frontApp!('emulator-5554');
+  const front = (activities: string) => androidEmulator({ sdkDir: '/sdk', exec: fakeExec((_cmd, args) => ({ stdout: args.includes('dumpsys') ? activities : home })) }).frontApp!('emulator-5554', 0);
   assert.equal(await front('  topResumedActivity=ActivityRecord{3f2 u0 com.example.app/.Main t12}\n'), 'com.example.app');
   assert.equal(await front([
     '  topResumedActivity=ActivityRecord{9aa u0 com.google.android.permissioncontroller/com.android.permissioncontroller.GrantActivity t12}',
@@ -161,5 +163,6 @@ test('android: the open app is the one in front, or the one behind its permissio
     '  mLastPausedActivity: ActivityRecord{9aa u0 com.google.android.permissioncontroller/com.android.permissioncontroller.GrantActivity t12}',
   ].join('\n')), 'com.example.app');
   assert.equal(await front('  topResumedActivity=ActivityRecord{1c u0 com.example.launcher/.Home t2}\n'), undefined);
+  for (const old of ['mResumedActivity', 'ResumedActivity']) assert.equal(await front(`  ${old}: ActivityRecord{3f2 u0 com.example.app/.Main t12}\n`), 'com.example.app');
   assert.equal(await front('nothing'), undefined);
 });

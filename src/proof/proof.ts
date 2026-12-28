@@ -108,6 +108,7 @@ export async function recordPhase(
       const pinned = await startDeviceSession(ctx.exec, tools, { stateDir: ctx.config.stateDir, name: deviceSession(basename(ctx.config.stateDir), o.task.id, step), platform: device.platform, deviceId });
       session = pinned.session;
       if (pinned.problem) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: pinned.problem });
+      const since = Date.now();
       const build = await shell(ctx.exec, setup.run, {
         cwd: o.worktree,
         timeoutMs: ctx.config.proof.buildMinutes * 60_000,
@@ -119,13 +120,17 @@ export async function recordPhase(
         throw new Error(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
       }
 
-      const app = await waitForApp(device, deviceId);
-      if (app && tools.agentDevice) await openInSession(ctx.exec, session, app);
-      if (ctx.config.proof.deepLink) await device.openUrl(deviceId, ctx.config.proof.deepLink);
-
+      const { app, problem } = await waitForApp(device, deviceId, since);
+      if (problem) await ctx.activity.log('app.closed', { task: o.task.id, step, problem });
       const file = join(o.outDir, videoName(device.platform, o.phase, o.label));
       const env = tools.agentDevice ? devicesEnv([{ platform: device.platform, session }]) : undefined;
-      const film = () => filmOnce(ctx, { ...o, device, deviceId, step, file, tools, env });
+      const held = session;
+      const film = async () => {
+        // A second go may find the app closed, or on another screen.
+        if (app && tools.agentDevice) await openInSession(ctx.exec, held, app);
+        if (ctx.config.proof.deepLink) await device.openUrl(deviceId, ctx.config.proof.deepLink);
+        return filmOnce(ctx, { ...o, device, deviceId, step, file, tools, env, problem });
+      };
       const { tried, shown } = await film().catch(async (err) => {
         if (!(err instanceof RecordingFailed)) throw err;
         await ctx.activity.log('proof.retry', { task: o.task.id, step, reason: err.message });
@@ -158,9 +163,9 @@ export async function recordPhase(
 }
 
 /** One go at filming: the AI engineer gets the app ready, starts the recording and shows the problem or the fix. */
-async function filmOnce(
+export async function filmOnce(
   ctx: ProofContext,
-  o: { task: Task; worktree: string; phase: 'before' | 'after'; device: DeviceProvider; deviceId: string; step: string; file: string; tools: DeviceTools; env?: Record<string, string> },
+  o: { task: Task; worktree: string; phase: 'before' | 'after'; device: DeviceProvider; deviceId: string; step: string; file: string; tools: DeviceTools; env?: Record<string, string>; problem?: string },
 ): Promise<{ tried: Pick<Video, 'reproduced' | 'steps' | 'reason'>; shown: { ok: boolean; why?: string } }> {
   const { device, deviceId, step } = o;
   const tried: Pick<Video, 'reproduced' | 'steps' | 'reason'> = {};
@@ -181,6 +186,7 @@ async function filmOnce(
       lessons: await ctx.lessons?.read(o.worktree),
       tools: o.tools,
       startFilming: recording.command,
+      problem: o.problem,
       skills: await readRepoSkills(o.worktree),
     });
     // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
@@ -214,7 +220,7 @@ async function filmOnce(
   }
   // It says what it saw, but nobody can check that without a video.
   if (shown.ok || tried.reproduced !== undefined) throw new RecordingFailed('the AI engineer never started the recording');
-  throw new Error(`the app was not ready to film: ${shown.why}`);
+  throw new Error(o.problem ?? `the app was not ready to film: ${shown.why}`);
 }
 
 /**

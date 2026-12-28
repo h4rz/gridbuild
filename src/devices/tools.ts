@@ -150,11 +150,14 @@ export async function openInSession(exec: Exec, session: DeviceSession, app: str
 
 /** Ends a session, so it doesn't hold the device, and logs its failed commands. Best effort. */
 export async function endDeviceSession(exec: Exec, t: DeviceTools, session: DeviceSession, log: { activity: Activity; task: string; step: string }): Promise<void> {
-  openSessions.delete(session.config);
   if (!t.agentDevice) return;
-  // First: agent-device deletes its record of the session when the session closes.
-  for (const failed of await failedCommands(exec, session)) await log.activity.log('device.failed', { task: log.task, step: log.step, ...failed });
-  await agentDevice(exec, session, ['close'], 30_000);
+  try {
+    // First: agent-device deletes its record of the session when the session closes.
+    for (const failed of await failedCommands(exec, session)) await log.activity.log('device.failed', { task: log.task, step: log.step, ...failed });
+  } finally {
+    await agentDevice(exec, session, ['close'], 30_000);
+    openSessions.delete(session.config);
+  }
 }
 
 /** What was tried, the kind of error and how long it took, from agent-device's record of the session, which leaves out typed text. */
@@ -174,7 +177,7 @@ async function failedCommands(exec: Exec, session: DeviceSession): Promise<{ com
   return [...failed, ...await mistypedCommands(session)];
 }
 
-/** Commands agent-device could not read, such as a wrong flag. They never reach the session, only a log file each, which doesn't name the command. */
+/** Commands agent-device could not read, such as a wrong flag. They never reach the session, only a log file each, which doesn't name the command. With several devices at once they can't be told apart from other runs', so they aren't counted. */
 async function mistypedCommands(session: DeviceSession): Promise<{ command: string; kind: string; ms: number }[]> {
   const dir = join(homedir(), '.agent-device', 'logs', session.name);
   const names = await readdir(dir, { recursive: true }).catch(() => [] as string[]);

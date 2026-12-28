@@ -13,23 +13,25 @@ export class RecordingFailed extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Waits until an app is open and stays open, and returns its id. Throws with the reason when none is.
- * Undefined when the device can't tell.
+ * Waits until an app is open and stays open. `problem` says why none is: the AI engineer still gets to look,
+ * since a crash at launch can be the very thing to film. Empty when the device can't tell.
  */
-export async function waitForApp(device: DeviceProvider, deviceId: string, pollMs = 1000): Promise<string | undefined> {
-  if (!device.frontApp) return undefined;
+export async function waitForApp(device: DeviceProvider, deviceId: string, since: number, pollMs = 1000): Promise<{ app?: string; problem?: string }> {
+  if (!device.frontApp) return {};
   let seen: string | undefined;
   let steady = 0;
   for (let polls = 0; polls < 20 && steady < 3; polls++) {
     if (polls) await sleep(pollMs);
-    const app = await device.frontApp(deviceId);
+    const app = await device.frontApp(deviceId, since);
     steady = app && app === seen ? steady + 1 : app ? 1 : 0;
     seen = app ?? seen;
   }
-  if (steady >= 3) return seen;
-  throw new Error(seen
-    ? `the app (${seen}) opened and then closed, so it probably crashed`
-    : `the \`proof.${device.platform}.run\` command finished, but no app is open on the device`);
+  if (steady >= 3) return { app: seen };
+  return {
+    problem: seen
+      ? `the app (${seen}) opened and then closed, so it probably crashed`
+      : `the \`proof.${device.platform}.run\` command finished, but no app stayed open on the device`,
+  };
 }
 
 /**
@@ -75,7 +77,7 @@ export async function recordWhenAsked(device: DeviceProvider, deviceId: string, 
 export async function checkVideo(exec: Exec, file: string): Promise<void> {
   const size = await stat(file).then((s) => s.size, () => 0);
   if (!size) throw new RecordingFailed('the recording came out empty');
-  const r = await exec('ffmpeg', ['-v', 'error', '-xerror', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'framecrc', '-'], { timeoutMs: 60_000 });
+  const r = await exec('ffmpeg', ['-v', 'error', '-xerror', '-i', file, '-map', '0:v:0', '-f', 'framecrc', '-'], { timeoutMs: 3 * 60_000 });
   if (r.code === 127) return; // no ffmpeg: publishing the video says so
   // One line per picture, after the header lines that start with "#".
   if (r.code === 0 && r.stdout.split('\n').some((l) => l && !l.startsWith('#'))) return;

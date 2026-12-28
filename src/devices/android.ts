@@ -207,7 +207,8 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
     /** Another app's screen, such as a permission question or a sign-in, sits on top of the app that asked for it, in the same task: the one at the bottom counts as open. */
     async frontApp(deviceId) {
       const activities = await adbRun(['-s', deviceId, 'shell', 'dumpsys', 'activity', 'activities']);
-      const top = /topResumedActivity=ActivityRecord\{\S+ u\d+ ([^/\s]+)\/\S+ (t\d+)/.exec(activities);
+      // Older versions of Android name it differently.
+      const top = /(?:topResumedActivity=|ResumedActivity: )ActivityRecord\{\S+ u\d+ ([^/\s]+)\/\S+ (t\d+)/.exec(activities);
       if (!top) return undefined;
       const [, front, task] = top;
       // Listed from the top of each task down.

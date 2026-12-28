@@ -102,8 +102,8 @@ export interface DeviceProvider {
   /** Variables that let `run` build in `worktree` only what this device needs. */
   buildEnv?(deviceId: string, worktree: string): Promise<Record<string, string>>;
   openUrl(deviceId: string, url: string): Promise<void>;
-  /** The id of the app that is open, or undefined when none is. Asked right after `run`, before filming. */
-  frontApp?(deviceId: string): Promise<string | undefined>;
+  /** The id of the app that `run`, started at `since` (in milliseconds), opened; undefined when none is open. */
+  frontApp?(deviceId: string, since: number): Promise<string | undefined>;
   record(deviceId: string, file: string): Promise<Recording>;
   /** Puts back what `prepare` changed (dark mode, text size, a device it booted). */
   release?(): Promise<void>;

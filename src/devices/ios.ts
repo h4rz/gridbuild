@@ -148,15 +148,16 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       await simctl(['openurl', deviceId, url], 30_000);
     },
 
-    /** Apps on a simulator run as this Mac's own processes: the one the build just opened started last. */
-    async frontApp(deviceId) {
+    /** Apps on a simulator run as this Mac's own processes. One that ran before the build is some other app, still there in the background. */
+    async frontApp(deviceId, since) {
       const r = await exec('xcrun', ['simctl', 'spawn', deviceId, 'launchctl', 'list'], { timeoutMs: 30_000 });
       if (r.code !== 0) throw new Error(`\`xcrun simctl spawn\` failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr)}`);
       const apps = new Map([...r.stdout.matchAll(/^(\d+)\s+\S+\s+UIKitApplication:([^[\s]+)/gm)]
         .filter(([, , id]) => !id.startsWith('com.apple.') && !id.endsWith('.xctrunner')).map(([, pid, id]) => [pid, id]));
       if (!apps.size) return undefined;
       const ps = await exec('ps', ['-o', 'pid=,lstart=', '-p', [...apps.keys()].join(',')], { timeoutMs: 15_000, env: { LC_ALL: 'C' } });
-      const started = ps.stdout.trim().split('\n').map((l) => /^\s*(\d+)\s+(.+)$/.exec(l)).filter((m) => m !== null).map(([, pid, at]) => ({ pid, at: Date.parse(at) }));
+      const started = ps.stdout.trim().split('\n').map((l) => /^\s*(\d+)\s+(.+)$/.exec(l)).filter((m) => m !== null).map(([, pid, at]) => ({ pid, at: Date.parse(at) }))
+        .filter((p) => p.at >= since - 1000); // ps gives whole seconds
       const last = started.sort((a, b) => b.at - a.at)[0];
       return last && apps.get(last.pid);
     },

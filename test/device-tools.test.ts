@@ -47,6 +47,10 @@ test('filming prompt: agent-device drives the app, Argent looks behind the scree
   for (const part of ['argent run describe --udid DEV-1', 'argent run gesture-tap --udid DEV-1', 'not pixels', 'argent run view-network-logs']) assert.ok(argent.includes(part), part);
   assert.ok(!argent.includes('agent-device'));
 
+  // A repo's skills must not say the recording is already running.
+  const skills = drivePrompt({ task, deviceName: 'X', platform: 'ios', deviceId: 'D', phase: 'before', seconds: 90, startFilming: 'film-now', skills: [{ name: 'run', path: 'x', description: '' }] });
+  assert.ok(!/being recorded|relaunch/.test(skills.slice(skills.indexOf("The repo's skills"))));
+
   const none = prompt('ios', false, false);
   assert.ok(none.includes('xcrun simctl io DEV-1 screenshot') && none.includes('idb or Maestro'));
   assert.ok(prompt('android', false, false).includes('adb -s DEV-1 shell input tap'));
@@ -104,6 +108,15 @@ test('device tools: stopping Gridbuild ends the agent-device sessions still open
   exec.calls.length = 0;
   await endOpenDeviceSessions(exec);
   assert.equal(exec.calls.length, 0, 'each session is ended once');
+});
+
+test('device tools: Ctrl-C while a session is ending still closes it', async () => {
+  const tools = { agentDevice: true, argent: false };
+  const stopped = fakeExec(() => ({}));
+  const exec = fakeExec(async (_cmd, args) => { if (args[0] === 'events') await endOpenDeviceSessions(stopped); return {}; });
+  const { session } = await startDeviceSession(exec, tools, { stateDir: tempDir(), name: 'a', platform: 'android', deviceId: 'emulator-5554' });
+  await endDeviceSession(exec, tools, session, { activity: fileActivity(tempDir()), task: 't', step: 's' });
+  assert.deepEqual(stopped.calls.map((c) => c.args), [['close']]);
 });
 
 test('device tools: with two devices at once, a command that names neither is refused', async () => {

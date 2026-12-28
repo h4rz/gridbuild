@@ -60,7 +60,7 @@ function skillsSection(skills: RepoSkill[] | undefined, filming = false): string
   return [
     "## The repo's skills (use them first)",
     filming
-      ? "The repo ships these skills for coding agents. If one covers how to move through or check this app, read its SKILL.md and follow it for that. The app is already built, open and being recorded by Gridbuild: don't build, install, relaunch or record anything yourself. Where a skill needs a tool you don't have, use the Tools below instead of stopping."
+      ? "The repo ships these skills for coding agents. If one covers how to move through or check this app, read its SKILL.md and follow it for that. The app is already built and open, and Gridbuild records it: don't build or install anything, and start the recording only as described above. Where a skill needs a tool you don't have, use the Tools below instead of stopping."
       : "The repo ships these skills for coding agents. Before a step one of them covers (such as building, running or testing the app), read its SKILL.md and follow it. Gridbuild's instructions here are the fallback: use them for steps no skill covers, or where a skill needs a tool this session doesn't have, instead of stopping. Gridbuild films the app and opens the pull request itself, so skip a skill's steps for recording, uploading or opening pull requests.",
     ...skills.map((k) => `- \`${k.name}\` (${k.path})${k.description ? `: ${k.description}` : ''}`),
   ].join('\n');
@@ -228,15 +228,19 @@ export function drivePrompt(o: {
   tools?: DeviceTools;
   /** The command that starts the recording, once the app is past its first screens. */
   startFilming: string;
+  /** Why no app is open. */
+  problem?: string;
   skills?: RepoSkill[];
 }): string {
   const tools = driveTools(o.platform, o.deviceId, o.tools ?? NO_DEVICE_TOOLS);
-  const open = `The app is already open${o.deepLink ? ` at ${o.deepLink}` : ''}.`;
+  const open = o.problem
+    ? `No app is open: ${o.problem}. If that is what the task is about, start the recording, then open the app to show it. If not, stop and say so.`
+    : `The app is already open${o.deepLink ? ` at ${o.deepLink}` : ''}.`;
   return [
     `You are filming the app on the ${o.deviceName} (${o.deviceId}) ${o.phase === 'before' ? 'before' : 'after'} the fix for the task below. ${open} Nothing is recorded yet.`,
     [
       '## Your job',
-      `1. Get the app ready, in at most ${READY_SECONDS / 60} minutes: wait for its launch screen to go, and get past anything in front of the app itself, such as a welcome tour, an age check, a sign-in or a permission question. Stop where the task starts, and don't show the problem yet. If the task is about one of these first screens, don't go past it: start the recording there, and restart the app while it records if the problem shows only at launch. If the app crashed, stays on its launch screen, or you can't get past something, don't start the recording: stop and say what is on screen.`,
+      `1. Get the app ready, in at most ${READY_SECONDS / 60} minutes: wait for its launch screen to go, and get past anything in front of the app itself, such as a welcome tour, an age check, a sign-in or a permission question. Stop where the task starts, and don't show the problem yet. If the task is about one of these first screens, don't go past it: start the recording there, and restart the app while it records if the problem shows only at launch. If something the task isn't about is in the way (a crash, a launch screen that stays, a sign-in you can't do), don't start the recording: stop and say what is on screen.`,
       `2. Start the recording: \`${o.startFilming}\`. It returns once the device records.`,
       `3. Within ${o.seconds} seconds, go to the screen where this task shows and ${o.phase === 'before' ? 'show the problem' : 'show that it is fixed'}. Then stop. Move at a pace a person watching can follow.`,
     ].join('\n'),
@@ -245,7 +249,7 @@ export function drivePrompt(o: {
     ['## Tools', ...tools].join('\n'),
     ...(o.skills?.length ? [skillsSection(o.skills, true)] : []),
     ...(o.lessons?.trim() ? [notesSection(o.lessons)] : []),
-    '## Rules\n- Do not edit, create or delete any files in this repo.\n- If you cannot reach the screen in time, stop and say what got in the way.\n- Answer `shown: false` unless the video really shows it.\n- List the steps you took on the device. Never write down a password, a code or anything else secret you typed.' +
+    '## Rules\n- Do not edit, create or delete any files in this repo.\n- If you cannot reach the screen in time, stop and say what got in the way.\n- Answer `shown: false` unless the video really shows it.\n- List the steps you took on the device. Your answer may be published: say "signed in", never the email, name, password or code you used.' +
       (o.phase === 'before'
         ? '\n- Say whether you reproduced the problem. If you reached the screen and followed the task but the problem did not happen, answer `reproduced: false` with the reason.'
         : '\n- Say whether the problem still happened. If you reached the screen, followed the task and it still happened, answer `reproduced: true` with what went wrong. If something stopped you from trying, leave `reproduced` out.') +
