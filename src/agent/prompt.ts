@@ -236,7 +236,7 @@ export function drivePrompt(o: {
     `You are filming the app on the ${o.deviceName} (${o.deviceId}) ${o.phase === 'before' ? 'before' : 'after'} the fix for the task below. ${open} Nothing is recorded yet.`,
     [
       '## Your job',
-      `1. Get the app ready, in at most ${READY_SECONDS / 60} minutes: wait for its launch screen to go, and get past anything in front of the app itself, such as a welcome tour, an age check, a sign-in or a permission question. Stop where the task starts, and don't show the problem yet. If the app crashed, stays on its launch screen, or you can't get past something, don't start the recording: stop and say what is on screen.`,
+      `1. Get the app ready, in at most ${READY_SECONDS / 60} minutes: wait for its launch screen to go, and get past anything in front of the app itself, such as a welcome tour, an age check, a sign-in or a permission question. Stop where the task starts, and don't show the problem yet. If the task is about one of these first screens, don't go past it: start the recording there, and restart the app while it records if the problem shows only at launch. If the app crashed, stays on its launch screen, or you can't get past something, don't start the recording: stop and say what is on screen.`,
       `2. Start the recording: \`${o.startFilming}\`. It returns once the device records.`,
       `3. Within ${o.seconds} seconds, go to the screen where this task shows and ${o.phase === 'before' ? 'show the problem' : 'show that it is fixed'}. Then stop. Move at a pace a person watching can follow.`,
     ].join('\n'),
@@ -280,7 +280,7 @@ function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, fix
       `- Tap, type and read the screen with agent-device. ${pick ? `Add \`${pick.trim()}\` to every command: it picks this device and your session.` : 'It already knows this device and your session.'} Never add \`--session\`, \`--platform\`, \`--udid\` or \`--serial\`.`,
       fixing
         ? `- The build opens the app: after each build, run \`agent-device open <app id>${pick}\`, which lists what is on screen as @refs. If you don't know the app's id, \`agent-device apps${pick}\` lists them.`
-        : '- Start with `agent-device snapshot -i`, which lists what is on screen as @refs. Once you record, never restart the app.',
+        : '- Start with `agent-device snapshot -i`, which lists what is on screen as @refs. Once you record, don\'t restart the app, unless the task is about how it starts: then `agent-device open <app id> --relaunch`.',
       '- Then act with `press @e12 --settle`, `fill @e12 "text" --settle`, `scroll down --settle` and `back --settle`, and run `snapshot -i` when you need fresh refs: after an action, only the refs its own output printed still work. You can also act by name: `press \'role=button label="Save"\' --settle`. Don\'t run `close`; Gridbuild ends the session.',
       '- Never use `sleep`. `--settle` already waits until the screen is still. For something slower, wait for what you expect to see: `agent-device wait text "Saved" 15000`, `agent-device wait absent \'label="Loading"\' 15000`, or `agent-device wait stable`.',
       '- `agent-device help <command>` gives the exact form of a command; `agent-device help debugging` shows how to read the app\'s logs and network requests.',

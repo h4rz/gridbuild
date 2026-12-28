@@ -30,7 +30,7 @@ test('device tools: found by their --version, and described by what each is for'
 
 test('filming prompt: agent-device drives the app, Argent looks behind the screen, else simctl or adb', () => {
   const ad = prompt('ios', true, false);
-  for (const part of ['It already knows this device and your session', 'Start with `agent-device snapshot -i`', 'Once you record, never restart the app', 'Never use `sleep`', 'agent-device wait text', 'press @e12 --settle', 'agent-device help <command>']) assert.ok(ad.includes(part), part);
+  for (const part of ['It already knows this device and your session', 'Start with `agent-device snapshot -i`', 'If the task is about one of these first screens, don\'t go past it', 'unless the task is about how it starts', 'Never use `sleep`', 'agent-device wait text', 'press @e12 --settle', 'agent-device help <command>']) assert.ok(ad.includes(part), part);
   assert.ok(!ad.includes('idb or Maestro') && !ad.includes('argent'));
 
   // With two devices at once, each command names one.
