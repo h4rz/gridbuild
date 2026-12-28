@@ -67,7 +67,7 @@ Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --base-branch <name>     Where pull requests go (default: the repo's own)
   --deep-link <url>        Opens the app on the right screen
   --retries <n>            Tries again when the fix doesn't work on the device (default: 3)
-  --install <list>         What it may install: git, gh, claude, codex, agent-device, argent,
+  --install <list>         What it may install: gh, claude, codex, agent-device, argent,
                            ios-simulator, or none
   --telemetry              Send anonymous usage counts from this machine; --no-telemetry says no
   -y, --yes                Ask nothing: take the default for the rest, installs included
@@ -311,6 +311,10 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
   try {
     switch (command) {
       case 'init':
+        if (rest.length) {
+          err(`init takes no "${rest[0]}". Nothing was changed. If it is part of an answer with spaces, put quotes around the answer.`);
+          return 2;
+        }
         return await init(repoDir, !!values.yes, readAnswers(values), usage.off ? false : values.telemetry);
       case 'doctor': {
         if (!values.json) out(`Gridbuild doctor (${repoDir})\n`);

@@ -19,7 +19,7 @@ Gridbuild is free and open source (MIT). Everything here runs on your own machin
 
 ## Quick start
 
-You need Node 24 or newer.
+You need Node 24.2 or newer.
 
 ```sh
 npm install -g --install-links --allow-git=all github:h4rz/gridbuild
@@ -264,7 +264,7 @@ You need a JDK 17 or newer, the Android SDK (platform-tools, emulator, build too
 
 ## Requirements
 
-- Node 24 or newer
+- Node 24.2 or newer
 - A Mac with Xcode and the iOS Simulator (or Linux, for [Android only](#linux-android-only))
 - Android Studio with an emulator, for Android apps
 - [Claude Code](https://code.claude.com/docs) or the [Codex CLI](https://developers.openai.com/codex), signed in with your own account

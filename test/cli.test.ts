@@ -109,12 +109,15 @@ test('cli: init with no one at the terminal says which answers are missing and c
     [['--platforms', 'web'], /--platforms takes ios, android/],
     [['--platforms', 'android', '--ios-run', 'x'], /--platforms leaves out ios/],
     [['--retries', 'two'], /--retries must be a whole number/],
-    [['--install', 'xcode'], /--install takes git, gh/],
+    [['--install', 'xcode'], /--install takes gh, claude/],
   ] as [string[], RegExp][]) {
     const r = await cli(['init', ...args], repo);
     assert.equal(r.code, 1, args.join(' '));
     assert.match(r.stderr, why);
   }
+  assert.equal(existsSync(file), false);
+  const extra = await cli(['init', '--agent', 'claude', '--platforms', 'android', '--android-run', 'x', '--telemetry', 'false'], repo);
+  assert.equal(extra.code, 2, 'must not read "--telemetry false" as yes');
   assert.equal(existsSync(file), false);
   const misplaced = await cli(['status', '--agent', 'codex'], repo);
   assert.equal(misplaced.code, 2);
@@ -164,6 +167,10 @@ test('cli and doctor: refuse a github.repo that is not origin', async () => {
   const once = await run(process.execPath, [CLI, 'once', '42', '--repo', repo], { timeoutMs: 30_000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(once.code, 1);
   assert.match(once.stderr, /"github\.repo" is upstream\/app, but origin is github\.com\/me\/app, which is neither that repo nor your fork of it/);
+  await gitIn(repo, 'remote', 'set-url', 'origin', 'https://s3cr3t-token@git.example.com/me/app.git');
+  const elsewhere = (await doctor({ repoDir: repo, exec: gitAndFakes(() => ({ code: 127 })), devices: [] })).find((r) => r.id === 'github-repo');
+  assert.match(elsewhere?.fix ?? '', /origin is not a GitHub repo/);
+  await gitIn(repo, 'remote', 'set-url', 'origin', 'git@github.com:me/app.git');
   const notFork = gitAndFakes((cmd, args) => (cmd === 'gh' && args[1] === 'repos/me/app' ? { stdout: '\n' } : { code: 127 }));
   const results = await doctor({ repoDir: repo, exec: notFork, devices: [] });
   const check = results.find((r) => r.name === 'GitHub repo');

@@ -1,7 +1,7 @@
 // `gridbuild init`: asks first, installs only what is ticked, signs in only the chosen coding agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultAsk, settleUsageCounts, setup, type Ask, type Item } from '../src/setup.ts';
 import { savedAnswer } from '../src/telemetry.ts';
@@ -115,6 +115,17 @@ test('init: with every answer given it asks nothing, installs only what was name
     agent: { provider: 'codex' },
     proof: { seconds: 90, deepLink: 'app://home', retries: 0, ios: { run: 'make ios' } },
   });
+});
+
+test('init: on Linux, --platforms android is kept in a repo that has only an ios folder', async () => {
+  const repo = tempDir();
+  mkdirSync(join(repo, 'ios'));
+  const { exec, terminal } = machine();
+  await setup({
+    repoDir: repo, exec, terminal, ask: scripted([]), interactive: false, write: () => {}, platform: 'linux', env: {}, devices: devices(),
+    answers: { provider: 'claude', platforms: ['android'], androidRun: 'make android', install: [] },
+  });
+  assert.deepEqual(JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8')).proof.android, { run: 'make android' });
 });
 
 test('init: usage counts are asked about once, off unless the answer is yes, and a flag changes the answer', async () => {

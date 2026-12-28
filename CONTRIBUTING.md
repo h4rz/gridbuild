@@ -4,7 +4,7 @@ Bug fixes, tests and clearer docs are welcome. For a new feature or a bigger cha
 
 ## Set up
 
-You need Node 24 or newer and git. There is nothing to install.
+You need Node 24.2 or newer and git. There is nothing to install.
 
 ```sh
 git clone https://github.com/<you>/gridbuild.git   # your fork

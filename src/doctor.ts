@@ -117,7 +117,7 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
   const checks: { id: string; name: string; check: () => Promise<Finding> }[] = [
     { id: 'node', name: 'Node.js', check: async () => {
       const major = Number(process.versions.node.split('.')[0]);
-      return major >= 24 ? { status: 'ok', detail: process.versions.node } : { status: 'problem', detail: `${process.versions.node} is too old`, fix: 'Install Node 24 or newer.' };
+      return major >= 24 ? { status: 'ok', detail: process.versions.node } : { status: 'problem', detail: `${process.versions.node} is too old`, fix: 'Install Node 24.2 or newer.' };
     } },
 
     { id: 'git', name: 'git', check: async () => {
@@ -255,9 +255,9 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
       { id: 'java', name: 'Java', check: async (): Promise<Finding> => {
         const wanted = !config || !!config.proof.android;
         const v = await exec('java', ['-version'], { timeoutMs: 15_000 });
-        // `java -version` prints to stderr.
+        // `java -version` prints to stderr, after the JAVA_TOOL_OPTIONS it picked up, which can hold a password.
         return v.code === 0
-          ? { status: 'ok', detail: firstLine(v.stderr || v.stdout) }
+          ? { status: 'ok', detail: (v.stderr || v.stdout).split('\n').find((l) => / version /.test(l) && !l.startsWith('Picked up ')) ?? 'installed' }
           : { status: wanted ? 'problem' : 'warn', detail: 'not found', fix: 'Android builds need a JDK 17 or newer, for example `sudo apt install openjdk-17-jdk`.' };
       } },
       { id: 'android-build-tools', name: 'Android build tools', check: async (): Promise<Finding> => {

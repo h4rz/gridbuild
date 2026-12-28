@@ -118,7 +118,7 @@ test('linux: doctor checks adb, the emulator, an AVD, /dev/kvm, Java and build t
   const { dir, kvm } = sdk();
   const exec = gitAndFakes((cmd, args) => {
     if (cmd === 'gh' && args[0] === 'auth') return { code: 1, stderr: 'not logged in' };
-    if (cmd === 'java') return { stderr: 'openjdk version "17.0.12" 2024-07-16\n' };
+    if (cmd === 'java') return { stderr: 'Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=hunter2\nopenjdk version "17.0.12" 2024-07-16\n' };
     if (cmd.endsWith('/adb')) return { stdout: 'Android Debug Bridge version 1.0.41\n' };
     if (cmd.endsWith('/emulator')) return { stdout: 'Pixel_9\n' };
     if (cmd === 'gh' || cmd === 'claude') return { stdout: `${cmd} 1.0.0\n` };
@@ -137,7 +137,7 @@ test('linux: doctor checks adb, the emulator, an AVD, /dev/kvm, Java and build t
   assert.match(by['Device tools'].detail, /on Android the AI engineer taps at screen positions with adb/);
   assert.match(by['Device tools'].fix ?? '', /Install agent-device/);
   assert.equal(by['Android Emulator'].status, 'ok');
-  assert.match(by.Java.detail, /openjdk version "17/);
+  assert.match(by.Java.detail, /^openjdk version "17/);
   assert.equal(by['Android build tools'].status, 'ok');
   assert.ok(!formatDoctor(results).includes('✗ iOS'), 'iOS never counts as a problem on Linux');
   assert.deepEqual(exec.calls.filter((c) => ['xcrun', 'idb', 'maestro', 'xcode-select'].includes(c.cmd)), []);

@@ -29,7 +29,7 @@ export interface Item {
   ticked: boolean;
 }
 
-const INSTALLABLE = ['git', 'gh', 'claude', 'codex', 'agent-device', 'argent', 'ios-simulator'];
+const INSTALLABLE = ['gh', 'claude', 'codex', 'agent-device', 'argent', 'ios-simulator'];
 
 /** The options of `gridbuild init` that answer its questions, for `parseArgs`. */
 export const ANSWER_OPTIONS = {
@@ -365,13 +365,10 @@ export async function setup(o: SetupOptions): Promise<void> {
   }
 
   // Which platforms to film.
-  let ios = mac && (existing ? !!existing.proof.ios || !existing.proof.android : repo.ios || !repo.android);
-  let android = existing ? !!existing.proof.android || !existing.proof.ios : repo.android || !repo.ios;
+  let ios = mac && (a.platforms?.includes('ios') ?? (existing ? !!existing.proof.ios || !existing.proof.android : repo.ios || !repo.android));
+  let android = a.platforms?.includes('android') ?? (existing ? !!existing.proof.android || !existing.proof.ios : repo.android || !repo.ios);
   if (!mac) write('\nThis machine films Android only: iOS needs a Mac.');
-  else if (a.platforms) {
-    ios = a.platforms.includes('ios');
-    android = a.platforms.includes('android');
-  } else if (!existing) {
+  else if (!existing && !a.platforms) {
     const options = ['iOS and Android', 'iOS only', 'Android only'];
     const choice = await ask.choose('\nWhich devices should it film on?', options, ios && android ? 0 : ios ? 1 : 2);
     ios = choice !== 2;
@@ -397,7 +394,7 @@ export async function setup(o: SetupOptions): Promise<void> {
     for (const item of picked) {
       write(`\nInstalling ${item.name}: ${item.show}`);
       ask.pause?.();
-      const code = await o.terminal(item.command[0], [...item.command.slice(1), ...(item.id === 'argent' && !o.interactive ? ['--yes'] : [])], { noInput: !o.interactive });
+      const code = await o.terminal(item.command[0], [...item.command.slice(1), ...(item.id === 'argent' && !o.interactive ? ['--yes', '--no-allowlist'] : [])], { noInput: !o.interactive });
       if (code !== 0) write(`That didn't finish (exit code ${code}). You can run it yourself: ${item.show}`);
       else if (item.command[0] === 'xcode-select') write("Finish Apple's installer window, then run `gridbuild init` again.");
     }
