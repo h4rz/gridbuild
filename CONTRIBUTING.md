@@ -23,7 +23,7 @@ The tests use stand-ins for every outside tool, so you need no accounts, simulat
 4. Run `npm test` and `npm run dry-run`.
 5. Open a pull request and fill in the template.
 
-GitHub runs the same checks on Linux and macOS. They must pass before a pull request can be merged. If it's your first one here, the checks wait until a maintainer starts them.
+GitHub runs the same checks on Linux. They must pass before a pull request can be merged. A maintainer also runs the tests on a Mac before merging. If it's your first one here, the checks wait until a maintainer starts them.
 
 ## House rules
 
