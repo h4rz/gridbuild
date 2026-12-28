@@ -79,7 +79,7 @@ export function readAnswers(v: { [K in keyof typeof ANSWER_OPTIONS]?: string | b
   if (platforms?.includes('ios') && !mac) throw new ConfigError(`--platforms can't include ios on this machine: ${IOS_NEEDS_MAC}`);
   const run = { ios: text('ios-run'), android: text('android-run') };
   for (const p of ['ios', 'android'] as const) {
-    if (run[p] && platforms && !platforms.includes(p)) throw new ConfigError(`--${p}-run is set, but --platforms leaves out ${p}`);
+    if (run[p] && !platforms?.includes(p)) throw new ConfigError(`--${p}-run needs --platforms to include ${p}`);
   }
   const retries = text('retries');
   if (retries && !/^\d+$/.test(retries)) throw new ConfigError(`--retries must be a whole number, 0 or more, not "${retries}"`);
@@ -97,10 +97,10 @@ export function readAnswers(v: { [K in keyof typeof ANSWER_OPTIONS]?: string | b
 }
 
 /** The flags that are still needed when no one is there to ask, one line each. Installs and changes nothing. */
-export async function missingAnswers(exec: Exec, repoDir: string, a: Answers, mac = isMac()): Promise<string[]> {
+export async function missingAnswers(exec: Exec, repoDir: string, a: Answers): Promise<string[]> {
   if (existsSync(join(repoDir, CONFIG_FILE))) return [];
   const { expo } = await readRepo(exec, repoDir);
-  const platforms = a.platforms ?? (mac ? [] : ['android']);
+  const platforms = a.platforms ?? [];
   const missing: string[] = [];
   if (!a.provider) missing.push('--agent claude|codex: the coding agent the AI engineer runs on, on your own account');
   if (!platforms.length) missing.push('--platforms ios,android: the devices to film on (one or both)');

@@ -99,7 +99,7 @@ test('cli: init with no one at the terminal says which answers are missing and c
   const none = await cli(['init'], repo);
   assert.equal(none.code, 2);
   assert.match(none.stderr, /--agent claude\|codex:/);
-  if (isMac()) assert.match(none.stderr, /--platforms ios,android:/);
+  assert.match(none.stderr, /--platforms ios,android:/);
   const noRun = await cli(['init', '--agent', 'codex', '--platforms', 'android'], repo);
   assert.equal(noRun.code, 2);
   assert.match(noRun.stderr, /--android-run '<command>'/);
@@ -107,7 +107,8 @@ test('cli: init with no one at the terminal says which answers are missing and c
   for (const [args, why] of [
     [['--agent', 'gemini'], /--agent must be claude or codex/],
     [['--platforms', 'web'], /--platforms takes ios, android/],
-    [['--platforms', 'android', '--ios-run', 'x'], /--platforms leaves out ios/],
+    [['--platforms', 'android', '--ios-run', 'x'], /--ios-run needs --platforms to include ios/],
+    [['--yes', '--android-run', 'x'], /--android-run needs --platforms to include android/],
     [['--retries', 'two'], /--retries must be a whole number/],
     [['--install', 'xcode'], /--install takes gh, claude/],
   ] as [string[], RegExp][]) {
