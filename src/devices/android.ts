@@ -204,26 +204,44 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       await adbRun(['-s', deviceId, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url]);
     },
 
+    /** Another app's screen, such as a permission question or a sign-in, sits on top of the app that asked for it, in the same task: the one at the bottom counts as open. */
+    async frontApp(deviceId) {
+      const activities = await adbRun(['-s', deviceId, 'shell', 'dumpsys', 'activity', 'activities']);
+      // Older versions of Android name it differently.
+      const top = /(?:topResumedActivity=|ResumedActivity: )ActivityRecord\{\S+ u\d+ ([^/\s]+)\/\S+ (t\d+)/.exec(activities);
+      if (!top) return undefined;
+      const [, front, task] = top;
+      // Listed from the top of each task down.
+      const app = [...activities.matchAll(/Hist\s+#\d+: ActivityRecord\{\S+ u\d+ ([^/\s]+)\/\S+ (t\d+)/g)].findLast((m) => m[2] === task)?.[1] ?? front;
+      const home = await adbRun(['-s', deviceId, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.HOME']);
+      return home.includes(`${app}/`) ? undefined : app;
+    },
+
     async record(deviceId, file) {
       const remote = `/sdcard/gridbuild-${Date.now()}.mp4`;
       // The shell prints its PID, then becomes screenrecord, so stop() ends only this recording.
       const proc = startProc(adb, ['-s', deviceId, 'shell', `echo $$; exec screenrecord --time-limit ${RECORD_LIMIT_SECONDS} ${remote}`], {
         timeoutMs: (RECORD_LIMIT_SECONDS + 30) * 1000,
       });
+      let ended = false;
+      void proc.done.then(() => { ended = true; });
       let pid: string | undefined;
       for (let waited = 0; waited < 5000 && !pid; waited += 250) {
         pid = /^\s*(\d+)\s*$/m.exec(proc.output())?.[1];
         if (!pid) await sleep(250);
       }
       await sleep(1000);
+      if (ended) throw new Error(`Android recording failed: ${proc.output().split('\n').map((l) => l.trim()).filter((l) => l && l !== pid).pop() ?? 'screenrecord stopped at once'}`);
       return {
         async stop() {
+          const early = ended;
           if (pid) await exec(adb, ['-s', deviceId, 'shell', 'kill', '-INT', pid], { timeoutMs: 10_000 });
           await Promise.race([proc.done, sleep(10_000)]);
           await proc.stop('SIGINT', 5000);
           await sleep(1000); // let the device finish writing the file
           await adbRun(['-s', deviceId, 'pull', remote, file], 120_000);
           await exec(adb, ['-s', deviceId, 'shell', 'rm', '-f', remote], { timeoutMs: 10_000 });
+          if (early) throw new Error(`Android stopped recording before the filming was done (it never records longer than ${RECORD_LIMIT_SECONDS / 60} minutes)`);
         },
       };
     },

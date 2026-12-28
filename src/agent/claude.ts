@@ -80,7 +80,7 @@ export function claudeAgent(opts: ClaudeOptions, exec: Exec = run): Agent {
       if (job.schema) args.push('--json-schema', JSON.stringify(job.schema));
       if (job.maxUsd !== undefined) args.push('--max-budget-usd', String(Math.max(0.01, Math.floor(job.maxUsd * 100) / 100)));
       args.push(...opts.args);
-      const env = agentEnv(opts.env ?? [], process.env, opts.stateDir);
+      const env = { ...agentEnv(opts.env ?? [], process.env, opts.stateDir), ...job.env };
       if (!opts.env?.includes(CONNECTORS_ENV)) env[CONNECTORS_ENV] = 'false';
       const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true });
       const out = parseClaudeOutput(r.stdout);

@@ -8,7 +8,7 @@ import { loadConfig, PUBLIC_REPO_DEFAULTS, type Config } from './config.ts';
 import { firstLine, run, type Exec } from './exec.ts';
 import { androidEmulator, androidSdkDir, buildToolsProblem } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
-import { describeDeviceTools, findDeviceTools } from './devices/tools.ts';
+import { describeDeviceTools, findDeviceTools, MIN_AGENT_DEVICE } from './devices/tools.ts';
 import { fileLessons, LEGACY_LESSONS_PATH } from './lessons.ts';
 import { IOS_NEEDS_MAC, isLinux, isMac } from './platform.ts';
 import { redact } from './redact.ts';
@@ -217,6 +217,7 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
       if (tools.agentDevice) {
         return { status: 'ok', detail: describeDeviceTools(tools), ...(tools.argent ? {} : { fix: 'For a React Native app, add Argent (`npx argent@latest init`) to also see its components, console logs and requests.' }) };
       }
+      if (tools.oldAgentDevice) return { status: 'warn', detail: `agent-device ${tools.oldAgentDevice} is too old to use: Gridbuild needs ${MIN_AGENT_DEVICE} or newer`, fix: 'Update it: `npm install -g agent-device@latest`.' };
       const fix = 'Install agent-device (`npm install -g agent-device`) so the AI engineer taps and types by what is on screen.';
       if (tools.argent) return { status: 'ok', detail: describeDeviceTools(tools) };
       if (ios) {

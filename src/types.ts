@@ -102,6 +102,8 @@ export interface DeviceProvider {
   /** Variables that let `run` build in `worktree` only what this device needs. */
   buildEnv?(deviceId: string, worktree: string): Promise<Record<string, string>>;
   openUrl(deviceId: string, url: string): Promise<void>;
+  /** The id of the app that `run`, started at `since` (in milliseconds), opened; undefined when none is open. */
+  frontApp?(deviceId: string, since: number): Promise<string | undefined>;
   record(deviceId: string, file: string): Promise<Recording>;
   /** Puts back what `prepare` changed (dark mode, text size, a device it booted). */
   release?(): Promise<void>;
@@ -115,6 +117,8 @@ export interface AgentJob {
   schema?: object;
   /** The model for this job, overriding the agent's own (the plan step can use a stronger one). */
   model?: string;
+  /** Extra environment variables, such as the device agent-device is held to. */
+  env?: Record<string, string>;
   /** Stop the run once it has cost this many US dollars, where the coding agent can (Claude Code can). */
   maxUsd?: number;
 }

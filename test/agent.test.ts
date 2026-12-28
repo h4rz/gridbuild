@@ -132,9 +132,9 @@ test('prompt: includes the task, CONTRIBUTING.md, CLAUDE.md, AGENTS.md once, and
 });
 
 test('prompt: the drive prompt names the device, phase, time limit and deep link', () => {
-  const p = drivePrompt({ task, deviceName: 'Android Emulator', platform: 'android', deviceId: 'emulator-5554', phase: 'after', seconds: 60, deepLink: 'app://settings' });
-  for (const part of ['emulator-5554', 'after the fix', 'within 60 seconds', 'app://settings', 'input tap', 'Do not edit']) assert.ok(p.includes(part), part);
+  const p = drivePrompt({ task, deviceName: 'Android Emulator', platform: 'android', deviceId: 'emulator-5554', phase: 'after', seconds: 60, startFilming: 'film-now', deepLink: 'app://settings' });
+  for (const part of ['emulator-5554', 'after the fix', 'Within 60 seconds', 'Start the recording: `film-now`', 'app://settings', 'input tap', 'Do not edit']) assert.ok(p.includes(part), part);
   assert.ok(!p.includes('## Lessons'), 'no lessons section when there are none');
-  const withLessons = drivePrompt({ task, deviceName: 'iOS Simulator', platform: 'ios', deviceId: 'X', phase: 'before', seconds: 60, lessons: '- Tap with agent-device.' });
+  const withLessons = drivePrompt({ task, deviceName: 'iOS Simulator', platform: 'ios', deviceId: 'X', phase: 'before', seconds: 60, startFilming: 'film-now', lessons: '- Tap with agent-device.' });
   assert.ok(withLessons.includes("## Gridbuild's notes (tips about how Gridbuild works") && withLessons.includes('Tap with agent-device.'));
 });

@@ -104,7 +104,7 @@ export function codexAgent(opts: CodexOptions, exec: Exec = run): Agent {
           args.push('--output-schema', join(dir, 'schema.json'));
         }
         args.push(...opts.args, '-');
-        const env = agentEnv([...(opts.env ?? []), 'CODEX_HOME'], process.env, opts.stateDir);
+        const env = { ...agentEnv([...(opts.env ?? []), 'CODEX_HOME'], process.env, opts.stateDir), ...job.env };
         // `codex exec` reads an API key from CODEX_API_KEY.
         if (!env.CODEX_API_KEY && env.OPENAI_API_KEY) env.CODEX_API_KEY = env.OPENAI_API_KEY;
         const began = Date.now();
