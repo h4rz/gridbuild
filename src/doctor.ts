@@ -211,6 +211,7 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
       if (tools.agentDevice) {
         return { name, status: 'ok', detail: tools.argent ? describeDeviceTools(tools) : `${describeDeviceTools(tools)}. For a React Native app, add Argent (\`npx argent@latest init\`) to also see its components, console logs and requests.` };
       }
+      if (tools.oldAgentDevice) return { name, status: 'warn', detail: `${describeDeviceTools(tools)}.` };
       const install = 'Install agent-device (`npm install -g agent-device`) so the AI engineer taps and types by what is on screen';
       if (tools.argent) return { name, status: 'ok', detail: describeDeviceTools(tools) };
       if (ios) {

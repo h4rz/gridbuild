@@ -15,7 +15,7 @@ import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
 import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks.ts';
 import { toClip, videoLink } from './proof/clip.ts';
-import { deviceSession, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
+import { deviceSession, devicesEnv, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, startDeviceSession, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
@@ -202,9 +202,10 @@ async function fixDevices(d: RunnerDeps, task: Task, step: string, worktree: str
     if (!setup || device.unsupported) continue;
     try {
       const id = await device.prepare();
-      const session = deviceSession(basename(d.config.stateDir), task.id, `${step}-${device.platform}`);
-      const warm = await warmUpDeviceTools(d.exec, d.deviceTools ?? NO_DEVICE_TOOLS, device.platform, id, session);
-      if (warm) await d.activity.log('device.tools', { task: task.id, step, problem: warm });
+      const { session, problem } = await startDeviceSession(d.exec, d.deviceTools ?? NO_DEVICE_TOOLS, {
+        stateDir: d.config.stateDir, name: deviceSession(basename(d.config.stateDir), task.id, `${step}-${device.platform}`), platform: device.platform, deviceId: id,
+      });
+      if (problem) await d.activity.log('device.tools', { task: task.id, step, problem });
       devices.push({ name: device.name, platform: device.platform, id, run: setup.run, env: await deviceEnv(d.config, device, id, worktree), session });
     } catch (err) {
       await d.activity.log('device.skipped', { task: task.id, step, reason: (err as Error).message });
@@ -340,7 +341,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   const stepMs = (extraMs = 0) => Math.min(config.agent.minutes * 60_000 + extraMs, Math.max(clock?.remainingMs() ?? Infinity, 1000));
   /** A fix step that builds the app on the devices gets the build time on top. */
   const fixMs = (devices: FixDevice[]) => stepMs(devices.length ? config.proof.buildMinutes * 60_000 : 0);
-  const endSessions = (devices: FixDevice[]) => Promise.all(devices.map((x) => endDeviceSession(exec, d.deviceTools ?? NO_DEVICE_TOOLS, x.session)));
+  const endSessions = (devices: FixDevice[], step: string) => Promise.all(devices.map((x) => endDeviceSession(exec, d.deviceTools ?? NO_DEVICE_TOOLS, x.session, { activity, task: task.id, step: `${step}-${x.platform}` })));
+  const agentDevices = (devices: FixDevice[]) => (d.deviceTools?.agentDevice ? devicesEnv(devices) : {});
 
   /**
    * A note a person needs to read, posted on the issue. A dry run keeps it in the run folder instead,
@@ -367,7 +369,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     unreadable = message(err);
   }
   await activity.log('task.claimed', { task: task.id, title: task.title, attempt: item.attempts, resumeFrom: saved?.phase });
-  const leftover = await endLeftoverDeviceSessions(exec, d.deviceTools ?? NO_DEVICE_TOOLS, basename(config.stateDir), task.id);
+  const leftover = await endLeftoverDeviceSessions(exec, d.deviceTools ?? NO_DEVICE_TOOLS, config.stateDir, basename(config.stateDir), task.id);
   if (leftover.length) await activity.log('device.tools', { task: task.id, ended: leftover.join(', ') });
   try {
     // A damaged progress file: never guess where the task was.
@@ -469,7 +471,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
           devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
         });
         await activity.log('agent.started', { task: task.id, step: 'fix', agent: d.agent.name });
-        const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA }).finally(() => endSessions(devices));
+        const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) }).finally(() => endSessions(devices, 'fix'));
         await writePrivate(join(runDir, 'agent.txt'), result.text || result.error || '');
         await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
         if (d.signal?.aborted) throw new Stopped();
@@ -534,7 +536,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         plan: p.plan?.plan, retry: seen.join('\n'), devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
       });
       await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
-      const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA }).finally(() => endSessions(devices));
+      const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) }).finally(() => endSessions(devices, `fix-again-${p.retries}`));
       await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), result.text || result.error || '');
       await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, result));
       if (d.signal?.aborted) throw new Stopped();

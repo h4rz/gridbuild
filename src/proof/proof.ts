@@ -1,15 +1,16 @@
 // Proof: before-and-after video from each device, and test results.
 // To reach the right screen, the AI engineer drives the device while it records,
 // within a time limit. An optional deep link opens the app on the right screen first.
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { DRIVE_SCHEMA, drivePrompt, readRepoSkills } from '../agent/prompt.ts';
+import { DRIVE_SCHEMA, drivePrompt, READY_SECONDS, readRepoSkills } from '../agent/prompt.ts';
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
 import { redact, writePrivate } from '../redact.ts';
-import { deviceSession, endDeviceSession, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from '../devices/tools.ts';
+import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Task } from '../types.ts';
 import { discardChanges } from '../worktree.ts';
+import { checkVideo, recordWhenAsked, RecordingFailed, waitForApp } from './recording.ts';
 
 /** Extra time a filming run gets past `proof.seconds`, so one that runs a little long still reports what it saw. */
 const DRIVE_GRACE_SECONDS = 90;
@@ -99,13 +100,14 @@ export async function recordPhase(
       continue;
     }
     const step = `${device.platform}-${o.phase}${o.label ? `-${o.label}` : ''}`;
+    const tools = ctx.deviceTools ?? NO_DEVICE_TOOLS;
+    let session: DeviceSession | undefined;
     try {
       const deviceId = await device.prepare();
       // Before the build opens the app, so the runner agent-device starts doesn't cover it.
-      const tools = ctx.deviceTools ?? NO_DEVICE_TOOLS;
-      const session = deviceSession(basename(ctx.config.stateDir), o.task.id, step);
-      const warm = await warmUpDeviceTools(ctx.exec, tools, device.platform, deviceId, session);
-      if (warm) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: warm });
+      const pinned = await startDeviceSession(ctx.exec, tools, { stateDir: ctx.config.stateDir, name: deviceSession(basename(ctx.config.stateDir), o.task.id, step), platform: device.platform, deviceId });
+      session = pinned.session;
+      if (pinned.problem) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: pinned.problem });
       const build = await shell(ctx.exec, setup.run, {
         cwd: o.worktree,
         timeoutMs: ctx.config.proof.buildMinutes * 60_000,
@@ -117,51 +119,18 @@ export async function recordPhase(
         throw new Error(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
       }
 
+      const app = await waitForApp(device, deviceId);
+      if (app && tools.agentDevice) await openInSession(ctx.exec, session, app);
+      if (ctx.config.proof.deepLink) await device.openUrl(deviceId, ctx.config.proof.deepLink);
+
       const file = join(o.outDir, videoName(device.platform, o.phase, o.label));
-      const tried: Pick<Video, 'reproduced' | 'steps' | 'reason'> = {};
-      const recording = await device.record(deviceId, file);
-      let shown: { ok: boolean; why?: string };
-      try {
-        if (ctx.config.proof.deepLink) await device.openUrl(deviceId, ctx.config.proof.deepLink);
-        const prompt = drivePrompt({
-          task: o.task,
-          deviceName: device.name,
-          platform: device.platform,
-          deviceId,
-          phase: o.phase,
-          seconds: ctx.config.proof.seconds,
-          deepLink: ctx.config.proof.deepLink,
-          lessons: await ctx.lessons?.read(o.worktree),
-          tools,
-          session,
-          skills: await readRepoSkills(o.worktree),
-        });
-        // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
-        const result = await ctx.agent.run({ prompt, cwd: o.worktree, timeoutMs: (ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA });
-        await ctx.activity.log('agent.finished', agentEvent(o.task.id, `drive-${step}`, result));
-        const answer = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
-        const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-        const note = text(answer.note);
-        if (result.ok && o.phase === 'before' && typeof answer.reproduced === 'boolean') {
-          tried.reproduced = answer.reproduced;
-          if (!answer.reproduced) tried.reason = text(answer.reason) ?? note ?? 'the problem did not happen';
-        }
-        // After the fix, only a video that failed to show the fix and saw the problem again counts as still broken.
-        if (result.ok && o.phase === 'after' && answer.shown === false && answer.reproduced === true) {
-          tried.reproduced = true;
-          tried.reason = text(answer.reason) ?? note ?? 'the problem still happened';
-        }
-        if (Array.isArray(answer.steps)) tried.steps = answer.steps.filter((x): x is string => typeof x === 'string' && !!x.trim());
-        await saveProcessLesson(ctx, o.task.id, step, text(answer.processLesson));
-        shown = !result.ok
-          ? { ok: false, why: result.error ?? 'the AI engineer stopped' }
-          : tried.reproduced === false ? { ok: false, why: `it could not reproduce the problem: ${tried.reason}` }
-          : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
-          : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
-      } finally {
-        // The session ends even when the recording failed, or it keeps the device from the next step.
-        try { await recording.stop(); } finally { await endDeviceSession(ctx.exec, tools, session); }
-      }
+      const env = tools.agentDevice ? devicesEnv([{ platform: device.platform, session }]) : undefined;
+      const film = () => filmOnce(ctx, { ...o, device, deviceId, step, file, tools, env });
+      const { tried, shown } = await film().catch(async (err) => {
+        if (!(err instanceof RecordingFailed)) throw err;
+        await ctx.activity.log('proof.retry', { task: o.task.id, step, reason: err.message });
+        return film();
+      });
       if (shown.ok) {
         videos.push({ platform: device.platform, phase: o.phase, file, ...tried });
         await ctx.activity.log('proof.recorded', { task: o.task.id, step, file });
@@ -176,6 +145,9 @@ export async function recordPhase(
       const why = (err as Error).message;
       notChecked.push(`${device.name} ${o.phase} video: ${why}`);
       await ctx.activity.log('proof.skipped', { task: o.task.id, step, reason: why });
+    } finally {
+      // Also when the build or the recording failed, or the session keeps the device from the next step.
+      if (session) await endDeviceSession(ctx.exec, tools, session, { activity: ctx.activity, task: o.task.id, step });
     }
     const touched = await ctx.exec('git', ['diff', '--name-only', 'HEAD'], { cwd: o.worktree, timeoutMs: 60_000 });
     if (/lock[^/\n]*$/im.test(touched.stdout)) lockChanged = true;
@@ -183,6 +155,66 @@ export async function recordPhase(
     await discardChanges(ctx.exec, o.worktree);
   }
   return { videos, notChecked, ...(buildFailed.length ? { buildFailed } : {}), ...(lockChanged ? { lockChanged } : {}) };
+}
+
+/** One go at filming: the AI engineer gets the app ready, starts the recording and shows the problem or the fix. */
+async function filmOnce(
+  ctx: ProofContext,
+  o: { task: Task; worktree: string; phase: 'before' | 'after'; device: DeviceProvider; deviceId: string; step: string; file: string; tools: DeviceTools; env?: Record<string, string> },
+): Promise<{ tried: Pick<Video, 'reproduced' | 'steps' | 'reason'>; shown: { ok: boolean; why?: string } }> {
+  const { device, deviceId, step } = o;
+  const tried: Pick<Video, 'reproduced' | 'steps' | 'reason'> = {};
+  let shown: { ok: boolean; why?: string };
+  // An earlier video must never pass for this one.
+  await rm(o.file, { force: true });
+  const recording = await recordWhenAsked(device, deviceId, o.file);
+  let recorded: boolean;
+  try {
+    const prompt = drivePrompt({
+      task: o.task,
+      deviceName: device.name,
+      platform: device.platform,
+      deviceId,
+      phase: o.phase,
+      seconds: ctx.config.proof.seconds,
+      deepLink: ctx.config.proof.deepLink,
+      lessons: await ctx.lessons?.read(o.worktree),
+      tools: o.tools,
+      startFilming: recording.command,
+      skills: await readRepoSkills(o.worktree),
+    });
+    // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
+    const result = await ctx.agent.run({ prompt, cwd: o.worktree, timeoutMs: (READY_SECONDS + ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA, env: o.env });
+    await ctx.activity.log('agent.finished', agentEvent(o.task.id, `drive-${step}`, result));
+    const answer = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
+    const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    const note = text(answer.note);
+    if (result.ok && o.phase === 'before' && typeof answer.reproduced === 'boolean') {
+      tried.reproduced = answer.reproduced;
+      if (!answer.reproduced) tried.reason = text(answer.reason) ?? note ?? 'the problem did not happen';
+    }
+    // After the fix, only a video that failed to show the fix and saw the problem again counts as still broken.
+    if (result.ok && o.phase === 'after' && answer.shown === false && answer.reproduced === true) {
+      tried.reproduced = true;
+      tried.reason = text(answer.reason) ?? note ?? 'the problem still happened';
+    }
+    if (Array.isArray(answer.steps)) tried.steps = answer.steps.filter((x): x is string => typeof x === 'string' && !!x.trim());
+    await saveProcessLesson(ctx, o.task.id, step, text(answer.processLesson));
+    shown = !result.ok
+      ? { ok: false, why: result.error ?? 'the AI engineer stopped' }
+      : tried.reproduced === false ? { ok: false, why: `it could not reproduce the problem: ${tried.reason}` }
+      : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
+      : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
+  } finally {
+    recorded = await recording.finish();
+  }
+  if (recorded) {
+    await checkVideo(ctx.exec, o.file);
+    return { tried, shown };
+  }
+  // It says what it saw, but nobody can check that without a video.
+  if (shown.ok || tried.reproduced !== undefined) throw new RecordingFailed('the AI engineer never started the recording');
+  throw new Error(`the app was not ready to film: ${shown.why}`);
 }
 
 /**

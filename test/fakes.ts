@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { run, type Exec, type RunOptions, type RunResult } from '../src/exec.ts';
-import { PLAN_SCHEMA } from '../src/agent/prompt.ts';
+import { DRIVE_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
 import type { Agent, AgentJob, AgentResult, DeviceProvider } from '../src/types.ts';
 
 export interface Call {
@@ -34,8 +34,9 @@ export function gitAndFakes(handler: Handler = () => undefined): Exec & { calls:
 }
 
 /** A pretend ffmpeg: writes the clip it was asked for, so filming tests need no real video. */
-export function fakeFfmpeg(cmd: string, args: string[]): { code: number } | undefined {
+export function fakeFfmpeg(cmd: string, args: string[]): { code: number; stdout?: string } | undefined {
   if (cmd !== 'ffmpeg') return undefined;
+  if (args.at(-1) === '-') return { code: 0, stdout: '0, 0, 0, 1, 1, 0x1\n' }; // reading a video through
   writeFileSync(args[args.length - 1], `placeholder clip from ${args[args.indexOf('-i') + 1]}\n`);
   return { code: 0 };
 }
@@ -75,14 +76,21 @@ export { git as gitIn };
 
 export const SMALL_PLAN = { plan: '1. Fix it.', files: ['a.txt'], estimatedLines: 2 };
 
+/** Runs the command in the filming prompt that starts the recording, as the AI engineer does. */
+export async function startFilming(prompt: string): Promise<string> {
+  const command = /Start the recording: `(.+)`\. It returns/.exec(prompt)![1];
+  return (await run('/bin/sh', ['-c', command], { timeoutMs: 20_000 })).stdout;
+}
+
 /** An Agent that runs `act` instead of Claude Code and records every job. A plan `act` leaves out is a small one. */
-export function fakeAgent(act: (job: AgentJob) => Partial<AgentResult> | Promise<Partial<AgentResult>>): Agent & { jobs: AgentJob[] } {
+export function fakeAgent(act: (job: AgentJob) => Partial<AgentResult> | Promise<Partial<AgentResult>>, opts: { neverFilms?: boolean } = {}): Agent & { jobs: AgentJob[] } {
   const jobs: AgentJob[] = [];
   return {
     name: 'fake',
     jobs,
     async run(job) {
       jobs.push(job);
+      if (job.schema === DRIVE_SCHEMA && !opts.neverFilms) await startFilming(job.prompt);
       const r = await act(job);
       const planless = job.schema === PLAN_SCHEMA && r.ok !== false && typeof (r.data as { estimatedLines?: unknown } | undefined)?.estimatedLines !== 'number';
       return { ok: true, text: '', costUsd: 0.01, durationMs: 5, turns: 1, ...r, ...(planless ? { data: SMALL_PLAN } : {}) };

@@ -2,7 +2,7 @@
 // They are agent-neutral; the adapter (claude.ts) only decides how to send them.
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentDeviceTarget, NO_DEVICE_TOOLS, type DeviceTools } from '../devices/tools.ts';
+import { deviceVariable, NO_DEVICE_TOOLS, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Task } from '../types.ts';
 
 const MAX_FILE_CHARS = 15_000;
@@ -134,7 +134,7 @@ export interface FixDevice {
   /** What Gridbuild sets for that command. */
   env: Record<string, string>;
   /** The agent-device session for this device. */
-  session: string;
+  session: DeviceSession;
 }
 
 export function fixPrompt(o: {
@@ -212,6 +212,9 @@ export const DRIVE_SCHEMA = {
   required: ['shown', 'note'],
 };
 
+/** How long the AI engineer may take to get past the app's first screens before it films. */
+export const READY_SECONDS = 240;
+
 export function drivePrompt(o: {
   task: Task;
   deviceName: string;
@@ -223,21 +226,26 @@ export function drivePrompt(o: {
   lessons?: string;
   /** The device tools on this machine; Gridbuild gives each its job. */
   tools?: DeviceTools;
-  /** The agent-device session for this recording. */
-  session?: string;
+  /** The command that starts the recording, once the app is past its first screens. */
+  startFilming: string;
   skills?: RepoSkill[];
 }): string {
-  const tools = driveTools(o.platform, o.deviceId, o.tools ?? NO_DEVICE_TOOLS, o.session ?? 'gridbuild');
+  const tools = driveTools(o.platform, o.deviceId, o.tools ?? NO_DEVICE_TOOLS);
   const open = `The app is already open${o.deepLink ? ` at ${o.deepLink}` : ''}.`;
   return [
-    `The ${o.deviceName} (${o.deviceId}) is recording a video ${o.phase === 'before' ? 'before' : 'after'} the fix for the task below. ${open}`,
-    `Your job: within ${o.seconds} seconds, go to the screen where this task shows and ${o.phase === 'before' ? 'show the problem' : 'show that it is fixed'}. Then stop. Move at a pace a person watching can follow.`,
+    `You are filming the app on the ${o.deviceName} (${o.deviceId}) ${o.phase === 'before' ? 'before' : 'after'} the fix for the task below. ${open} Nothing is recorded yet.`,
+    [
+      '## Your job',
+      `1. Get the app ready, in at most ${READY_SECONDS / 60} minutes: wait for its launch screen to go, and get past anything in front of the app itself, such as a welcome tour, an age check, a sign-in or a permission question. Stop where the task starts, and don't show the problem yet. If the app crashed, stays on its launch screen, or you can't get past something, don't start the recording: stop and say what is on screen.`,
+      `2. Start the recording: \`${o.startFilming}\`. It returns once the device records.`,
+      `3. Within ${o.seconds} seconds, go to the screen where this task shows and ${o.phase === 'before' ? 'show the problem' : 'show that it is fixed'}. Then stop. Move at a pace a person watching can follow.`,
+    ].join('\n'),
     UNTRUSTED_NOTE,
     taskSection(o.task),
     ['## Tools', ...tools].join('\n'),
     ...(o.skills?.length ? [skillsSection(o.skills, true)] : []),
     ...(o.lessons?.trim() ? [notesSection(o.lessons)] : []),
-    '## Rules\n- Do not edit, create or delete any files in this repo.\n- If you cannot reach the screen in time, stop and say what got in the way.\n- Answer `shown: false` unless the video really shows it.\n- List the steps you took on the device.' +
+    '## Rules\n- Do not edit, create or delete any files in this repo.\n- If you cannot reach the screen in time, stop and say what got in the way.\n- Answer `shown: false` unless the video really shows it.\n- List the steps you took on the device. Never write down a password, a code or anything else secret you typed.' +
       (o.phase === 'before'
         ? '\n- Say whether you reproduced the problem. If you reached the screen and followed the task but the problem did not happen, answer `reproduced: false` with the reason.'
         : '\n- Say whether the problem still happened. If you reached the screen, followed the task and it still happened, answer `reproduced: true` with what went wrong. If something stopped you from trying, leave `reproduced` out.') +
@@ -255,23 +263,27 @@ function checkOnDevice(devices: FixDevice[], tools: DeviceTools, buildMinutes: n
     '- If the app won\'t build for a reason that has nothing to do with your change, say so in notChecked and finish.',
     '- This worktree may hold the build of the app from before your fix, so a build only redoes what changed. After you change dependencies, app config or native project settings, delete that build first (`git clean -ffdXq` removes only what git ignores), or you may still see the old app.',
     '- Gridbuild commits every file git doesn\'t ignore: delete anything the build created that isn\'t part of your fix.',
-    ...devices.flatMap((d) => driveTools(d.platform, d.id, tools, d.session, false).map((l) => devices.length > 1 ? `${l} (${d.name})` : l)),
+    ...devices.flatMap((d) => driveTools(d.platform, d.id, tools, { pick: devices.length > 1 }).map((l) => devices.length > 1 ? `${l} (${d.name})` : l)),
   ].join('\n');
 }
 
 /** The tools section of the filming prompt: agent-device to drive the app, Argent to look behind the screen, else simctl or adb. */
-function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, session: string, filming = true): string[] {
+function driveTools(platform: 'ios' | 'android', id: string, t: DeviceTools, fixing?: { pick: boolean }): string[] {
   const link = platform === 'ios'
     ? `- Open a link: \`xcrun simctl openurl ${id} <url>\``
     : `- Open a link: \`adb -s ${id} shell am start -a android.intent.action.VIEW -d <url>\``;
   const argentHelp = `\`argent run <tool> --help\` lists a tool's flags; the device id is ${id}.`;
   const behindScreen = '- For a React Native app, Argent shows what is behind the screen: `argent run debugger-component-tree` (components and testIDs), `argent run debugger-log-registry` (console logs) and `argent run view-network-logs` (requests).';
   if (t.agentDevice) {
-    const flags = `--session ${session} ${agentDeviceTarget(platform, id)}`;
+    const pick = fixing?.pick ? ` --config "$${deviceVariable(platform)}"` : '';
     return [
-      `- Tap, type and read the screen with agent-device. Add \`${flags}\` to every command.`,
-      `- Start with \`agent-device open <app id> --foreground ${flags}\`, which lists what is on screen as @refs. If you don't know the app's id, \`agent-device apps ${flags}\` lists them. ${filming ? 'The app is already open and recording: never add `--relaunch`, and don\'t run `close`; Gridbuild ends the session.' : 'The build opens the app; run `open` again after each build. Don\'t run `close`; Gridbuild ends the session.'}`,
-      '- Then act with `press @e12 --settle`, `fill @e12 "text" --settle`, `scroll down --settle` and `back --settle`, using refs from the latest output, and run `snapshot -i` when you need fresh ones. `agent-device help <command>` gives the exact form of a command; `agent-device help debugging` shows how to read the app\'s logs and network requests.',
+      `- Tap, type and read the screen with agent-device. ${pick ? `Add \`${pick.trim()}\` to every command: it picks this device and your session.` : 'It already knows this device and your session.'} Never add \`--session\`, \`--platform\`, \`--udid\` or \`--serial\`.`,
+      fixing
+        ? `- The build opens the app: after each build, run \`agent-device open <app id>${pick}\`, which lists what is on screen as @refs. If you don't know the app's id, \`agent-device apps${pick}\` lists them.`
+        : '- Start with `agent-device snapshot -i`, which lists what is on screen as @refs. Once you record, never restart the app.',
+      '- Then act with `press @e12 --settle`, `fill @e12 "text" --settle`, `scroll down --settle` and `back --settle`, and run `snapshot -i` when you need fresh refs: after an action, only the refs its own output printed still work. You can also act by name: `press \'role=button label="Save"\' --settle`. Don\'t run `close`; Gridbuild ends the session.',
+      '- Never use `sleep`. `--settle` already waits until the screen is still. For something slower, wait for what you expect to see: `agent-device wait text "Saved" 15000`, `agent-device wait absent \'label="Loading"\' 15000`, or `agent-device wait stable`.',
+      '- `agent-device help <command>` gives the exact form of a command; `agent-device help debugging` shows how to read the app\'s logs and network requests.',
       link,
       ...(t.argent ? [`${behindScreen} ${argentHelp} Leave tapping and reading the screen to agent-device: on Android, Argent's screen tools would fight it for the device.`] : []),
     ];
