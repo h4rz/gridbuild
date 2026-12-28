@@ -19,13 +19,34 @@ Gridbuild is free and open source (MIT). Everything here runs on your own machin
 
 ## Quick start
 
-You need Node 24 or newer. There is nothing to install: Gridbuild has no dependencies.
+You need Node 24.2 or newer.
 
 ```sh
-git clone https://github.com/h4rz/gridbuild.git
-alias gridbuild="node $PWD/gridbuild/src/cli.ts"
-node gridbuild/test/dry-run.ts  # a whole task on a throwaway repo, with a pretend AI engineer and devices: no accounts needed
+npm install -g --install-links --allow-git=all github:h4rz/gridbuild
+```
 
+It has no dependencies. Run the same command again to update. npm needs both options to install a command straight from GitHub. It may warn that an install script wasn't run or approved: ignore it.
+
+### Let your coding agent set it up
+
+Paste this into Claude Code, Codex or another coding agent, in your app's repo:
+
+```text
+Set up Gridbuild in this repo. Follow https://gridbuild.h4rz.dev/agent-guide.txt
+```
+
+It asks for your choices, then passes them on with flags, so nothing waits for a terminal:
+
+```sh
+gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device
+gridbuild doctor --json         # each check: its id, status (ok, problem, warn or skip), what was found and the fix
+```
+
+If an answer is missing, `init` changes nothing and says which flag to add. An app that isn't built with Expo also needs `--ios-run` and `--android-run`. `gridbuild --help` lists every flag.
+
+### Set it up yourself
+
+```sh
 cd ~/code/your-app
 gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, writes gridbuild.json
 gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, device tools, and who can merge
@@ -243,7 +264,7 @@ You need a JDK 17 or newer, the Android SDK (platform-tools, emulator, build too
 
 ## Requirements
 
-- Node 24 or newer
+- Node 24.2 or newer
 - A Mac with Xcode and the iOS Simulator (or Linux, for [Android only](#linux-android-only))
 - Android Studio with an emulator, for Android apps
 - [Claude Code](https://code.claude.com/docs) or the [Codex CLI](https://developers.openai.com/codex), signed in with your own account
@@ -255,15 +276,17 @@ Run `gridbuild doctor` to check them all.
 
 ## Usage counts
 
-Gridbuild sends anonymous usage counts so the project can see how it's used: which command ran, how it ended, whether a pull request came out, the coding agent (Claude Code or Codex), your OS, and the Gridbuild and Node versions, with a random id made on first run and kept in `~/.config/gridbuild/telemetry-id`. It never sends code, repo or issue names, paths, issue text or anything you typed. Your code still goes to the AI provider you use, as it would without Gridbuild.
+Gridbuild sends anonymous usage counts so the project can see how it's used: which command ran, how it ended, whether a pull request came out, the coding agent (Claude Code or Codex), your OS, and the Gridbuild and Node versions, with a random id made on first run and kept in `~/.config/gridbuild/telemetry-id`. It never sends code, repo or issue names, paths, issue text or anything you typed. Your code still goes to the AI provider you use, as it would without Gridbuild. The first run tells you about this.
 
-Turn it off with `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`. The code is in `src/telemetry.ts`.
+Turn it off on this machine with `gridbuild init --no-telemetry`, and back on with `gridbuild init --telemetry`. For one run, use `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1`. The code is in `src/telemetry.ts`.
 
 ## Development
 
 ```sh
+git clone https://github.com/h4rz/gridbuild.git && cd gridbuild
+node src/cli.ts --help   # runs from the source, with no build step
 npm test
-node test/dry-run.ts
+node test/dry-run.ts     # a whole task on a throwaway repo, with a pretend AI engineer and devices: no accounts needed
 ```
 
 The tests use stand-ins for every outside tool, so they never call GitHub, Claude, Codex or a simulator.

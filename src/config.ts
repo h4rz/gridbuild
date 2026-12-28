@@ -385,21 +385,24 @@ export function starterConfig(opts: {
   provider?: 'claude' | 'codex';
   /** How many times to try the fix again when the after video shows it not working. */
   retries?: number;
+  test?: string;
+  deepLink?: string;
+  /** Run commands to use instead of the ones for Expo. */
+  iosRun?: string;
+  androidRun?: string;
 }): object {
+  const iosRun = opts.iosRun ?? (opts.expo ? 'npx expo run:ios --configuration Release --no-bundler --device "$GRIDBUILD_DEVICE_ID"' : undefined);
+  const androidRun = opts.androidRun ?? (opts.expo ? 'npx expo run:android --variant release --no-bundler' : undefined);
   const config: Record<string, unknown> = {
     baseBranch: opts.baseBranch,
-    test: opts.hasTestScript ? 'npm test' : '',
+    test: opts.test ?? (opts.hasTestScript ? 'npm test' : ''),
     ...(opts.provider ? { agent: { provider: opts.provider } } : {}),
     proof: {
       seconds: 90,
-      deepLink: '',
+      deepLink: opts.deepLink ?? '',
       ...(opts.retries === undefined ? {} : { retries: opts.retries }),
-      ...(opts.expo
-        ? {
-            ...(opts.ios === false ? {} : { ios: { run: 'npx expo run:ios --configuration Release --no-bundler --device "$GRIDBUILD_DEVICE_ID"' } }),
-            ...(opts.android === false ? {} : { android: { run: 'npx expo run:android --variant release --no-bundler' } }),
-          }
-        : {}),
+      ...(opts.ios === false || !iosRun ? {} : { ios: { run: iosRun } }),
+      ...(opts.android === false || !androidRun ? {} : { android: { run: androidRun } }),
     },
   };
   return config;

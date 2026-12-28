@@ -88,7 +88,7 @@ export async function checkRepo(exec: Exec, repoDir: string, configured: string 
   const r = await exec('git', ['remote', 'get-url', 'origin'], { cwd: repoDir, timeoutMs: 15_000 });
   const origin = r.code === 0 ? parseRemote(r.stdout) : undefined;
   if (origin?.toLowerCase() === configured.toLowerCase()) return {};
-  const where = r.code === 0 ? (origin ? `github.com/${origin}` : r.stdout.trim()) : 'missing';
+  const where = r.code === 0 ? (origin ? `github.com/${origin}` : 'not a GitHub repo') : 'missing';
   const mismatch = `"github.repo" is ${configured}, but origin is ${where}, which is neither that repo nor your fork of it. Gridbuild pushes branches to origin. Point origin at ${configured}, or at your fork of it (\`gh repo fork ${configured} --clone\`).`;
   if (!origin) return { problem: mismatch };
   const parent = await exec('gh', ['api', `repos/${origin}`, '--jq', '.parent.full_name // ""'], { timeoutMs: 30_000 });

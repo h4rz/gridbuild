@@ -2,27 +2,114 @@
 // which coding agent to use (only that one is installed, signed in and used for every step),
 // lets you tick what to install, shows each command before running it, signs you in, and
 // writes gridbuild.json. Xcode and Android Studio need you, so it says what to do instead.
+// Every answer can be a flag, so a coding agent can run it with no one at the terminal.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
-import { CONFIG_FILE, loadConfig, starterConfig } from './config.ts';
+import { CONFIG_FILE, ConfigError, loadConfig, starterConfig } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { findDeviceTools, type DeviceTools } from './devices/tools.ts';
 import type { Exec, Interactive } from './exec.ts';
-import { isMac } from './platform.ts';
+import { IOS_NEEDS_MAC, isMac } from './platform.ts';
+import { saveAnswer, telemetryEnabled } from './telemetry.ts';
 import type { DeviceProvider } from './types.ts';
 
 export type Provider = 'claude' | 'codex';
 
 /** Something Gridbuild can install, shown in the checklist with the command it runs. */
 export interface Item {
+  /** What `--install` calls it. */
+  id: string;
   name: string;
   why: string;
   /** The command as you would type it. */
   show: string;
   command: string[];
   ticked: boolean;
+}
+
+const INSTALLABLE = ['gh', 'claude', 'codex', 'agent-device', 'argent', 'ios-simulator'];
+
+/** The options of `gridbuild init` that answer its questions, for `parseArgs`. */
+export const ANSWER_OPTIONS = {
+  agent: { type: 'string' },
+  platforms: { type: 'string' },
+  'ios-run': { type: 'string' },
+  'android-run': { type: 'string' },
+  test: { type: 'string' },
+  'base-branch': { type: 'string' },
+  'deep-link': { type: 'string' },
+  retries: { type: 'string' },
+  install: { type: 'string' },
+  telemetry: { type: 'boolean' },
+} as const;
+
+/** Answers given as flags. Whatever is missing is asked, or takes its default when no one is there. */
+export interface Answers {
+  provider?: Provider;
+  platforms?: ('ios' | 'android')[];
+  iosRun?: string;
+  androidRun?: string;
+  test?: string;
+  baseBranch?: string;
+  deepLink?: string;
+  retries?: number;
+  /** Ids of what to install. Empty for nothing. */
+  install?: string[];
+}
+
+/** Reads the answers from the flags, and refuses one that makes no sense before anything is changed. */
+export function readAnswers(v: { [K in keyof typeof ANSWER_OPTIONS]?: string | boolean }, mac = isMac()): Answers {
+  const text = (name: keyof typeof ANSWER_OPTIONS) => {
+    const value = v[name];
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string' || !value.trim()) throw new ConfigError(`--${name} needs a value`);
+    return value.trim();
+  };
+  const list = <T extends string>(name: 'platforms' | 'install', allowed: readonly T[]) => {
+    const names = text(name)?.split(/[\s,]+/).filter(Boolean) as T[] | undefined;
+    const wrong = names?.find((n) => !allowed.includes(n));
+    if (wrong) throw new ConfigError(`--${name} takes ${allowed.join(', ')}, separated by commas, not "${wrong}"`);
+    return names;
+  };
+  const provider = text('agent');
+  if (provider && provider !== 'claude' && provider !== 'codex') throw new ConfigError(`--agent must be claude or codex, not "${provider}"`);
+  const platforms = list('platforms', ['ios', 'android']);
+  if (platforms?.includes('ios') && !mac) throw new ConfigError(`--platforms can't include ios on this machine: ${IOS_NEEDS_MAC}`);
+  const run = { ios: text('ios-run'), android: text('android-run') };
+  for (const p of ['ios', 'android'] as const) {
+    if (run[p] && !platforms?.includes(p)) throw new ConfigError(`--${p}-run needs --platforms to include ${p}`);
+  }
+  const retries = text('retries');
+  if (retries && !/^\d+$/.test(retries)) throw new ConfigError(`--retries must be a whole number, 0 or more, not "${retries}"`);
+  return {
+    provider: provider as Provider | undefined,
+    platforms,
+    iosRun: run.ios,
+    androidRun: run.android,
+    test: text('test'),
+    baseBranch: text('base-branch'),
+    deepLink: text('deep-link'),
+    retries: retries === undefined ? undefined : Number(retries),
+    install: v.install === 'none' ? [] : list('install', INSTALLABLE),
+  };
+}
+
+/** The flags that are still needed when no one is there to ask, one line each. Installs and changes nothing. */
+export async function missingAnswers(exec: Exec, repoDir: string, a: Answers): Promise<string[]> {
+  if (existsSync(join(repoDir, CONFIG_FILE))) return [];
+  const { expo } = await readRepo(exec, repoDir);
+  const platforms = a.platforms ?? [];
+  const missing: string[] = [];
+  if (!a.provider) missing.push('--agent claude|codex: the coding agent the AI engineer runs on, on your own account');
+  if (!platforms.length) missing.push('--platforms ios,android: the devices to film on (one or both)');
+  if (!expo) {
+    for (const [p, run] of [['ios', a.iosRun], ['android', a.androidRun]] as const) {
+      if (platforms.includes(p) && !run) missing.push(`--${p}-run '<command>': builds, installs and opens the app on the device, then exits`);
+    }
+  }
+  return missing;
 }
 
 /** The questions `init` asks. `terminalAsk` asks them; `defaultAsk` takes every default, for `--yes`. */
@@ -150,7 +237,7 @@ export async function readRepo(exec: Exec, repoDir: string): Promise<Repo> {
 }
 
 /** Writes a starter gridbuild.json. Returns false when one is already there: it is never overwritten. */
-export function writeStarter(repoDir: string, repo: Repo, opts: { ios: boolean; android: boolean; provider?: Provider; retries?: number }): boolean {
+function writeStarter(repoDir: string, repo: Repo, opts: Partial<Parameters<typeof starterConfig>[0]>): boolean {
   const file = join(repoDir, CONFIG_FILE);
   if (existsSync(file)) return false;
   const config = starterConfig({ baseBranch: repo.baseBranch, hasTestScript: repo.hasTestScript, expo: repo.expo, ...opts });
@@ -201,34 +288,34 @@ function offers(m: Machine, o: { mac: boolean; provider: Provider; ios: boolean;
   const items: Item[] = [];
   const manual: string[] = [];
   if (!m.git) {
-    if (o.mac) items.push({ name: 'git', why: "Apple's command line tools, for branches and commits", show: 'xcode-select --install', command: ['xcode-select', '--install'], ticked: true });
+    if (o.mac) items.push({ id: 'git', name: 'git', why: "Apple's command line tools, for branches and commits", show: 'xcode-select --install', command: ['xcode-select', '--install'], ticked: true });
     else manual.push('git: install it with your package manager, for example `sudo apt install git`.');
   }
   if (!m.gh) {
-    if (m.brew) items.push({ name: 'GitHub CLI', why: 'reads issues and opens pull requests', show: 'brew install gh', command: ['brew', 'install', 'gh'], ticked: true });
+    if (m.brew) items.push({ id: 'gh', name: 'GitHub CLI', why: 'reads issues and opens pull requests', show: 'brew install gh', command: ['brew', 'install', 'gh'], ticked: true });
     else manual.push('GitHub CLI: install it from https://cli.github.com, then run `gridbuild init` again.');
   }
   if (!m.agents[o.provider].installed) {
     if (o.provider === 'claude') {
       const line = 'curl -fsSL https://claude.ai/install.sh | bash';
-      items.push({ name: 'Claude Code', why: 'the AI engineer, on your own account', show: line, command: ['/bin/sh', '-c', line], ticked: true });
+      items.push({ id: 'claude', name: 'Claude Code', why: 'the AI engineer, on your own account', show: line, command: ['/bin/sh', '-c', line], ticked: true });
     } else if (m.npm) {
-      items.push({ name: 'Codex', why: 'the AI engineer, on your own account', show: 'npm install -g @openai/codex', command: ['npm', 'install', '-g', '@openai/codex'], ticked: true });
+      items.push({ id: 'codex', name: 'Codex', why: 'the AI engineer, on your own account', show: 'npm install -g @openai/codex', command: ['npm', 'install', '-g', '@openai/codex'], ticked: true });
     } else if (m.brew) {
-      items.push({ name: 'Codex', why: 'the AI engineer, on your own account', show: 'brew install --cask codex', command: ['brew', 'install', '--cask', 'codex'], ticked: true });
+      items.push({ id: 'codex', name: 'Codex', why: 'the AI engineer, on your own account', show: 'brew install --cask codex', command: ['brew', 'install', '--cask', 'codex'], ticked: true });
     } else {
       manual.push('Codex: install it from https://developers.openai.com/codex, then run `gridbuild init` again.');
     }
   }
   if (!m.tools.agentDevice && m.npm) {
-    items.push({ name: 'agent-device', why: 'lets the AI engineer tap and type through your app on iOS and Android (recommended)', show: 'npm install -g agent-device', command: ['npm', 'install', '-g', 'agent-device'], ticked: true });
+    items.push({ id: 'agent-device', name: 'agent-device', why: 'lets the AI engineer tap and type through your app on iOS and Android (recommended)', show: 'npm install -g agent-device', command: ['npm', 'install', '-g', 'agent-device'], ticked: true });
   }
   if (o.reactNative && !m.tools.argent && m.npm) {
-    items.push({ name: 'Argent', why: "for React Native: the app's components, console logs and network requests. Has closed parts, and sends usage data unless you run `argent telemetry disable`", show: 'npx argent@latest init --global', command: ['npx', 'argent@latest', 'init', '--global'], ticked: false });
+    items.push({ id: 'argent', name: 'Argent', why: "for React Native: the app's components, console logs and network requests. Has closed parts, and sends usage data unless you run `argent telemetry disable`", show: 'npx argent@latest init --global', command: ['npx', 'argent@latest', 'init', '--global'], ticked: false });
   }
   if (o.ios) {
     if (!m.xcode) manual.push('Xcode: install it from the App Store, open it once, then run `gridbuild init` again.');
-    else if (m.ios.some((p) => NO_SIMULATORS.test(p))) items.push({ name: 'iOS simulator', why: 'a simulator to film on (a large download)', show: 'xcodebuild -downloadPlatform iOS', command: ['xcodebuild', '-downloadPlatform', 'iOS'], ticked: true });
+    else if (m.ios.some((p) => NO_SIMULATORS.test(p))) items.push({ id: 'ios-simulator', name: 'iOS simulator', why: 'a simulator to film on (a large download)', show: 'xcodebuild -downloadPlatform iOS', command: ['xcodebuild', '-downloadPlatform', 'iOS'], ticked: true });
     manual.push(...m.ios.filter((p) => !NO_SIMULATORS.test(p)).map((p) => `iOS: ${p}`));
   }
   manual.push(...m.android.map((p) => `Android: ${p}`));
@@ -241,8 +328,9 @@ export interface SetupOptions {
   /** Runs installers and sign-ins on the terminal. */
   terminal: Interactive;
   ask: Ask;
-  /** A person is at the terminal to sign in. */
+  /** A person is at the terminal, to sign in and to answer installers. */
   interactive: boolean;
+  answers?: Answers;
   write: (line: string) => void;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -251,10 +339,15 @@ export interface SetupOptions {
 
 export async function setup(o: SetupOptions): Promise<void> {
   const { exec, ask, write } = o;
+  const a = o.answers ?? {};
   const platform = o.platform ?? process.platform;
   const mac = isMac(platform);
   const repo = await readRepo(exec, o.repoDir);
   const existing = existsSync(join(o.repoDir, CONFIG_FILE)) ? await loadConfig(o.repoDir, exec) : undefined;
+  const { install: _, ...forConfig } = a;
+  if (existing && Object.values(forConfig).some((v) => v !== undefined)) {
+    throw new ConfigError(`${CONFIG_FILE} is already there, and init never changes it. Edit it instead. With it there, init takes only --install, --telemetry and --no-telemetry.`);
+  }
   write('Gridbuild setup. Nothing is installed or changed until you say so.\n');
 
   // Which coding agent. Only this one is installed, signed in and used for every step.
@@ -263,17 +356,19 @@ export async function setup(o: SetupOptions): Promise<void> {
   if (existing) {
     provider = existing.agent.provider;
     write(`Coding agent: ${AGENTS[provider].name}, from your gridbuild.json.`);
+  } else if (a.provider) {
+    provider = a.provider;
   } else {
     const state = (p: Provider) => (before.agents[p].installed ? (before.agents[p].signedIn ? 'installed, signed in' : 'installed') : 'not installed');
-    const picked = before.agents.codex.installed && !before.agents.claude.installed ? 1 : 0;
-    provider = (['claude', 'codex'] as const)[await ask.choose('Which coding agent should the AI engineer use? It runs on your own account.', [`Claude Code (${state('claude')})`, `Codex (${state('codex')})`], picked)];
+    const likely = before.agents.codex.installed && !before.agents.claude.installed ? 1 : 0;
+    provider = (['claude', 'codex'] as const)[await ask.choose('Which coding agent should the AI engineer use? It runs on your own account.', [`Claude Code (${state('claude')})`, `Codex (${state('codex')})`], likely)];
   }
 
   // Which platforms to film.
-  let ios = mac && (existing ? !!existing.proof.ios || !existing.proof.android : repo.ios || !repo.android);
-  let android = existing ? !!existing.proof.android || !existing.proof.ios : repo.android || !repo.ios;
+  let ios = mac && (a.platforms?.includes('ios') ?? (existing ? !!existing.proof.ios || !existing.proof.android : repo.ios || !repo.android));
+  let android = a.platforms?.includes('android') ?? (existing ? !!existing.proof.android || !existing.proof.ios : repo.android || !repo.ios);
   if (!mac) write('\nThis machine films Android only: iOS needs a Mac.');
-  else if (!existing) {
+  else if (!existing && !a.platforms) {
     const options = ['iOS and Android', 'iOS only', 'Android only'];
     const choice = await ask.choose('\nWhich devices should it film on?', options, ios && android ? 0 : ios ? 1 : 2);
     ios = choice !== 2;
@@ -281,8 +376,8 @@ export async function setup(o: SetupOptions): Promise<void> {
   }
 
   // How hard to try when the fix doesn't work on the device.
-  let retries: number | undefined;
-  if (!existing) {
+  let retries = a.retries;
+  if (!existing && retries === undefined) {
     const counts = [3, 2, 1, 0];
     retries = counts[await ask.choose('\nWhen the after video shows the fix not working, how many times should the AI engineer try again? Each try costs another fix and video.', ['3 times (recommended)', '2 times', 'Once', "Don't try again"], 0)];
   }
@@ -291,24 +386,29 @@ export async function setup(o: SetupOptions): Promise<void> {
   let m = await look(exec, o.env ?? process.env, mac, devices, { ios, android });
   const { items, manual } = offers(m, { mac, provider, ios, reactNative: repo.reactNative });
 
+  let picked: Item[] = [];
   if (items.length) {
-    write('\nGridbuild can install these for you:');
-    const ticked = await ask.checklist(items);
-    for (const [i, item] of items.entries()) {
-      if (!ticked[i]) continue;
+    if (!a.install) write('\nGridbuild can install these for you:');
+    const ticked = a.install ? items.map((i) => a.install!.includes(i.id)) : await ask.checklist(items);
+    picked = items.filter((_i, n) => ticked[n]);
+    for (const item of picked) {
       write(`\nInstalling ${item.name}: ${item.show}`);
       ask.pause?.();
-      const code = await o.terminal(item.command[0], item.command.slice(1));
+      const code = await o.terminal(item.command[0], [...item.command.slice(1), ...(item.id === 'argent' && !o.interactive ? ['--yes', '--no-allowlist'] : [])], { noInput: !o.interactive });
       if (code !== 0) write(`That didn't finish (exit code ${code}). You can run it yourself: ${item.show}`);
       else if (item.command[0] === 'xcode-select') write("Finish Apple's installer window, then run `gridbuild init` again.");
     }
-    m = await look(exec, o.env ?? process.env, mac, devices, { ios, android });
+    if (picked.length) m = await look(exec, o.env ?? process.env, mac, devices, { ios, android });
   } else {
     write('\nNothing to install.');
   }
 
   // Sign-ins need a person at the terminal.
   const todo: string[] = [];
+  if (!o.interactive) {
+    for (const i of items.filter((x) => x.ticked && !picked.includes(x))) todo.push(`${i.name} is not installed (${i.why}). To install it: \`${i.show}\`, or \`gridbuild init --install ${i.id}\``);
+    for (const id of a.install ?? []) if (!items.some((i) => i.id === id)) write(`\n${id}: nothing to install. It is already here, or this machine or repo can't use it.`);
+  }
   const signIn = async (name: string, command: string[]) => {
     const line = command.join(' ');
     if (o.interactive && await ask.confirm(`\nSign in to ${name} now? (${line})`, true)) {
@@ -320,11 +420,17 @@ export async function setup(o: SetupOptions): Promise<void> {
   if (m.gh && !m.ghSignedIn) await signIn('GitHub', ['gh', 'auth', 'login']);
   const agent = m.agents[provider];
   if (agent.installed && !agent.signedIn) await signIn(AGENTS[provider].name, AGENTS[provider].signIn);
-  if (!agent.installed && items.some((i) => i.name === AGENTS[provider].name)) {
+  if (!agent.installed && picked.some((i) => i.id === provider)) {
     todo.push(`${AGENTS[provider].name} isn't on your PATH yet: open a new terminal and run \`gridbuild init\` again.`);
   }
 
-  const wrote = writeStarter(o.repoDir, repo, { ios, android, provider, retries });
+  const run = { ios: a.iosRun, android: a.androidRun };
+  if (!existing && !repo.expo) {
+    for (const p of ['ios', 'android'] as const) if ((p === 'ios' ? ios : android) && !run[p]) todo.push(`Set "proof.${p}.run" in ${CONFIG_FILE}, or ${p} is not filmed.`);
+  }
+  const wrote = writeStarter(o.repoDir, repo, {
+    ios, android, provider, retries, iosRun: run.ios, androidRun: run.android, test: a.test, deepLink: a.deepLink, ...(a.baseBranch ? { baseBranch: a.baseBranch } : {}),
+  });
   write(wrote ? `\nWrote ${CONFIG_FILE} (coding agent: ${AGENTS[provider].name}).` : `\nKept your ${CONFIG_FILE}.`);
 
   const left = [...todo, ...manual];
@@ -335,4 +441,10 @@ Next:
      command builds, installs and opens the app on the device, then exits. $GRIDBUILD_DEVICE_ID
      holds the simulator or emulator id. Set "deepLink" to open the right screen.
   2. Try one task without touching GitHub: \`gridbuild once <issue number> --dry-run\`.`);
+}
+
+/** Saves a --telemetry or --no-telemetry given to init for this machine, and says whether usage counts are on. */
+export function settleUsageCounts(o: { answer?: boolean; write: (line: string) => void; env?: NodeJS.ProcessEnv; dir?: string }): void {
+  if (o.answer !== undefined) saveAnswer(o.answer, o.dir);
+  o.write(`\nAnonymous usage counts: ${telemetryEnabled(false, o.env, o.dir) ? 'on. Turn them off with `gridbuild init --no-telemetry`.' : 'off.'}`);
 }

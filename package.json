@@ -5,12 +5,16 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "gridbuild": "src/cli.ts"
+    "gridbuild": "dist/cli.js"
   },
+  "files": [
+    "dist"
+  ],
   "engines": {
-    "node": ">=24"
+    "node": ">=24.2"
   },
   "scripts": {
+    "prepare": "node scripts/build.ts",
     "test": "node --test",
     "dry-run": "node test/dry-run.ts"
   }

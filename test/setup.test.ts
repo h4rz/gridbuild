@@ -1,9 +1,10 @@
 // `gridbuild init`: asks first, installs only what is ticked, signs in only the chosen coding agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setup, type Ask, type Item } from '../src/setup.ts';
+import { settleUsageCounts, setup, type Ask, type Item } from '../src/setup.ts';
+import { telemetryEnabled } from '../src/telemetry.ts';
 import { fakeDevice, fakeExec, tempDir } from './fakes.ts';
 
 /** A Mac with Homebrew, npm, git, Xcode and gh (signed out); nothing else until the fake terminal installs it. */
@@ -91,4 +92,51 @@ test('init: an existing gridbuild.json is kept, and its coding agent is used wit
   assert.deepEqual(ask.asked.filter((q) => /coding agent|which devices|try again/i.test(q)), []);
   assert.equal(readFileSync(file, 'utf8'), text);
   assert.match(lines.join('\n'), /Coding agent: Codex, from your gridbuild\.json[\s\S]*Kept your gridbuild\.json/);
+});
+
+test('init: with every answer given it asks nothing, installs only what was named, and writes the answers', async () => {
+  const repo = tempDir();
+  const { exec, terminal, ran } = machine();
+  const ask = scripted([]);
+  const lines: string[] = [];
+  await setup({
+    repoDir: repo, exec, terminal, ask, interactive: false, write: (l) => lines.push(l), platform: 'darwin', env: {}, devices: devices(),
+    answers: { provider: 'codex', platforms: ['ios'], iosRun: 'make ios', test: 'make test', baseBranch: 'develop', deepLink: 'app://home', retries: 0, install: ['codex', 'argent'] },
+  });
+  assert.deepEqual([ask.asked, ask.offered], [[], []]);
+  assert.deepEqual(ran, ['npm install -g @openai/codex']);
+  const said = lines.join('\n');
+  assert.match(said, /argent: nothing to install/, 'not a React Native app');
+  assert.match(said, /agent-device is not installed .*gridbuild init --install agent-device/);
+  assert.match(said, /Sign in to Codex: `codex login`/);
+  assert.deepEqual(JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8')), {
+    baseBranch: 'develop',
+    test: 'make test',
+    agent: { provider: 'codex' },
+    proof: { seconds: 90, deepLink: 'app://home', retries: 0, ios: { run: 'make ios' } },
+  });
+});
+
+test('init: on Linux, --platforms android is kept in a repo that has only an ios folder', async () => {
+  const repo = tempDir();
+  mkdirSync(join(repo, 'ios'));
+  const { exec, terminal } = machine();
+  await setup({
+    repoDir: repo, exec, terminal, ask: scripted([]), interactive: false, write: () => {}, platform: 'linux', env: {}, devices: devices(),
+    answers: { provider: 'claude', platforms: ['android'], androidRun: 'make android', install: [] },
+  });
+  assert.deepEqual(JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8')).proof.android, { run: 'make android' });
+});
+
+test('init: usage counts stay on without a flag, and --no-telemetry keeps them off on this machine', () => {
+  const dir = join(tempDir(), 'gridbuild');
+  const lines: string[] = [];
+  const settle = (answer?: boolean, env: NodeJS.ProcessEnv = {}) => {
+    settleUsageCounts({ answer, env, dir, write: (l) => lines.push(l) });
+    return telemetryEnabled(false, {}, dir);
+  };
+  assert.deepEqual([settle(), settle(false), settle(), settle(true)], [true, false, false, true]);
+  assert.deepEqual(lines.map((l) => /: (on|off)\./.exec(l)?.[1]), ['on', 'off', 'off', 'on']);
+  settle(undefined, { DO_NOT_TRACK: '1' });
+  assert.match(lines.at(-1)!, /: off\./);
 });

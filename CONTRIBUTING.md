@@ -4,7 +4,7 @@ Bug fixes, tests and clearer docs are welcome. For a new feature or a bigger cha
 
 ## Set up
 
-You need Node 24 or newer and git. There is nothing to install.
+You need Node 24.2 or newer and git. There is nothing to install.
 
 ```sh
 git clone https://github.com/<you>/gridbuild.git   # your fork
@@ -28,7 +28,7 @@ GitHub runs the same checks on Linux. They must pass before a pull request can b
 ## House rules
 
 - **No dependencies.** Gridbuild uses only what comes with Node, and runs tools such as `git` and `gh` through `src/exec.ts`, always with a timeout.
-- **No build step.** Node runs the TypeScript directly, so don't use enums, namespaces or parameter properties, and use `import type` for types.
+- **No build step.** Node runs the TypeScript directly from a clone (npm runs `scripts/build.ts` when it packs Gridbuild), so don't use enums, namespaces or parameter properties, and use `import type` for types.
 - **Plain English** in messages, docs and comments.
 
 [AGENTS.md](AGENTS.md) says what each file does and lists the rules that matter most.
