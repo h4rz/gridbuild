@@ -24,6 +24,7 @@ TypeScript on Node 24, run directly from a clone (Node strips the types, so ther
 - `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
 - `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts).
 - `src/worktree.ts`: one git worktree per task on `gridbuild/<task id>`, kept in the state folder, and the commits.
+- `src/packages.ts`: installs the app's packages in a checkout from its lockfile (npm, pnpm, Yarn or Bun), only when something changed since the last time.
 - `src/queue.ts`: the tasks on this machine and their state (`queue.json`), and the state folder's lock.
 - `src/state-file.ts`: JSON files in the state folder, written whole (temporary file, then rename) and read with a clear error when damaged.
 - `src/approval.ts`: plan approvals (`gridbuild approve`, or on GitHub).
@@ -39,7 +40,7 @@ TypeScript on Node 24, run directly from a clone (Node strips the types, so ther
 - `src/redact.ts`: removes secrets from everything published (PR body, issue notes) and from the activity log.
 - `src/telemetry.ts`: anonymous usage counts (command, exit code, OS, versions, a random machine id), on by default, with a notice on the first run. `init --no-telemetry` turns them off on that machine, and `--no-telemetry`, `GRIDBUILD_TELEMETRY=0` or `DO_NOT_TRACK=1` for one run. Always off under `node --test`. A background process sends them, so no command waits for the network. Never send code, repo or issue names, paths or anything the user typed.
 - `test/`: `node --test`, with fakes for every outside tool, so tests never call GitHub, Claude, Codex or a simulator. `node test/dry-run.ts` runs a whole task with a pretend AI engineer.
-- `.github/`: `ci.yml` runs the tests and the dry run on Linux and macOS (`main` requires its `CI passed` check), and `release.yml` drafts a release from a `v*` tag that matches `package.json`. `pr-size.yml` labels pull requests by size, and `needs-info.yml` closes issues labelled `needs info` after 14 days with no reply.
+- `.github/`: `ci.yml` runs the tests and the dry run on Linux, and on macOS too for a release (`main` requires its `CI passed` check), and `release.yml` drafts a release from a `v*` tag that matches `package.json`. `pr-size.yml` labels pull requests by size, and `needs-info.yml` closes issues labelled `needs info` after 14 days with no reply. Pull requests aren't tested on macOS there, so run `npm test` on a Mac before merging.
 
 Keep the interfaces (Source, Queue, DeviceProvider, Agent, Lessons, Activity) small and stable. `--dry-run` writes the branch, PR body and videos to a local folder instead of calling GitHub.
 

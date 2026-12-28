@@ -11,6 +11,7 @@ import { checkBusy } from './busy.ts';
 import { firstLine, type RunResult } from './exec.ts';
 import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
 import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
+import { installPackages } from './packages.ts';
 import { prTitle, taskTrailer } from './pr/body.ts';
 import { videoLink } from './proof/clip.ts';
 import { recordPhase, runTests, agentEvent, testLine } from './proof/proof.ts';
@@ -303,6 +304,9 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     const budget = taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: taskSpend(await activity.read(), task.id) });
     const capHit = budget.hit();
     if (capHit) throw new Error(capHit);
+    await installPackages(d, { task: task.id, dir: wt.path });
+    // Nothing the install left behind may reach the fix.
+    await discardChanges(exec, wt.path);
     const prompt = fixPrompt({ task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch, review: r.feedback });
     await activity.log('agent.started', { task: task.id, step: 'review', agent: d.agent.name });
     const result = await budget.agent.run({ prompt, cwd: wt.path, timeoutMs: config.agent.minutes * 60_000, schema: FIX_SCHEMA });
@@ -314,6 +318,8 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     }
     await discardChanges(exec, wt.path);
     const ctx = { ...d, agent: budget.agent };
+    // Again only if the change needs other packages.
+    if (config.test) await installPackages(ctx, { task: task.id, dir: wt.path });
     const tests = await runTests(ctx, { worktree: wt.path, outDir });
     const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base, doubt: fixNotSeen }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
     await d.host.push({ branch: wt.branch, worktree: wt.path });

@@ -17,6 +17,7 @@ import { checkDevices, checkVideos, fixChecks, type Check } from './proof/checks
 import { toClip, videoLink } from './proof/clip.ts';
 import { deviceSession, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, warmUpDeviceTools, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
+import { installPackages } from './packages.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
@@ -457,6 +458,9 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if ((await head(exec, wt.path)) !== p.base) {
         await activity.log('fix.found', { task: task.id, note: 'the branch already has commits beyond the base; using them as the fix' });
       } else {
+        await installPackages(d, { task: task.id, dir: wt.path });
+        // Nothing the install left behind may reach the fix.
+        await discardChanges(exec, wt.path);
         const devices = await fixDevices(d, task, 'fix', wt.path);
         const prompt = fixPrompt({
           task,
@@ -496,6 +500,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
 
     const test = async () => {
       await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
+      if (config.test) await installPackages(d, { task: task.id, dir: wt.path });
       const tests = await runTests(d, { worktree: wt.path, outDir: proofDir });
       if (tests) await activity.log('tests.finished', { task: task.id, passed: tests.passed, code: tests.code });
       const regression = await verifyRegression(d, {
