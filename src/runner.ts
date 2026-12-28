@@ -533,8 +533,6 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (!seen.length) break;
       p.retries = (p.retries ?? 0) + 1;
       await persist();
-      await installPackages(d, { task: task.id, dir: wt.path });
-      await discardChanges(exec, wt.path);
       const devices = await fixDevices(d, task, `fix-again-${p.retries}`, wt.path);
       const prompt = fixPrompt({
         task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
