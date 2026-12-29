@@ -101,6 +101,32 @@ test('linux: the emulator needs /dev/kvm, and starts with no window when there i
   assert.deepEqual(started[1].args, ['-avd', 'Pixel_9', '-no-snapshot-save', '-no-boot-anim']);
 });
 
+test('android: an emulator that hangs while booting is stopped and started once more, and never left hanging', async () => {
+  const boot = async (bootsOnGo: number) => {
+    const started: string[][] = [];
+    let stopped = 0;
+    const exec = fakeExec((_cmd, args) => {
+      if (args[0] === 'devices') return { stdout: `List of devices attached\n${started.length === bootsOnGo ? 'emulator-5554\tdevice\n' : ''}` };
+      if (args.slice(2).join(' ') === 'emu avd name') return { stdout: 'Pixel_9\r\nOK\r\n' };
+      if (args.includes('getprop')) return { stdout: '1\n' };
+      return {};
+    });
+    const result = { code: 0, stdout: '', stderr: '', timedOut: false };
+    const start = (_cmd: string, args: string[]): Proc => {
+      assert.equal(stopped, started.length, 'the one before was stopped first');
+      started.push(args);
+      return { output: () => '', done: Promise.resolve(result), stop: async () => { stopped++; return result; } };
+    };
+    const device = androidEmulator({ platform: 'darwin', sdkDir: '/sdk', avd: 'Pixel_9', bootPollMs: 5, bootWaitMs: 20, exec, start });
+    const serial = await device.prepare().catch((err: Error) => err.message);
+    return { serial, stopped, fresh: started.map((args) => args.includes('-no-snapshot-load')) };
+  };
+  assert.deepEqual(await boot(2), { serial: 'emulator-5554', stopped: 1, fresh: [false, true] });
+  const never = await boot(3);
+  assert.match(never.serial, /did not finish booting .* even after a restart/);
+  assert.deepEqual([never.stopped, never.fresh], [2, [false, true]]);
+});
+
 test('linux: finds the SDK in ~/Android/Sdk only on Linux, and reports missing build tools', async () => {
   await withEnv({ ANDROID_HOME: '/custom/sdk', ANDROID_SDK_ROOT: undefined }, async () => {
     assert.equal(androidSdkDir('linux'), '/custom/sdk');
