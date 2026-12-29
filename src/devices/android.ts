@@ -54,6 +54,8 @@ export interface AndroidOptions {
   headless?: boolean;
   /** How often to check that a started emulator has booted. */
   bootPollMs?: number;
+  /** How long a started emulator gets to boot. A second go, after a restart, gets twice as long. Defaults to 5 minutes. */
+  bootWaitMs?: number;
 }
 
 /** The font scale for "large" text. */
@@ -101,24 +103,35 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
     return undefined;
   }
 
-  /** Starts the emulator and waits until it has booted. */
+  /** Starts the emulator and waits until it has booted. One that hangs is stopped and started once more, without its saved state. */
   async function boot(): Promise<string> {
     const avd = opts.avd ?? (await avds())[0];
     if (!avd) throw new Error('No Android virtual device to start');
+    const wait = opts.bootWaitMs ?? 5 * 60_000;
+    const serial = (await bootOnce(avd, wait)) ?? (await bootOnce(avd, wait * 2, ['-no-snapshot-load']));
+    if (!serial) throw new Error(`The Android emulator "${avd}" did not finish booting within ${Math.round((wait * 3) / 60_000)} minutes, even after a restart`);
+    return serial;
+  }
+
+  async function bootOnce(avd: string, waitMs: number, extra: string[] = []): Promise<string | undefined> {
     // Left running for the next task; killed with Gridbuild.
-    const args = ['-avd', avd, '-no-snapshot-save', '-no-boot-anim', ...(headless ? ['-no-window', '-no-audio', '-gpu', 'swiftshader_indirect'] : [])];
-    startProc(emulator, args, { timeoutMs: 24 * 3600_000 });
+    const args = ['-avd', avd, '-no-snapshot-save', '-no-boot-anim', ...extra, ...(headless ? ['-no-window', '-no-audio', '-gpu', 'swiftshader_indirect'] : [])];
+    const proc = startProc(emulator, args, { timeoutMs: 24 * 3600_000 });
     const poll = opts.bootPollMs ?? 5000;
-    for (let waited = 0; waited < 300_000; waited += poll) {
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
       await sleep(poll);
-      const serial = await running(avd);
+      // On a busy machine adb itself can time out: ask again.
+      const serial = await running(avd).catch(() => undefined);
       if (!serial) continue;
       const booted = await exec(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], { timeoutMs: 15_000 });
       if (booted.stdout.trim() !== '1') continue;
       // Storage mounts a little after boot; recordings and test files go to /sdcard.
       if ((await exec(adb, ['-s', serial, 'shell', 'ls', '/sdcard/'], { timeoutMs: 15_000 })).code === 0) return serial;
     }
-    throw new Error(`The Android emulator "${avd}" did not finish booting within 5 minutes`);
+    // Left hanging, it would keep the next one from starting: a virtual device runs only once.
+    await proc.stop();
+    return undefined;
   }
 
   return {
