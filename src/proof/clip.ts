@@ -18,7 +18,7 @@ const moving = (hi: number) => `mpdecimate=keep=60:hi=${hi}:lo=320:frac=0.33`;
  * fainter than a blinking text cursor, so it has to miss both. The second sees faint ones too: it takes the
  * brightest value each pixel has in about a second, which stays the same while a cursor blinks.
  */
-const FIND = `${FRAMES},scale=360:-2,format=gray,split[a][b];[a]${moving(4608)}[clear];[b]tmedian=radius=16:percentile=1,${moving(768)}[faint]`;
+const FIND = `${FRAMES},scale=360:-2,format=gray,split[a][b];[a]${moving(6144)}[clear];[b]tmedian=radius=16:percentile=1,${moving(768)}[faint]`;
 
 /** Said under the videos, so nobody takes them for the full recordings. */
 export const CLIP_NOTE = 'Waits are cut and the videos play at 1.5x speed.';
