@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { doctor } from '../src/doctor.ts';
 import { settleUsageCounts, setup, type Ask, type Item } from '../src/setup.ts';
 import { telemetryEnabled } from '../src/telemetry.ts';
-import { fakeDevice, fakeExec, tempDir } from './fakes.ts';
+import { fakeDevice, fakeExec, fixtureRepo, gitAndFakes, tempDir } from './fakes.ts';
 
 /** A Mac with Homebrew, npm, git, Xcode and gh (signed out); nothing else until the fake terminal installs it. */
 function machine() {
@@ -139,4 +140,36 @@ test('init: usage counts stay on without a flag, and --no-telemetry keeps them o
   assert.deepEqual(lines.map((l) => /: (on|off)\./.exec(l)?.[1]), ['on', 'off', 'off', 'on']);
   settle(undefined, { DO_NOT_TRACK: '1' });
   assert.match(lines.at(-1)!, /: off\./);
+});
+
+test('init and doctor: name the EXPO_PUBLIC_ settings the build here will not have, never their values', async () => {
+  const repo = await fixtureRepo({
+    'package.json': JSON.stringify({ dependencies: { expo: '^54.0.0' } }),
+    '.gitignore': '.env.local\n',
+    '.env': 'EXPO_PUBLIC_API_URL=https://secret.example\nEXPO_PUBLIC_EMPTY=\n',
+    'src/a.ts': 'use(process.env.EXPO_PUBLIC_API_URL, process.env.EXPO_PUBLIC_STORE_KEY!, process.env.EXPO_PUBLIC_EMPTY);\n',
+    'src/a.test.ts': 'process.env.EXPO_PUBLIC_ONLY_IN_TESTS;\n',
+  });
+  writeFileSync(join(repo, '.env.local'), 'EXPO_PUBLIC_STORE_KEY=appl_local\n'); // ignored by git, so not in a fresh checkout
+  const lines: string[] = [];
+  const { exec, terminal } = machine();
+  const real = gitAndFakes((cmd, args, opts) => exec(cmd, args, opts));
+  await setup({
+    repoDir: repo, exec: real, terminal, ask: scripted([]), interactive: false, write: (l) => lines.push(l), platform: 'darwin', env: {}, devices: devices(),
+    answers: { provider: 'claude', platforms: ['android'], install: [] },
+  });
+  assert.match(lines.join('\n'), /Still to do:[\s\S]*The app reads EXPO_PUBLIC_EMPTY, EXPO_PUBLIC_STORE_KEY, which its build here won't have/);
+  const find = async () => (await doctor({ repoDir: repo, exec: real, devices: [] })).find((c) => c.id === 'app-settings');
+  const warned = await find();
+  assert.equal(warned?.status, 'warn');
+  assert.doesNotMatch(JSON.stringify(warned), /secret\.example|appl_local|ONLY_IN_TESTS|API_URL/);
+  // Listed in agent.env and set, or set by the run command itself.
+  const file = join(repo, 'gridbuild.json');
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  config.agent.env = ['EXPO_PUBLIC_STORE_KEY'];
+  config.proof.android.run = `EXPO_PUBLIC_EMPTY=x ${config.proof.android.run}`;
+  writeFileSync(file, JSON.stringify(config));
+  assert.match((await find())?.detail ?? '', /reads EXPO_PUBLIC_STORE_KEY,/, 'listed, but not set');
+  process.env.EXPO_PUBLIC_STORE_KEY = 'made-up';
+  try { assert.equal((await find())?.status, 'ok'); } finally { delete process.env.EXPO_PUBLIC_STORE_KEY; }
 });

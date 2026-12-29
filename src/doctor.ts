@@ -94,6 +94,26 @@ export async function publicRepoCheck(exec: Exec, repo: string, config: Config):
   return { status: 'warn', detail: `could not read GitHub visibility for ${repo}`, fix: 'Check gh access or set "publicRepo": {} in gridbuild.json.' };
 }
 
+/**
+ * The EXPO_PUBLIC_ settings the app's code reads that its build here won't have, by name only. Expo puts them in the app
+ * when it builds, so one that is missing can leave the app stuck on its first screen. Gridbuild builds in a fresh
+ * checkout: a .env file that git ignores isn't there, and a variable gets through only when `agent.env` lists it.
+ */
+export async function missingAppSettings(exec: Exec, repoDir: string, config?: Pick<Config, 'agent' | 'proof'>, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const names = async (pattern: string, files: string[]) => {
+    const r = await exec('git', ['grep', '-hoE', pattern, '--', ...files], { cwd: repoDir, timeoutMs: 15_000 });
+    return new Set(r.stdout.match(/EXPO_PUBLIC_\w+/g) ?? []);
+  };
+  const read = await names('process\\.env\\.EXPO_PUBLIC_[A-Za-z0-9_]+', ['.', ':!*.test.*', ':!*.spec.*']);
+  if (!read.size) return [];
+  const committed = await names('^[[:space:]]*(export[[:space:]]+)?EXPO_PUBLIC_[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*[^[:space:]]', [':(glob)**/.env', ':(glob)**/.env.production']);
+  const runs = `${config?.proof.ios?.run ?? ''} ${config?.proof.android?.run ?? ''}`;
+  return [...read].filter((n) => !committed.has(n) && !(env[n] && config?.agent.env.includes(n)) && !runs.includes(`${n}=`)).sort();
+}
+
+/** What to do about them. */
+export const APP_SETTINGS_FIX = 'If the app needs one to start, set it in your environment and list its name in "agent.env" in gridbuild.json (a .env file that git ignores is not in the checkout Gridbuild builds). A made-up value may be enough to get past the first screen.';
+
 /** Defaults to this machine's platform; tests pass `linux` to see what a Linux box reports. */
 export async function doctor(o: { repoDir: string; exec?: Exec; devices?: DeviceProvider[]; platform?: NodeJS.Platform }): Promise<CheckResult[]> {
   const exec = o.exec ?? run;
@@ -226,6 +246,14 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
         return { status: 'warn', detail: 'none found, so on iOS the AI engineer can open links and take screenshots but not tap or type', fix };
       }
       return { status: 'warn', detail: 'none found, so on Android the AI engineer taps at screen positions with adb', fix };
+    } },
+
+    { id: 'app-settings', name: 'App settings', check: async () => {
+      if (!config || (!config.proof.ios && !config.proof.android)) return { status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
+      const missing = await missingAppSettings(exec, o.repoDir, config);
+      return missing.length
+        ? { status: 'warn', detail: `the app reads ${missing.join(', ')}, which its build here won't have`, fix: APP_SETTINGS_FIX }
+        : { status: 'ok', detail: 'no missing EXPO_PUBLIC_ settings' };
     } },
 
     { id: 'ffmpeg', name: 'ffmpeg', check: async () => {
