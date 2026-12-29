@@ -24,3 +24,20 @@ test('clip: keeps a last screen that is a single frame at the very end', { skip:
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('clip: keeps a small, faint change next to a blinking cursor, and still cuts the wait', { skip: ffmpeg ? false : 'ffmpeg is not installed' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gridbuild-clip-'));
+  try {
+    // A cursor that blinks for 20 seconds, and a light grey mark, fainter than the cursor, that shows only from 8 to 12.
+    const video = join(dir, 'ios-after.mp4');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=720x1280:r=30:d=20',
+      '-vf', "drawbox=x=200:y=400:w=5:h=40:color=blue:t=fill:enable='lt(mod(t,1),0.5)',drawbox=x=400:y=400:w=24:h=24:color=0xC8C8C8:t=fill:enable='between(t,8,12)'", '-pix_fmt', 'yuv420p', video]);
+    const clip = await toClip(run, video);
+    const mark = execFileSync('ffmpeg', ['-v', 'error', '-i', clip, '-vf', 'crop=16:16:404:404,scale=1:1,format=gray', '-f', 'rawvideo', '-']);
+    const shown = [...mark].filter((level) => level < 225).length;
+    assert.ok(shown >= 30, `the mark is on screen for at least a second, not ${shown} of ${mark.length} frames`);
+    assert.ok(mark.length < 9 * 30, `the waits are cut: ${mark.length / 30} seconds, and 13.3 with none cut`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
