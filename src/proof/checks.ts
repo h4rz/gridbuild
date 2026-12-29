@@ -33,8 +33,11 @@ function videoCheck(device: DeviceProvider, filmed: Filmed, outDir: string, labe
   return { name, state: 'NOT CHECKED', reason: note ?? 'no video was recorded', video: video?.file };
 }
 
-/** Tests and the after video on each platform in gridbuild.json. */
-export function fixChecks(ctx: ProofContext, o: { tests?: TestResult; after: Filmed; outDir: string }): Check[] {
+/**
+ * Tests and the after video on each platform in gridbuild.json. An app that works after the fix proves the fix
+ * only if the problem was seen there before it, so without that video the check isn't a PASS.
+ */
+export function fixChecks(ctx: ProofContext, o: { tests?: TestResult; before: Filmed; after: Filmed; outDir: string }): Check[] {
   const checks: Check[] = [];
   if (o.tests) {
     checks.push(o.tests.passed
@@ -43,7 +46,11 @@ export function fixChecks(ctx: ProofContext, o: { tests?: TestResult; after: Fil
   }
   for (const device of ctx.devices) {
     if (!ctx.config.proof[device.platform]) continue;
-    checks.push(videoCheck(device, o.after, o.outDir, undefined, `${device.name} video`));
+    const check = videoCheck(device, o.after, o.outDir, undefined, `${device.name} video`);
+    const seenBefore = o.before.videos.some((v) => v.platform === device.platform && !v.attempt);
+    checks.push(check.state === 'PASS' && !seenBefore
+      ? { ...check, state: 'NOT CHECKED', reason: 'it works in the after video, but the problem was not filmed before the fix' }
+      : check);
   }
   return checks;
 }

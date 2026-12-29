@@ -219,6 +219,29 @@ test('runner: when the after video shows the fix not working, the AI engineer ge
   assert.doesNotMatch(host.opened[0].body, /could not show the fix/);
 });
 
+test('runner: a fix that works on video is not a PASS where the problem was never filmed', async () => {
+  const agent = fakeAgent((job) => {
+    if (job.schema === FIX_SCHEMA) {
+      writeFiles(job.cwd, { 'a.txt': 'Hello\n' });
+      return { data: { wrong: 'A typo.', changed: 'Changed it.', tested: 'Read it.', notChecked: [] } };
+    }
+    if (job.schema === DRIVE_SCHEMA) return { data: job.prompt.includes('after the fix') ? { shown: true } : { shown: true, reproduced: true } };
+    return { data: { plan: 'Fix it', files: ['a.txt'], estimatedLines: 1 } };
+  });
+  const { deps, host } = await setup(agent);
+  const android = fakeDevice('android');
+  let starts = 0;
+  const slow = { ...android, prepare: async () => { if (++starts === 1) throw new Error('the emulator did not boot'); return android.prepare(); } };
+  deps.devices = [fakeDevice('ios'), slow];
+  deps.config.proof.android = { run: 'true' };
+  await deps.queue.add(task);
+  assert.ok(await runOnce(deps, 'github-3'));
+  const { body } = host.opened[0];
+  assert.ok(body.includes('| iOS Simulator video | PASS |'), body);
+  assert.ok(body.includes('| Android Emulator video | NOT CHECKED: it works in the after video, but the problem was not filmed before the fix |'), body);
+  assert.ok(body.includes('android-after'), 'the after video is still shown');
+});
+
 test('runner: an after video that still shows the bug is a FAIL and makes a draft; one that shows nothing is NOT CHECKED', async () => {
   const broken = { shown: false, reproduced: true, reason: 'it still says Helo' };
   const blocked = { shown: false, note: 'a sign-in screen was in the way' };

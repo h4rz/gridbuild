@@ -571,7 +571,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const before = p.before ?? { videos: [], notChecked: [] };
       const after = p.after ?? { videos: [], notChecked: [] };
       const videos = [...before.videos, ...after.videos];
-      const fixed = fixChecks(d, { tests: p.tests, after, outDir: proofDir });
+      const fixed = fixChecks(d, { tests: p.tests, before, after, outDir: proofDir });
       const deviceChecks = p.deviceChecks ?? [];
       const checks: Check[] = [...fixed, p.regression ?? regressionCheck('NOT CHECKED', 'the task was tested before regression verification was available'), ...deviceChecks];
       // Failing tests, or a device that still shows the problem: not ready for review.
