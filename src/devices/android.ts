@@ -118,9 +118,11 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
     const args = ['-avd', avd, '-no-snapshot-save', '-no-boot-anim', ...extra, ...(headless ? ['-no-window', '-no-audio', '-gpu', 'swiftshader_indirect'] : [])];
     const proc = startProc(emulator, args, { timeoutMs: 24 * 3600_000 });
     const poll = opts.bootPollMs ?? 5000;
-    for (let waited = 0; waited < waitMs; waited += poll) {
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
       await sleep(poll);
-      const serial = await running(avd);
+      // On a busy machine adb itself can time out: ask again.
+      const serial = await running(avd).catch(() => undefined);
       if (!serial) continue;
       const booted = await exec(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], { timeoutMs: 15_000 });
       if (booted.stdout.trim() !== '1') continue;

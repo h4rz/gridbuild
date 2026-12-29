@@ -105,7 +105,10 @@ test('android: an emulator that hangs while booting is stopped and started once 
   const boot = async (bootsOnGo: number) => {
     const started: string[][] = [];
     let stopped = 0;
+    let asked = 0;
     const exec = fakeExec((_cmd, args) => {
+      // adb is too slow to answer the first time.
+      if (args[0] === 'devices' && started.length && !asked++) return { code: 124, timedOut: true };
       if (args[0] === 'devices') return { stdout: `List of devices attached\n${started.length === bootsOnGo ? 'emulator-5554\tdevice\n' : ''}` };
       if (args.slice(2).join(' ') === 'emu avd name') return { stdout: 'Pixel_9\r\nOK\r\n' };
       if (args.includes('getprop')) return { stdout: '1\n' };
