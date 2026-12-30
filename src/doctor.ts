@@ -106,7 +106,7 @@ async function missingAppSettings(exec: Exec, repoDir: string, config: Pick<Conf
   };
   const read = await names('process\\.env\\.EXPO_PUBLIC_[A-Za-z0-9_]+', ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', ':!*.test.*', ':!*.spec.*']);
   if (!read.size) return [];
-  const committed = await names('^[[:space:]]*(export[[:space:]]+)?EXPO_PUBLIC_[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*[^[:space:]]', [':(glob)**/.env', ':(glob)**/.env.production']);
+  const committed = await names('^[[:space:]]*(export[[:space:]]+)?EXPO_PUBLIC_[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*["\']?[^[:space:]"\'#]', [':(glob)**/.env', ':(glob)**/.env.production']);
   const runs = [config.proof.ios?.run, config.proof.android?.run].filter((c) => c !== undefined);
   return [...read].filter((n) => !committed.has(n) && !(process.env[n] && config.agent.env.includes(n)) && runs.some((c) => !c.includes(`${n}=`))).sort();
 }

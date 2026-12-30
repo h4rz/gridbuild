@@ -193,7 +193,7 @@ test('doctor: an old .gridbuild/lessons.md is a warning that says where its app 
 test('doctor: names the EXPO_PUBLIC_ settings the build here will not have, never their values', async () => {
   const repo = await fixtureRepo({
     '.gitignore': '.env.local\n',
-    '.env': 'EXPO_PUBLIC_API_URL=https://secret.example\nEXPO_PUBLIC_EMPTY=\n',
+    '.env': 'EXPO_PUBLIC_API_URL="https://secret.example"\nEXPO_PUBLIC_EMPTY="" # add yours\n',
     'README.md': 'process.env.EXPO_PUBLIC_ONLY_IN_DOCS\n',
     'src/a.ts': 'use(process.env.EXPO_PUBLIC_API_URL, process.env.EXPO_PUBLIC_STORE_KEY!, process.env.EXPO_PUBLIC_EMPTY);\n',
     'src/a.test.ts': 'process.env.EXPO_PUBLIC_ONLY_IN_TESTS;\n',
