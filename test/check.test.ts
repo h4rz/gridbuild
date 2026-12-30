@@ -10,7 +10,7 @@ import { parseConfig } from '../src/config.ts';
 import { run } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
-import { crashOf } from '../src/proof/regression.ts';
+import { failedAssertion } from '../src/proof/regression.ts';
 import { fileQueue } from '../src/queue.ts';
 import type { AgentJob, AgentResult } from '../src/types.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
@@ -21,7 +21,7 @@ const spec = (title: string, body: string) => `import assert from 'node:assert/s
 const GOOD_TEST = { 'test/greeting.test.js': spec('says Hello', "assert.equal(app.greeting('Sam'), 'Hello, Sam!')") };
 
 /** An app on "GitHub" (a local origin) with pull request 7, and a clone of it to run the check in. */
-async function setup(change: Record<string, string>, o: { fork?: boolean; config?: object; drive?: (job: AgentJob) => Partial<AgentResult>; run?: string; base?: Record<string, string> } = {}) {
+async function setup(change: Record<string, string>, o: { npmFails?: string; fork?: boolean; config?: object; drive?: (job: AgentJob) => Partial<AgentResult>; run?: string; base?: Record<string, string> } = {}) {
   const origin = await fixtureRepo({ 'package.json': '{ "type": "module" }\n', '.gitignore': 'node_modules/\n', 'src/greeting.js': OLD, ...o.base });
   const before = await gitIn(origin, 'rev-parse', 'HEAD');
   await gitIn(origin, 'checkout', '-q', '-b', 'fix-greeting');
@@ -46,6 +46,7 @@ async function setup(change: Record<string, string>, o: { fork?: boolean; config
     if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify(pr) };
     if (cmd === 'npm') {
       installed.push(readFileSync(join(opts.cwd!, 'package-lock.json'), 'utf8').trim());
+      if (o.npmFails === installed.at(-1)) return { code: 1 };
       writeFiles(opts.cwd!, { 'node_modules/x/index.js': '' });
       return { code: 0 };
     }
@@ -107,7 +108,7 @@ test('check: a named test proves nothing when it crashes on the old code, and FA
   }, { base: { 'src/greeting.js': 'export const remove = (list, item) => list.filter((x) => !item.equals(x));\n' } });
   const crash = await changed.check({ testName: 'removes one' });
   assert.equal(crash.result, 'NOT CHECKED');
-  assert.match(crash.reason, /crashed \(.*equals is not a function.*instead of failing an assertion/);
+  assert.match(crash.reason, /stopped with an error instead of a failed assertion/);
 
   const both = await (await setup({ 'src/greeting.js': NEW, 'test/greeting.test.js': spec('greets', "assert.match(app.greeting('Sam'), /Sam/)") })).check({ testName: 'greets' });
   assert.deepEqual([both.result, both.reason], ['FAIL', 'Named test: the named test also passed on the base']);
@@ -131,6 +132,9 @@ test('check: a failing test, a problem still on screen, or an app that no longer
   const build = await (await setup({ 'src/greeting.js': NEW, ...GOOD_TEST }, { run: 'grep -q Helo src/greeting.js' })).check({ testName: 'says Hello' });
   assert.equal(build.result, 'FAIL');
   assert.match(build.reason, /it built before the change, but not after it/);
+  const unseen = await setup({ 'src/greeting.js': NEW, ...GOOD_TEST }, { run: 'grep -q Helo src/greeting.js' });
+  unseen.deps.devices[0].record = async () => { throw new Error('no recording'); };
+  assert.equal((await unseen.check({ testName: 'says Hello' })).result, 'FAIL', 'also when the before build was not filmed');
   const never = await (await setup({ 'src/greeting.js': NEW, ...GOOD_TEST }, { run: 'false' })).check({ testName: 'says Hello' });
   assert.deepEqual([never.result, states(never)['ios-video']], ['PASS', 'NOT CHECKED'], 'an app that never built says nothing about the change');
 });
@@ -141,6 +145,13 @@ test('check: the old code is tested with its own packages, and the app is filmed
   assert.equal(r.result, 'PASS', r.reason);
   // Before video, tests after the change, the named test on the old code, after video (a clean checkout).
   assert.deepEqual(t.installed, ['{"v":1}', '{"v":2}', '{"v":1}', '{"v":2}']);
+});
+
+test('check: never PASS when tests fail and the packages would not install', async () => {
+  const t = await setup({ 'src/greeting.js': NEW, ...GOOD_TEST, 'test/other.test.js': spec('other', 'assert.fail()'), 'package-lock.json': '2' }, { base: { 'package-lock.json': '1' }, npmFails: '2' });
+  const r = await t.check({ testName: 'says Hello' });
+  assert.deepEqual([r.result, states(r)['named-test']], ['NOT CHECKED', 'PASS']);
+  assert.match(r.reason, /installing the app's packages failed/);
 });
 
 test('check: code from a fork needs --allow-fork, before any of it is fetched', async () => {
@@ -163,6 +174,8 @@ test('check: a branch, here or on origin, and what can not be checked', async ()
   assert.equal((await t.check({}, 'mine')).after, t.after);
   await assert.rejects(t.check({}, 'nope'), /No branch "nope"/);
   await assert.rejects(t.check({}, 'main'), /nothing to check/);
+  await assert.rejects(t.check({}, 'fix-greeting:refs/heads/made'), /is not a branch name/);
+  assert.notEqual((await findTarget(t.exec, t.deps.config, 'fix-greeting')).task.id, (await findTarget(t.exec, t.deps.config, 'mine')).task.id);
   await assert.rejects(t.check({}, 'https://github.com/other/app/pull/7'), /That pull request is in other\/app/);
   await assert.rejects(t.check({ testName: 'x', testFiles: ['src/nope.js'] }), /the change doesn't add or edit that file/);
   // Merged: its commits are in the base branch now, but GitHub still knows where it started.
@@ -170,13 +183,17 @@ test('check: a branch, here or on origin, and what can not be checked', async ()
   assert.equal((await t.check()).before, t.before);
 });
 
-test('check: tells a crash from a failed assertion, for the named test only', () => {
-  const jest = "  ✕ adds one (3 ms)\n  ✕ other (1 ms)\n\n  ● list › adds one\n\n    expect(received).toBe(expected)\n\n  ● list › other\n\n    TypeError: x.add is not a function\n";
-  assert.equal(crashOf(jest, 'adds one'), undefined);
-  assert.equal(crashOf(jest, 'other'), 'TypeError: x.add is not a function');
-  const vitest = ' × a.test.ts > adds one 6ms\n   → (0 , add) is not a function\n FAIL  a.test.ts > adds one\nTypeError: (0 , add) is not a function\n';
-  assert.match(crashOf(vitest, 'adds one')!, /is not a function/);
-  assert.match(crashOf('✕ adds one\nsummary elsewhere\nReferenceError: add is not defined\n', 'adds one')!, /ReferenceError/);
+test('check: only a failed assertion under the named test counts', () => {
+  const jest = "  ✕ adds one (3 ms)\n  ✕ adds one more (1 ms)\n\n  ● list › adds one\n\n    RangeError: too many\n\n    > 4 |   expect(add(1)).toBe(2)\n\n  ● list › adds one more\n\n    expect(received).toBe(expected)\n";
+  assert.equal(failedAssertion(jest, 'adds one'), false);
+  assert.equal(failedAssertion(jest, 'adds one more'), true);
+  const vitest = (why: string) => ` × a.test.ts > list > adds one 6ms\n   → ${why}\n FAIL  a.test.ts > list > adds one\n${why}\n`;
+  assert.equal(failedAssertion(vitest('AssertionError: expected 1 to be 2'), 'adds one'), true);
+  assert.equal(failedAssertion(vitest('AssertionError: expected 1 to be 2'), 'list > adds one'), true);
+  assert.equal(failedAssertion(vitest('TypeError: (0 , add) is not a function'), 'adds one'), false);
+  const swift = '✘ Test "adds one" recorded an issue at A.swift:12:5: Expectation failed: a == b\n✘ Test other() recorded an issue at A.swift:20:5: Caught error: nope\n';
+  assert.equal(failedAssertion(swift, 'adds one'), true);
+  assert.equal(failedAssertion(swift, 'other()'), false);
 });
 
 test('cli: check reports a check that could not run as exit code 2, also as JSON', async () => {
@@ -184,6 +201,7 @@ test('cli: check reports a check that could not run as exit code 2, also as JSON
   const repo = await fixtureRepo({ 'a.txt': 'a' });
   assert.equal((await cli('check', '--repo', repo)).code, 2);
   assert.equal((await cli('check', 'x', '--test-file', 'a', '--repo', repo)).code, 2);
+  for (const args of [[], ['x', '--nope'], ['x', '--agent', 'claude']]) assert.equal(JSON.parse((await cli('check', ...args, '--json', '--repo', repo)).stdout).result, 'ERROR');
   assert.match((await cli('once', '4', '--allow-fork', '--repo', repo)).stderr, /--allow-fork only works with `gridbuild check`/);
   const state = tempDir();
   writeFileSync(join(repo, 'gridbuild.json'), JSON.stringify({ stateDir: state, test: 'true' }));

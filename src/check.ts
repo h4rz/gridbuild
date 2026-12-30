@@ -1,5 +1,6 @@
 // `gridbuild check <pull request or branch>`: checks a change Gridbuild didn't write. It runs the app and
 // the tests before and after it, and only reads from GitHub: nothing is pushed, posted or labelled.
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { endLeftoverDeviceSessions, NO_DEVICE_TOOLS } from './devices/tools.ts';
@@ -11,7 +12,7 @@ import { installPackages } from './packages.ts';
 import { fixChecks, slug, type CheckState } from './proof/checks.ts';
 import { toClip } from './proof/clip.ts';
 import { recordPhase, runTests, type Video } from './proof/proof.ts';
-import { crashOf, regressionCheck, verifyRegression } from './proof/regression.ts';
+import { failedAssertion, regressionCheck, verifyRegression } from './proof/regression.ts';
 import { redact } from './redact.ts';
 import { filmFix, fixNotSeen, type RunnerDeps } from './runner.ts';
 import type { Task } from './types.ts';
@@ -86,6 +87,7 @@ export async function findTarget(exec: Exec, config: Config, ref: string, allowF
       pullRequest: { number: p.number, url: p.url, title: p.title },
     };
   } else {
+    if ((await exec('git', ['check-ref-format', `refs/heads/${ref}`], { cwd: repoDir, timeoutMs: 15_000 })).code !== 0) throw new ConfigError(`"${ref}" is not a branch name. Use a branch name, a pull request number (42) or its link.`);
     const local = await exec('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${ref}^{commit}`], { cwd: repoDir, timeoutMs: 30_000 });
     let after = local.stdout.trim();
     if (local.code === 0) {
@@ -100,7 +102,7 @@ export async function findTarget(exec: Exec, config: Config, ref: string, allowF
     }
     const base = await baseCommit(exec, repoDir, config.baseBranch, true, config.github.fork?.remote);
     const commits = await git(exec, repoDir, ['log', '--reverse', '--max-count=30', '--format=%B', `${base}..${after}`]);
-    found = { branch: ref, base, after, title: `Branch ${ref}`, body: commits && `Commit messages:\n\n${commits}`, id: `check-branch-${slug(ref)}` };
+    found = { branch: ref, base, after, title: `Branch ${ref}`, body: commits && `Commit messages:\n\n${commits}`, id: `check-${slug(ref)}-${createHash('sha256').update(ref).digest('hex').slice(0, 8)}` };
   }
   const split = await exec('git', ['merge-base', found.base, found.after], { cwd: repoDir, timeoutMs: 60_000 });
   const before = split.stdout.trim();
@@ -170,8 +172,9 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
     let named = o.testName === undefined
       ? regressionCheck('NOT CHECKED', 'no test was named (--test-name)')
       : await verifyRegression(d, { task: task.id, test: { name: o.testName, files }, base: target.before, fix: target.after, tests, worktree, outDir, timeoutMs: config.testMinutes * 60_000 });
-    const crash = named.state === 'PASS' ? crashOf(await readFile(join(outDir, 'regression-base.txt'), 'utf8'), o.testName!) : undefined;
-    if (crash) named = regressionCheck('NOT CHECKED', `on the old code the named test crashed (${crash.slice(0, 200)}) instead of failing an assertion. That can mean the test doesn't fit the old code, so it proves nothing either way`);
+    if (named.state === 'PASS' && !failedAssertion(await readFile(join(outDir, 'regression-base.txt'), 'utf8'), o.testName!)) {
+      named = regressionCheck('NOT CHECKED', "on the old code the named test stopped with an error instead of a failed assertion. That can mean it doesn't fit the old code, so it proves nothing either way; see regression-base.txt");
+    }
     goOn();
     const after = await filmFix(d, { task, worktree, base: target.before, doubt: fixNotSeen }, (dir) => recordPhase(d, { task, worktree: dir, outDir, phase: 'after' }));
     goOn();
@@ -188,17 +191,18 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
     for (const device of d.devices) {
       const c = rows.find((x) => x.name === `${device.name} video`);
       if (!c) continue;
-      const built = before.videos.some((v) => v.platform === device.platform);
-      const broke = built && c.reason?.startsWith('the app did not build and launch (exit code');
+      const broke = before.built?.includes(device.platform) && after.buildFailed?.includes(device.platform);
       row(`${device.platform}-video`, c.name, broke ? 'FAIL' : c.state === 'PASS' ? 'FILMED' : c.state, broke ? `it built before the change, but not after it: ${c.reason}` : c.reason);
     }
 
     const failed = checks.filter((c) => c.state === 'FAIL');
     const spent = taskSpend((await activity.read()).filter((e) => e.ts >= started), task.id);
+    // The named test can pass while others fail for want of a package.
+    const untested = named.state === 'PASS' && !tests?.passed;
     const report: CheckReport = {
       version: 1,
-      result: failed.length ? 'FAIL' : named.state,
-      reason: failed.length ? failed.map((c) => `${c.name}: ${c.reason}`).join('; ') : named.reason ?? '',
+      result: failed.length ? 'FAIL' : untested ? 'NOT CHECKED' : named.state,
+      reason: failed.length ? failed.map((c) => `${c.name}: ${c.reason}`).join('; ') : (untested ? noPackages : named.reason) ?? '',
       pullRequest: target.pullRequest ?? null,
       branch: target.branch,
       before: target.before,

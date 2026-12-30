@@ -42,23 +42,26 @@ export async function namedResult(run: TestResult, name: string): Promise<'pass'
   return results.size === 1 ? [...results][0] : undefined;
 }
 
+const CRASH = /\b(?:TypeError|ReferenceError)\b|is not a (?:function|constructor)\b|\bis not defined\b|Element type is invalid/;
+/** How Node, Jest, Vitest, Swift Testing and Testing Library say that a check in the test failed. */
+const ASSERTION = /\bAssertionError\b|ERR_ASSERTION|^\s*(?:Error: )?expect\(|: Expectation failed|Unable to find an? (?:accessible )?element/;
+
 /**
- * The error, when the named test crashed instead of failing an assertion. On the old code that can only mean the
- * test doesn't fit it: it calls something the change adds, or passes what the old function didn't take. In a
- * compiled language such a test doesn't build, so it is never named.
+ * Whether the named test failed because a check in it failed, going by what the reporter prints under its name.
+ * Any other error on the old code can mean the test doesn't fit it: it calls something the change adds, or
+ * passes what the old function didn't take. In a compiled language such a test doesn't build, so it is never named.
  */
-export function crashOf(output: string, name: string): string | undefined {
-  const lines = stripVTControlCharacters(output).split('\n');
-  const result = /^\s*(?:●|✓|✕|×|√|FAIL\b|(?:not )?ok \d)/;
+export function failedAssertion(output: string, name: string): boolean {
+  const result = /^\s*(?:[●✓✔✕✘×√◇]|FAIL\b|(?:not )?ok \d)/;
+  const exact = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const heading = new RegExp(`(?:[>›●✕×-]|Test) "?${exact}"?(?:\\s+\\(?[\\d.]+ ?m?s\\)?| recorded an issue.*| failed after.*)?\\s*$`);
   const about: string[] = [];
   let inside = false;
-  for (const line of lines) {
-    if (result.test(line)) inside = line.includes(name);
+  for (const line of stripVTControlCharacters(output).split('\n')) {
+    if (result.test(line)) inside = heading.test(line);
     if (inside) about.push(line);
   }
-  // A reporter that prints the reason somewhere else: look at all of it.
-  const reason = about.some((l) => /error|expect|assert/i.test(l)) ? about : lines;
-  return reason.find((l) => /\b(?:TypeError|ReferenceError)\b|is not a (?:function|constructor)\b|\bis not defined\b|Element type is invalid/.test(l))?.trim();
+  return about.some((l) => ASSERTION.test(l)) && !about.some((l) => CRASH.test(l));
 }
 
 const pendingRestore = (outDir: string) => join(outDir, '.regression-in-progress');

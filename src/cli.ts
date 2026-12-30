@@ -21,6 +21,7 @@ import { fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
+import { redact } from './redact.ts';
 import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
 import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
@@ -299,6 +300,12 @@ const COMMANDS = ['init', 'doctor', 'once', 'check', 'watch', 'approve', 'status
 export type Usage = Partial<UsageEvent> & { off?: boolean };
 
 export async function main(argv: string[], usage: Usage = {}): Promise<number> {
+  /** Why `check` couldn't run. A program that asked for JSON gets it there too. */
+  const checkFailed = (why: string) => {
+    err(redact(why));
+    if (argv.includes('--json')) out(checkErrorJson(why));
+    return 2;
+  };
   let parsed;
   try {
     parsed = parseArgs({
@@ -307,6 +314,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
       options: { ...ANSWER_OPTIONS, ...CHECK_OPTIONS, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
+    if (argv.includes('check')) return checkFailed((e as Error).message);
     err(`${(e as Error).message}\n\n${HELP}`);
     return 2;
   }
@@ -322,7 +330,9 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
   const goesWith = (name: string) => (name === 'json' ? ['doctor', 'check'] : name in CHECK_OPTIONS ? ['check'] : name in ANSWER_OPTIONS ? ['init'] : undefined);
   const misplaced = Object.keys(values).find((name) => goesWith(name)?.includes(command) === false);
   if (misplaced && COMMANDS.includes(command)) {
-    err(`--${misplaced} only works with ${goesWith(misplaced)!.map((c) => `\`gridbuild ${c}\``).join(' and ')}.`);
+    const why = `--${misplaced} only works with ${goesWith(misplaced)!.map((c) => `\`gridbuild ${c}\``).join(' and ')}.`;
+    if (command === 'check') return checkFailed(why);
+    err(why);
     return 2;
   }
   const repoDir = resolve(values.repo ?? process.cwd());
@@ -373,8 +383,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
       case 'check': {
         const name = values['test-name']?.trim();
         if (rest.length !== 1 || name === '' || (values['test-file'] && !name)) {
-          err(rest.length !== 1 ? 'Which one change? For example: gridbuild check 42, or gridbuild check my-branch' : '--test-name needs a name, and --test-file goes with it.');
-          return 2;
+          return checkFailed(rest.length !== 1 ? 'Which one change? For example: gridbuild check 42, or gridbuild check my-branch' : '--test-name needs a name, and --test-file goes with it.');
         }
         try {
           // As a dry run: nothing here may reach GitHub.
@@ -387,9 +396,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           return checkExitCode(report);
         } catch (e) {
           if (stop.signal.aborted) return 130;
-          err((e as Error).message);
-          if (values.json) out(checkErrorJson((e as Error).message));
-          return 2;
+          return checkFailed((e as Error).message);
         }
       }
       case 'watch':
