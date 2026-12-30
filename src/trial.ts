@@ -43,7 +43,10 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
       const remote = fork?.remote ?? 'origin';
       const commit = await baseCommit(exec, config.repoDir, config.baseBranch, true, remote)
         .catch(() => baseCommit(exec, config.repoDir, `${remote}/${config.baseBranch}`, false))
-        .catch(() => baseCommit(exec, config.repoDir, config.baseBranch, false));
+        .catch((err) => {
+          if (fork) throw err; // the local branch is the fork's, not what a task builds
+          return baseCommit(exec, config.repoDir, config.baseBranch, false);
+        });
       await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
     } catch (err) {
       return none(`a fresh checkout of ${config.baseBranch} couldn't be made: ${(err as Error).message}`);
