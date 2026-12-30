@@ -15,6 +15,7 @@ import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
 import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
 import { iosSimulator } from './devices/ios.ts';
+import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
 import { run, runInTerminal, shutdown } from './exec.ts';
 import { fileLessons } from './lessons.ts';
@@ -37,7 +38,8 @@ Usage: gridbuild <command> [options]
 
 Commands:
   init           Set up this machine and the repo: pick Claude Code or Codex, install what
-                 you tick, sign in, and write gridbuild.json (--yes takes every default)
+                 you tick, sign in, find your app, build and open it once to see that it
+                 works, and write gridbuild.json (--yes takes every default)
   doctor         Check git, gh, the coding agent (Claude Code or Codex), the iOS Simulator,
                  the Android Emulator, the device tools, and who can merge to the base branch
                  (--json: for programs)
@@ -74,8 +76,16 @@ Options for check:
 Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --agent <name>           claude or codex
   --platforms <list>       What to film on: ios,android or one of them
-  --ios-run <command>      Builds, installs and opens the app on the simulator, then exits
-  --android-run <command>  The same for the emulator. Expo apps don't need these two
+  --ios-app <name>         Which app, when the repo has more than one: an Xcode scheme, or an
+                           Expo app's folder. init lists the names
+  --android-app <name>     The same for Android: a Gradle module and variant, like app:debug
+  --ios-run <command>      Your own command, when init can't find the app or it builds another
+                           way: it builds, installs and opens the app on the simulator, then exits
+  --android-run <command>  The same for the emulator
+  --try-build              Build the app now and see it open. It takes minutes and starts a
+                           simulator or emulator. If it fails, gridbuild.json isn't written.
+                           Also tries the commands in a gridbuild.json that is already there
+  --no-try-build           Don't
   --test <command>         Runs your tests (default: npm test, if there is a test script)
   --base-branch <name>     Where pull requests go (default: the repo's own)
   --deep-link <url>        Opens the app on the right screen
@@ -83,7 +93,8 @@ Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --install <list>         What it may install: gh, claude, codex, agent-device, argent,
                            ios-simulator, or none
   --no-telemetry           Never send anonymous usage counts from this machine; --telemetry turns them back on
-  -y, --yes                Ask nothing: take the default for the rest, installs included
+  -y, --yes                Ask nothing: take the default for the rest, installs and the trial
+                           build included
 `;
 
 const out = (text: string) => process.stdout.write(text + '\n');
@@ -158,9 +169,10 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
     err(`${repoDir} is not a git repository. Run init in your app's repo.`);
     return 1;
   }
+  const finder = await appFinder({ exec: run, repoDir, write: err });
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !yes;
   if (!interactive && !yes) {
-    const missing = await missingAnswers(run, repoDir, answers);
+    const missing = await missingAnswers(finder, repoDir, answers);
     if (missing.length) {
       err(`No one is at the terminal to ask, so init needs these too:\n${missing.map((m) => `  ${m}`).join('\n')}\n\nNothing was changed. \`gridbuild --help\` lists every option.`);
       return 2;
@@ -169,12 +181,12 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
     answers = { ...answers, install: answers.install ?? [] };
   }
   const ask = interactive ? terminalAsk(out) : defaultAsk;
-  await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out });
+  const ready = await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out, finder });
   settleUsageCounts({ answer: telemetry, write: out });
   out(`\nWhere things stand (gridbuild doctor):\n`);
   const results = await doctor({ repoDir });
   out(formatDoctor(results));
-  return 0;
+  return ready ? 0 : 1;
 }
 
 /** `gridbuild approve <task id>`: applied now, or by the next `gridbuild once` if one is running. */

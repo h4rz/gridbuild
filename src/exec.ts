@@ -228,3 +228,14 @@ export async function shutdown(graceMs = 10_000): Promise<void> {
 export function firstLine(text: string): string {
   return text.trim().split('\n')[0]?.trim() ?? '';
 }
+
+/** The part of a failed build's output that says why: Gradle's own summary, the compiler's errors, or else the last lines. */
+export function usefulEnd(output: string, max = 15): string {
+  const lines = output.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
+  const errors = [...new Set(lines.filter((l) => /(^|\s)(fatal )?error: |^e: /.test(l)))].slice(0, max);
+  const from = lines.findIndex((l) => l.startsWith('* What went wrong:'));
+  const to = lines.findIndex((l, i) => i > from && l.startsWith('* Try:'));
+  const summary = from < 0 ? [] : lines.slice(from + 1, to < 0 ? undefined : to);
+  const kept = [...errors, ...summary].slice(0, max);
+  return (kept.length ? kept : lines.slice(-max)).map((l) => l.slice(0, 400)).join('\n');
+}

@@ -47,7 +47,7 @@ test('cli: lessons lists the pending ones, approve and drop take numbers, and st
 
 test('cli: init with flags writes the config for an Expo app, then status reads no tasks', async () => {
   const repo = await fixtureRepo({ 'package.json': JSON.stringify({ scripts: { test: 'jest' }, dependencies: { expo: '^54.0.0' } }) });
-  const init = await cli(['init', '--agent', 'claude', '--platforms', isMac() ? 'ios,android' : 'android'], repo);
+  const init = await cli(['init', '--agent', 'claude', '--platforms', isMac() ? 'ios,android' : 'android', '--no-try-build'], repo);
   assert.equal(init.code, 0, init.stderr);
   const config = JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8'));
   assert.equal(config.baseBranch, 'main');
@@ -109,6 +109,7 @@ test('cli: init with no one at the terminal says which answers are missing and c
     [['--platforms', 'web'], /--platforms takes ios, android/],
     [['--platforms', 'android', '--ios-run', 'x'], /--ios-run needs --platforms to include ios/],
     [['--yes', '--android-run', 'x'], /--android-run needs --platforms to include android/],
+    [['--platforms', 'android', '--android-run', 'x', '--android-app', 'y'], /give one of them/],
     [['--retries', 'two'], /--retries must be a whole number/],
     [['--install', 'xcode'], /--install takes gh, claude/],
   ] as [string[], RegExp][]) {

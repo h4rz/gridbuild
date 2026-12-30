@@ -40,7 +40,8 @@ function scripted(choices: number[], tick: (items: Item[]) => boolean[] = (items
     offered,
     async choose(q, _options, picked) { asked.push(q); return choices.shift() ?? picked; },
     async checklist(items) { offered.push(...items); return tick(items); },
-    async confirm(q) { asked.push(q); return true; },
+    async confirm(q) { asked.push(q); return !q.includes('Build the app now'); },
+    async text(q) { asked.push(q); return ''; },
   };
 }
 
@@ -63,7 +64,7 @@ test('init: with Codex picked, installs and signs in only Codex, offers Argent u
   assert.equal(config.proof.retries, 1, 'the retries picked (Once) are written');
   const said = lines.join('\n');
   assert.match(said, /Nothing is installed or changed until you say so/);
-  assert.match(said, /Still to do:\n {2}- Android: No Android virtual devices/);
+  assert.match(said, /Still to do:\n[\s\S]* {2}- Android: No Android virtual devices/);
 });
 
 test('init: nothing runs that is not ticked, and with no one to sign in it lists the sign-ins instead', async () => {
@@ -101,7 +102,7 @@ test('init: with every answer given it asks nothing, installs only what was name
   const lines: string[] = [];
   await setup({
     repoDir: repo, exec, terminal, ask, interactive: false, write: (l) => lines.push(l), platform: 'darwin', env: {}, devices: devices(),
-    answers: { provider: 'codex', platforms: ['ios'], iosRun: 'make ios', test: 'make test', baseBranch: 'develop', deepLink: 'app://home', retries: 0, install: ['codex', 'argent'] },
+    answers: { provider: 'codex', platforms: ['ios'], iosRun: 'make ios', test: 'make test', baseBranch: 'develop', deepLink: 'app://home', retries: 0, install: ['codex', 'argent'], tryBuild: false },
   });
   assert.deepEqual([ask.asked, ask.offered], [[], []]);
   assert.deepEqual(ran, ['npm install -g @openai/codex']);

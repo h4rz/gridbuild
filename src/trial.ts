@@ -1,0 +1,98 @@
+// The trial build of `gridbuild init`: builds, installs and opens the app the way a real run does, in a fresh
+// checkout of the base branch, and says whether the app was seen open on the device.
+import { mkdir } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { fileActivity } from './activity.ts';
+import type { Config } from './config.ts';
+import { usefulEnd, type Exec } from './exec.ts';
+import { installPackages } from './packages.ts';
+import { BuildFailed, buildAndOpen } from './proof/proof.ts';
+import { lockStateDir } from './queue.ts';
+import { redact } from './redact.ts';
+import type { DeviceProvider } from './types.ts';
+import { baseCommit, createDetachedWorktree, discardChanges, removeDetachedWorktree } from './worktree.ts';
+
+const TASK = 'setup';
+
+export interface Tried {
+  platform: 'ios' | 'android';
+  /** `opened`: seen open on the device. `not tried`: something other than the app stopped it, such as no device. */
+  result: 'opened' | 'failed' | 'not tried';
+  detail: string;
+}
+
+/** Tries `proof.<platform>.run` on each device, one device at a time. */
+export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void }): Promise<Tried[]> {
+  const { config, exec, write } = o;
+  const devices = o.devices.filter((d) => config.proof[d.platform]);
+  const all = (detail: string): Tried[] => devices.map((d) => ({ platform: d.platform, result: 'not tried', detail }));
+  const outDir = join(config.stateDir, 'runs', TASK);
+  const worktree = join(config.stateDir, 'worktrees', TASK);
+  let lock;
+  try { lock = lockStateDir(config.stateDir); } catch (err) { return all((err as Error).message); }
+  try {
+    await mkdir(outDir, { recursive: true });
+    try {
+      // What a task starts from. Offline, the copy of it that is here.
+      const commit = await baseCommit(exec, config.repoDir, config.baseBranch, true)
+        .catch(() => baseCommit(exec, config.repoDir, `origin/${config.baseBranch}`, false))
+        .catch(() => baseCommit(exec, config.repoDir, config.baseBranch, false));
+      await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
+    } catch (err) {
+      return all(`a fresh checkout of ${config.baseBranch} couldn't be made: ${(err as Error).message}`);
+    }
+    const tried: Tried[] = [];
+    for (const device of devices) {
+      write(`\nBuilding for ${device.name}. This can take many minutes.`);
+      const t = await tryOne(device);
+      write(t.result === 'opened' ? `${device.name}: works. ${t.detail}` : `${device.name}: ${t.result === 'failed' ? 'the build does not work yet' : 'not tried'}. ${t.detail}`);
+      tried.push(t);
+      await discardChanges(exec, worktree);
+    }
+    return tried;
+  } finally {
+    await removeDetachedWorktree(exec, config.repoDir, worktree).catch((err: Error) => write(`Could not remove ${worktree}: ${err.message}`));
+    lock.release();
+  }
+
+  async function tryOne(device: DeviceProvider): Promise<Tried> {
+    const { platform } = device;
+    const run = config.proof[platform]!.run;
+    const log = join(outDir, `build-${platform}.log`);
+    const started = Date.now();
+    const problems = await device.check();
+    if (problems.length) return { platform, result: 'not tried', detail: problems.join(' ') };
+    // A `run` command may install them in its own way, so a failure here is told only if the build fails too.
+    const noPackages = await installPackages({ config, exec, activity: fileActivity(config.stateDir) }, { task: TASK, dir: worktree });
+    try {
+      let deviceId: string;
+      try { deviceId = await device.prepare(); } catch (err) { return { platform, result: 'not tried', detail: (err as Error).message }; }
+      const built = await buildAndOpen({ config, exec }, { device, deviceId, run, worktree, outDir, step: platform });
+      const { app, problem } = await built.check();
+      if (app) return { platform, result: 'opened', detail: `It built, installed and opened ${app} in ${Math.max(1, Math.round((Date.now() - started) / 60_000))} min.` };
+      return { platform, result: 'failed', detail: `The command finished, but ${problem ?? 'this device can\'t tell which app is open'}.\nCommand: ${run}` };
+    } catch (err) {
+      const e = err as Error;
+      const output = e instanceof BuildFailed ? e.output : '';
+      const hint = await whatToChange(output, platform);
+      return { platform, result: 'failed', detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
+    } finally {
+      await device.release?.();
+    }
+  }
+
+  /** Plain advice for the errors a first build runs into. */
+  async function whatToChange(output: string, platform: string): Promise<string> {
+    const advice: string[] = [];
+    const ignored = await exec('git', ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'], { cwd: config.repoDir, timeoutMs: 60_000 });
+    const error = usefulEnd(output, 50);
+    const mentioned = ignored.stdout.split('\0').filter((f) => f && !f.endsWith('/') && basename(f).length > 4 && error.includes(basename(f))).slice(0, 5);
+    if (mentioned.length) advice.push(`${mentioned.join(', ')}: on this machine, but git ignores it, so a fresh checkout doesn't have it. Make it in the command before it builds.`);
+    if (/Unsupported class file major version|requires (at least )?(Java|JVM)|JVM runtime version|compatible with Java|invalid source release/i.test(output)) advice.push('Gradle needs another Java version: set JAVA_HOME to it.');
+    if (/SDK location not found/.test(output)) advice.push('Set ANDROID_HOME to your Android SDK folder.');
+    if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(output)) advice.push('The device has this app signed with another key: uninstall it there first.');
+    if (/\bcommand not found\b|: not found\b/.test(error)) advice.push('Install the missing command, or check that it is on your PATH.');
+    advice.push(`If your app builds another way, give your own command with --${platform}-run.`);
+    return `What to change: ${advice.join(' ')}`;
+  }
+}
