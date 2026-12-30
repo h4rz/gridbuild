@@ -1,20 +1,21 @@
 # Gridbuild runner
 
-The free, open-source (MIT) Gridbuild runner: it runs an AI engineer for a mobile app on your own machine. Given one GitHub issue or task file, it reproduces the bug, fixes it with a coding agent, runs the tests, films the change on iOS and Android, and opens a pull request with the videos and the checks. The pull request is the proof. It never merges.
+The free, open-source (MIT) Gridbuild runner: it runs an AI engineer for a mobile app on your own machine. Given one GitHub issue or task file, it reproduces the bug, fixes it with a coding agent, runs the tests, films the change on iOS and Android, and opens a pull request with the videos and the checks. The pull request is the proof. It never merges. It also checks changes it didn't write.
 
 This repo is public. Keep every file fit for that: no secrets, private paths, customer names, plans or internal notes.
 
 ## What it does
 
-`gridbuild once <issue>`, `watch` (a labelled backlog shared by several machines), `--dry-run`, `doctor`, interactive `init`, `status`, `approve`, `lessons`; iOS Simulator and Android emulator on a Mac, Android-only on Linux; Claude Code or Codex with a model per step; plan approval, stopping when a bug can't be reproduced, public-repo guard rails, spending limits, lessons and redaction.
+`gridbuild once <issue>`, `check <pull request or branch>`, `watch` (a labelled backlog shared by several machines), `--dry-run`, `doctor`, interactive `init`, `status`, `approve`, `lessons`; iOS Simulator and Android emulator on a Mac, Android-only on Linux; Claude Code or Codex with a model per step; plan approval, stopping when a bug can't be reproduced, public-repo guard rails, spending limits, lessons and redaction.
 
 ## Language and layout
 
 TypeScript on Node 24, run directly from a clone (Node strips the types, so there's no build step; use only erasable syntax: no enums, namespaces or parameter properties, and `import type` for types). No runtime dependencies: shell out to `git`, `gh`, `claude`, `codex`, `xcrun simctl` and `adb`/`emulator` with `child_process`, always through `src/exec.ts` with a timeout; test with `node --test`.
 
 - `scripts/build.ts`: npm runs it when it packs Gridbuild or installs it from GitHub (`prepare`): writes `src/` as JavaScript to `dist/`, because Node won't strip types inside `node_modules`.
-- `src/cli.ts`: the `gridbuild` command (`init`, `doctor`, `doctor --json`, `once <task>`, `watch`, `approve`, `status`, `lessons`, `--dry-run`).
+- `src/cli.ts`: the `gridbuild` command (`init`, `doctor`, `doctor --json`, `once <task>`, `check <change>`, `watch`, `approve`, `status`, `lessons`, `--dry-run`).
 - `src/setup.ts`: `gridbuild init`: asks for the coding agent and platforms, installs only what the user ticks, signs in, and writes `gridbuild.json`. Every answer can be a flag. Without a terminal it never asks: a missing answer stops it before anything changes (`--yes` takes every default).
+- `src/check.ts`: `gridbuild check`: finds the change and its two commits, films and tests both with the runner's pieces, and prints the result. It only reads from GitHub. A video alone is FILMED, never PASS; the result is PASS only when nothing failed and a named test fails on the old code (a failed assertion, not another error) and passes on the new. Programs read its `--json` and exit codes, so only add to them. Code from a fork needs `--allow-fork`.
 - `src/watch.ts`: `gridbuild watch`: claims the oldest issue with the watch label by creating its branch on GitHub (only one machine can), works it with `once`, labels it `gridbuild-working`, `-failed` or `-blocked`, and updates its own pull requests when someone with write access asks for changes.
 - `src/busy.ts`: whether the machine is busy with its own work (Xcode or Gradle builds, CI jobs, `watch.busy`), so `watch` waits.
 - `src/config.ts`: reads `gridbuild.json` in the target repo; secrets come from environment variables, never the file.

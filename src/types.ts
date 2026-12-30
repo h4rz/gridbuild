@@ -13,6 +13,8 @@ export interface Task {
   /** Plain text or Markdown the AI engineer reads. */
   body: string;
   url?: string;
+  /** For `gridbuild check`: the change is already written, and goes from one commit to the other. */
+  change?: { before: string; after: string };
 }
 
 /** Where a task comes from (a GitHub issue), for `gridbuild once`. */

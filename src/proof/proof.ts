@@ -81,11 +81,12 @@ export async function deviceEnv(config: Config, device: DeviceProvider, deviceId
 export async function recordPhase(
   ctx: ProofContext,
   o: { task: Task; worktree: string; outDir: string; phase: 'before' | 'after'; label?: string },
-): Promise<{ videos: Video[]; notChecked: string[]; buildFailed?: string[]; lockChanged?: boolean }> {
+): Promise<{ videos: Video[]; notChecked: string[]; built?: string[]; buildFailed?: string[]; lockChanged?: boolean }> {
   const videos: Video[] = [];
   const notChecked: string[] = [];
   /** Platforms whose `run` command failed: the app itself didn't build, not the device. */
   const buildFailed: string[] = [];
+  const built: string[] = [];
   /** The build changed a lockfile: once that is put back, what it installed no longer matches. */
   let lockChanged = false;
   await mkdir(o.outDir, { recursive: true });
@@ -123,6 +124,7 @@ export async function recordPhase(
         buildFailed.push(device.platform);
         throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
       }
+      built.push(device.platform);
 
       const { app, problem } = await waitForApp(device, deviceId, since);
       if (problem) await ctx.activity.log('app.closed', { task: o.task.id, step, problem });
@@ -164,7 +166,7 @@ export async function recordPhase(
     // Building and filming must never change the fix.
     await discardChanges(ctx.exec, o.worktree);
   }
-  return { videos, notChecked, ...(buildFailed.length ? { buildFailed } : {}), ...(lockChanged ? { lockChanged } : {}) };
+  return { videos, notChecked, ...(built.length ? { built } : {}), ...(buildFailed.length ? { buildFailed } : {}), ...(lockChanged ? { lockChanged } : {}) };
 }
 
 /** One go at filming: the AI engineer gets the app ready, starts the recording and shows the problem or the fix. */

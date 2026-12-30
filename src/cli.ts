@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `gridbuild` command: init, doctor, once <task>, watch, approve <task>, status, lessons.
+// The `gridbuild` command: init, doctor, once <task>, check <change>, watch, approve <task>, status, lessons.
 import { readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,6 +9,7 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { approve, isWaiting, requestApproval } from './approval.ts';
+import { checkChange, checkErrorJson, checkExitCode, checkJson, findTarget, formatCheck } from './check.ts';
 import { ConfigError, loadConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
@@ -20,6 +21,7 @@ import { fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
+import { redact } from './redact.ts';
 import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
 import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
@@ -41,6 +43,10 @@ Commands:
                  (--json: for programs)
   once <task>    Fix one task now: a GitHub issue number (42), or a Markdown file
                  describing the task
+  check <change> Check a pull request (42, or its link) or a branch Gridbuild didn't write:
+                 run and film the app before and after it, and run your tests. Posts nothing.
+                 Exit code: 0 PASS, 1 FAIL, 2 the check couldn't run, 3 NOT CHECKED
+                 (--json: for programs)
   watch          Keep working the repo's issues labelled "gridbuild", oldest first, while
                  this machine is free, and update its pull requests when a review asks
                  for changes. Several machines can watch one repo (--once: look one time and stop)
@@ -57,6 +63,13 @@ Options:
   --no-telemetry Don't send anonymous usage counts for this run (or set GRIDBUILD_TELEMETRY=0).
                  With init, never send them from this machine
   -h, --help     Show this help
+
+Options for check:
+  --test-name <name>   The test that should fail before the change and pass after it, as your
+                       test command prints it. Without one, the result is never PASS
+  --test-file <path>   A file that test needs on the old code (repeat for more; default: every
+                       test file the change adds or edits)
+  --allow-fork         Check a pull request from a fork. This runs its code on this machine
 
 Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --agent <name>           claude or codex
@@ -274,20 +287,34 @@ async function status(config: Config): Promise<number> {
   return 0;
 }
 
-const COMMANDS = ['init', 'doctor', 'once', 'watch', 'approve', 'status', 'lessons', 'help'];
+/** Options only `check` takes. */
+const CHECK_OPTIONS = {
+  'test-name': { type: 'string' },
+  'test-file': { type: 'string', multiple: true },
+  'allow-fork': { type: 'boolean' },
+} as const;
+
+const COMMANDS = ['init', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'lessons', 'help'];
 
 /** What this run reports to anonymous usage counts; `main` fills it in. */
 export type Usage = Partial<UsageEvent> & { off?: boolean };
 
 export async function main(argv: string[], usage: Usage = {}): Promise<number> {
+  /** Why `check` couldn't run. A program that asked for JSON gets it there too. */
+  const checkFailed = (why: string) => {
+    err(redact(why));
+    if (argv.includes('--json')) out(checkErrorJson(why));
+    return 2;
+  };
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { ...ANSWER_OPTIONS, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { ...ANSWER_OPTIONS, ...CHECK_OPTIONS, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
+    if (argv.includes('check')) return checkFailed((e as Error).message);
     err(`${(e as Error).message}\n\n${HELP}`);
     return 2;
   }
@@ -300,9 +327,12 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     out(HELP);
     return 0;
   }
-  const misplaced = Object.keys(values).find((name) => (name === 'json' ? command !== 'doctor' : name in ANSWER_OPTIONS && command !== 'init'));
+  const goesWith = (name: string) => (name === 'json' ? ['doctor', 'check'] : name in CHECK_OPTIONS ? ['check'] : name in ANSWER_OPTIONS ? ['init'] : undefined);
+  const misplaced = Object.keys(values).find((name) => goesWith(name)?.includes(command) === false);
   if (misplaced && COMMANDS.includes(command)) {
-    err(`--${misplaced} only works with \`gridbuild ${misplaced === 'json' ? 'doctor' : 'init'}\`.`);
+    const why = `--${misplaced} only works with ${goesWith(misplaced)!.map((c) => `\`gridbuild ${c}\``).join(' and ')}.`;
+    if (command === 'check') return checkFailed(why);
+    err(why);
     return 2;
   }
   const repoDir = resolve(values.repo ?? process.cwd());
@@ -350,6 +380,25 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           return 0;
         });
       }
+      case 'check': {
+        const name = values['test-name']?.trim();
+        if (rest.length !== 1 || name === '' || (values['test-file'] && !name)) {
+          return checkFailed(rest.length !== 1 ? 'Which one change? For example: gridbuild check 42, or gridbuild check my-branch' : '--test-name needs a name, and --test-file goes with it.');
+        }
+        try {
+          // As a dry run: nothing here may reach GitHub.
+          const report = await work(await loadConfig(repoDir), true, async (deps) => {
+            usage.provider = deps.config.agent.provider;
+            const target = await findTarget(deps.exec, deps.config, rest[0], values['allow-fork']);
+            return checkChange(deps, target, { testName: name, testFiles: values['test-file'] });
+          });
+          out(values.json ? checkJson(report) : formatCheck(report));
+          return checkExitCode(report);
+        } catch (e) {
+          if (stop.signal.aborted) return 130;
+          return checkFailed((e as Error).message);
+        }
+      }
       case 'watch':
         return await work(await loadConfig(repoDir), dryRun, async (deps) => {
           usage.provider = deps.config.agent.provider;
@@ -375,7 +424,7 @@ if (import.meta.main) {
     process.on(signal, async () => {
       if (stopping) return;
       stopping = true;
-      err('\nStopping (this can take up to 10 seconds). The task in progress resumes on the next start.');
+      err('\nStopping (this can take up to 10 seconds). A task in progress resumes on the next start.');
       stop.abort();
       try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
       await shutdown();
