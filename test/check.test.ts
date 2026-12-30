@@ -198,6 +198,7 @@ test('check: only a failed assertion under the named test counts', () => {
   const jest = "  ✕ adds one (3 ms)\n  ✕ adds one more (1 ms)\n\n  ● list › adds one\n\n    RangeError: too many\n\n    > 4 |   expect(add(1)).toBe(2)\n\n  ● list › adds one more\n\n    expect(received).toBe(expected)\n";
   assert.equal(failedAssertion(jest, 'adds one'), false);
   assert.equal(failedAssertion(jest, 'adds one more'), true);
+  assert.equal(failedAssertion('  ● list › adds one\n\n    expect(received).toBeCloseTo(expected)\n\n    Matcher error: expected value must be a number\n', 'adds one'), false);
   const vitest = (why: string) => ` × a.test.ts > list > adds one 6ms\n   → ${why}\n FAIL  a.test.ts > list > adds one\n${why}\n`;
   assert.equal(failedAssertion(vitest('AssertionError: expected 1 to be 2'), 'adds one'), true);
   assert.equal(failedAssertion(vitest('AssertionError: expected 1 to be 2'), 'list > adds one'), true);

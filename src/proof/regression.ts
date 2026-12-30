@@ -42,7 +42,7 @@ export async function namedResult(run: TestResult, name: string): Promise<'pass'
   return results.size === 1 ? [...results][0] : undefined;
 }
 
-const CRASH = /\b(?:TypeError|ReferenceError)\b|is not a (?:function|constructor)\b|\bis not defined\b|Element type is invalid/;
+const CRASH = /\b(?:TypeError|ReferenceError)\b|is not a (?:function|constructor)\b|\bis not defined\b|Element type is invalid|\bMatcher error\b/;
 /** How Node, Jest, Vitest, Swift Testing and Testing Library say that a check in the test failed. */
 const ASSERTION = /\bAssertionError\b|ERR_ASSERTION|^\s*(?:Error: )?expect\(|: Expectation failed|Unable to find an? (?:accessible )?element/;
 
