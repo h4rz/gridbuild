@@ -54,7 +54,8 @@ const ASSERTION = /\bAssertionError\b|ERR_ASSERTION|^\s*(?:Error: )?expect\(|: E
 export function failedAssertion(output: string, name: string): boolean {
   const result = /^\s*(?:[●✓✔✕✘×√◇]|FAIL\b|(?:not )?ok \d)/;
   const exact = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const heading = new RegExp(`^\\s*(?:not ok \\d+ - |[✘◇] Test "?|(?:[●✕×]|FAIL)\\s+(?:.*[>›] )?)${exact}"?(?:\\s+\\(?[\\d.]+ ?m?s\\)?| recorded an issue.*| failed after.*)?\\s*$`);
+  // Only the lines that print how long a test took may have more after its name.
+  const heading = new RegExp(`^\\s*(?:(?:not ok \\d+ - |(?:●|FAIL)\\s+(?:.*[>›] )?)${exact}|[✘◇] Test "?${exact}"?(?: recorded an issue.*| failed after.*)?|[✕×]\\s+(?:.*[>›] )?${exact}(?:\\s+\\(?[\\d.]+ ?m?s\\)?)?)\\s*$`);
   const about: string[] = [];
   let inside = false;
   for (const line of stripVTControlCharacters(output).split('\n')) {

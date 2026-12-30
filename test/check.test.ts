@@ -153,7 +153,8 @@ test('check: a change that only corrects a test is never a PASS, whatever its fi
       base: { [file]: spec('greets', "assert.match(app.greeting('Sam'), /Hullo/)").replace('../src/', file.startsWith('src') ? './' : '../src/') },
       config: { test: `node --test --test-reporter=tap ${file}` },
     });
-    assert.notEqual((await t.check({ testName: 'greets' })).result, 'PASS', file);
+    if (file.startsWith('src')) await assert.rejects(t.check({ testName: 'greets' }), /Can't tell whether src\/checks\.js is part of the test/);
+    assert.equal((await t.check({ testName: 'greets', testFiles: [file] })).result, 'NOT CHECKED', file);
   }
 });
 
@@ -204,6 +205,8 @@ test('check: only a failed assertion under the named test counts', () => {
   const tap = "not ok 1 - saves\n  error: 'too many'\n  name: 'RangeError'\nnot ok 2 - offline - saves\n  code: 'ERR_ASSERTION'\n";
   assert.equal(failedAssertion(tap, 'saves'), false);
   assert.equal(failedAssertion(tap, 'offline - saves'), true);
+  assert.equal(failedAssertion("not ok 1 - saves 100ms\n  code: 'ERR_ASSERTION'\n", 'saves'), false);
+  assert.equal(failedAssertion('● list › saves 100ms\n\n    expect(received).toBe(expected)\n', 'saves'), false);
   const swift = '✘ Test "adds one" recorded an issue at A.swift:12:5: Expectation failed: a == b\n✘ Test other() recorded an issue at A.swift:20:5: Caught error: nope\n';
   assert.equal(failedAssertion(swift, 'adds one'), true);
   assert.equal(failedAssertion(swift, 'other()'), false);

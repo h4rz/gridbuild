@@ -127,11 +127,13 @@ async function testFiles(exec: Exec, dir: string, target: Target, test: string, 
     return [...new Set(named)];
   }
   const files: string[] = [];
-  // Whatever its file is called, the test itself must be the same on both sides.
+  // The test must be the same on both sides, and app code must not be: when it could be either, a person decides.
   const title = test.split(' > ').at(-1)!;
   for (const file of changed) {
     const path = join(dir, file);
-    if ((await lstat(path)).isFile() && (TEST_FILE.test(file) || (await readFile(path, 'utf8')).includes(title))) files.push(file);
+    if (!(await lstat(path)).isFile()) continue;
+    if (TEST_FILE.test(file)) files.push(file);
+    else if ((await readFile(path, 'utf8')).includes(title)) throw new ConfigError(`Can't tell whether ${file} is part of the test: it contains "${title}", but isn't named like a test file. Name every file the test needs with --test-file.`);
   }
   return files;
 }
