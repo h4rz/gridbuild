@@ -7,8 +7,8 @@ import type { Exec } from '../exec.ts';
 interface NativeResult {
   className: string;
   method: string;
-  /** `error`: it failed, but not (only) because a check in the test did. */
-  state: 'pass' | 'fail' | 'error' | 'skip';
+  /** `error`: it failed, but not (only) because a check in the test did. `unclear`: it never finished, or passed only when run again. */
+  state: 'pass' | 'fail' | 'error' | 'skip' | 'unclear';
 }
 
 /** Gradle's report files in a checkout, for tests on this machine and on a device. Undefined when they can't be listed. */
@@ -29,7 +29,10 @@ export async function clearReports(exec: Exec, dir: string): Promise<boolean> {
 }
 
 const HEADER = "From Gradle's test reports:";
-const WORDS = { PASSED: 'pass', FAILED: 'fail', ERROR: 'error', SKIPPED: 'skip' } as const;
+const WORDS = { PASSED: 'pass', FAILED: 'fail', ERROR: 'error', SKIPPED: 'skip', FLAKY: 'unclear' } as const;
+
+/** The test output without what `readReports` added. */
+export const printedOutput = (output: string) => output.split(`\n${HEADER}\n`)[0];
 
 /** What the reports say, to add to the test output: `FAILED com.example.CartTest > keeps the second item`. */
 export async function readReports(exec: Exec, dir: string): Promise<string> {
@@ -60,7 +63,7 @@ function reportLines(xml: string): string[] {
       const others = [...text.matchAll(/^\s*(?:Caused by|Suppressed): ([\w.$]+)/gm)].map((m) => m[1]);
       return [type || (/^[\w.$]+/.exec(text)?.[0] ?? ''), ...others].every((t) => CHECK_FAILED.test(t));
     });
-    const word = /<(?:failure|error)\b/.test(inside) ? (checks ? 'FAILED' : 'ERROR') : /<skipped\b/.test(inside) ? 'SKIPPED' : 'PASSED';
+    const word = /<flaky(?:Failure|Error)\b/.test(inside) ? 'FLAKY' : /<(?:failure|error)\b/.test(inside) ? (checks ? 'FAILED' : 'ERROR') : /<skipped\b/.test(inside) ? 'SKIPPED' : 'PASSED';
     lines.push(`${word} ${attribute(tag, 'classname')} > ${attribute(tag, 'name').replace(/\s+/g, ' ')}`);
     for (const { text } of problems) lines.push(...text.split('\n').map((l) => `  | ${l}`));
   }
@@ -73,6 +76,7 @@ const XCT_CHECK = /^(?:XCT\w+ failed\b|failed(?: - |$)|\(\(.*\) failed\b)(?!.*(?
 function allResults(output: string): NativeResult[] {
   const results: NativeResult[] = [];
   const [printed, reports] = output.split(`\n${HEADER}\n`);
+  const running = new Map<string, NativeResult>();
   let errors: { test: string; check: boolean }[] = [];
   for (const line of printed.split('\n')) {
     // /app/CartTests.swift:7: error: -[AppTests.CartTests testKeepsItem] : XCTAssertEqual failed: ("1") is not equal to ("2")
@@ -81,12 +85,18 @@ function allResults(output: string): NativeResult[] {
     const end = /^Test Case '-\[(\S+) (\S+)\]' (started|passed|failed|skipped)\b/.exec(line);
     if (!end) continue;
     const [, className, method, word] = end;
-    const own = errors.filter((e) => e.test === `${className} ${method}`);
+    const test = `${className} ${method}`;
+    const own = errors.filter((e) => e.test === test);
+    // Started again without an end: the first go crashed.
+    if (word === 'started' && running.has(test)) results.push(running.get(test)!);
+    if (word === 'started') running.set(test, { className, method, state: 'unclear' });
+    else running.delete(test);
     if (word !== 'started') results.push({ className, method, state: word === 'passed' ? 'pass' : word === 'skipped' ? 'skip' : own.length && own.every((e) => e.check) ? 'fail' : 'error' });
     errors = errors.filter((e) => !own.includes(e));
   }
+  results.push(...running.values());
   for (const line of reports?.split('\n') ?? []) {
-    const m = /^(PASSED|FAILED|ERROR|SKIPPED) (\S*) > (.+)$/.exec(line);
+    const m = /^(PASSED|FAILED|ERROR|SKIPPED|FLAKY) (\S*) > (.+)$/.exec(line);
     if (m) results.push({ className: m[2], method: m[3], state: WORDS[m[1] as keyof typeof WORDS] });
   }
   return results;
@@ -102,11 +112,12 @@ function isNamed(r: NativeResult, name: string): boolean {
   return !before || (!!className && `.${r.className.replaceAll('$', '.')}`.endsWith(`.${className.replace(/ > |[/$]/g, '.')}`));
 }
 
-/** Every result of the named test, or why its name isn't enough to find one. */
-export function nativeResults(output: string, name: string): { states: NativeResult['state'][]; problem?: string } {
+/** Every result of the named test and its full name, or why there is no clear one. */
+export function nativeResults(output: string, name: string): { states: NativeResult['state'][]; test?: string; problem?: string } {
   const found = allResults(output).filter((r) => isNamed(r, name));
   if (new Set(found.map((r) => `${r.className} ${r.method}`)).size > 1) return { states: [], problem: `more than one test is called "${name}": put its class in front, such as ${found[0].className}.${found[0].method}` };
+  if (found.some((r) => r.state === 'unclear')) return { states: found.map((r) => r.state), problem: 'the named test has no clear result: it never finished, or passed only when it was run again' };
   if (found.some((r) => r.state === 'skip')) return { states: found.map((r) => r.state), problem: 'the named test was skipped' };
   if (!found.length && /^Test case '.+' (?:passed|failed) on '/m.test(output)) return { states: [], problem: "Xcode doesn't print why a test failed when it runs tests in parallel: add `-parallel-testing-enabled NO` to the test command" };
-  return { states: found.map((r) => r.state) };
+  return { states: found.map((r) => r.state), ...(found.length ? { test: `${found[0].className}.${found[0].method}` } : {}) };
 }

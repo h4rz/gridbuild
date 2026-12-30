@@ -7,7 +7,7 @@ import { installPackages } from '../packages.ts';
 import { discardChanges, hasChanges, head } from '../worktree.ts';
 import { CUT, type Exec } from '../exec.ts';
 import type { Check, CheckState } from './checks.ts';
-import { nativeResults } from './native-results.ts';
+import { nativeResults, printedOutput } from './native-results.ts';
 import { runTests, type ProofContext, type TestResult } from './proof.ts';
 
 export function parseRegression(value: unknown): RegressionTest | undefined {
@@ -30,7 +30,7 @@ const plain = (output: string) => stripVTControlCharacters(output).replaceAll('\
 /** Recognize a named TAP, verbose Jest or Vitest, Swift Testing, XCTest or Gradle test, ignoring suite summaries and skipped tests. */
 export async function namedResult(run: TestResult, name: string): Promise<'pass' | 'fail' | undefined> {
   const output = plain(await readFile(run.file, 'utf8'));
-  const lines = output.split('\n');
+  const lines = printedOutput(output).split('\n');
   const native = nativeResults(output, name);
   if (native.problem) return undefined;
   const results = new Set(native.states.map((state) => (state === 'pass' ? 'pass' : 'fail')));
@@ -70,7 +70,7 @@ export function failedAssertion(output: string, name: string): boolean {
   const heading = new RegExp(`^\\s*(?:(?:not ok \\d+ - |(?:●|FAIL)\\s+(?:.*[>›] )?)${exact}|[✘◇] Test "?${exact}"?(?: recorded an issue.*| failed after.*)?|[✕×]\\s+(?:.*[>›] )?${exact}(?:\\s+\\(?[\\d.]+ ?m?s\\)?)?)\\s*$`);
   const about: string[] = [];
   let inside = false;
-  for (const line of output.split('\n')) {
+  for (const line of printedOutput(output).split('\n')) {
     if (result.test(line)) inside = heading.test(line);
     if (inside) about.push(line);
   }
@@ -120,7 +120,8 @@ export async function verifyRegression(ctx: ProofContext, o: {
 
     const fixed = await namedResult(o.tests, test.name);
     if (fixed === 'fail') return check('FAIL', 'the named test failed on the fix');
-    if (fixed !== 'pass') return check('NOT CHECKED', nativeResults(plain(await readFile(o.tests.file, 'utf8')), test.name).problem ?? 'the test output did not show the named test passing on the fix');
+    const onFix = nativeResults(plain(await readFile(o.tests.file, 'utf8')), test.name);
+    if (fixed !== 'pass') return check('NOT CHECKED', onFix.problem ?? 'the test output did not show the named test passing on the fix');
 
     const paths = test.files.map((file) => `:(exclude,literal)${file}`);
     const git = (args: string[], input?: string) => exec('git', args, { cwd: o.worktree, input });
@@ -154,6 +155,7 @@ export async function verifyRegression(ctx: ProofContext, o: {
     for (const run of [o.tests, base]) {
       if ((await readFile(run.file, 'utf8')).includes(CUT)) return check('NOT CHECKED', 'the test output was too long to keep whole');
     }
+    if (nativeResults(output, test.name).test !== onFix.test) return check('NOT CHECKED', 'a different test with that name ran on the base: put its class in front of the name');
     if (!failedAssertion(output, test.name)) return check('NOT CHECKED', `on the old code the named test stopped with an error instead of a failed assertion. That can mean it doesn't fit the old code, so it proves nothing either way; see ${basename(base.file)}`);
     return check('PASS', 'the named test failed on the base and passed on the fix');
   } catch {

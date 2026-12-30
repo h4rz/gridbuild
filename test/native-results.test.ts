@@ -78,6 +78,8 @@ test('native results: XCTest, by any of the names Xcode uses for a test', async 
   for (const name of ['testSkips', 'testCrash', 'Adds', 'Tests.testPasses', 'testPasses2']) assert.equal(await namedResult(out, name), undefined, name);
   // Run again after it failed, as with -retry-tests-on-failure.
   assert.equal(await namedResult(await saved(`${XCODE}Test Case '-[KitTests.KitTests testFails]' passed (0.001 seconds).\n`), 'testFails'), undefined);
+  // Crashed the first time, and passed when it was run again.
+  assert.equal(await namedResult(await saved(`${XCODE}Test Case '-[KitTests.CrashTests testCrash]' started.\nTest Case '-[KitTests.CrashTests testCrash]' passed (0.001 seconds).\n`), 'testCrash'), undefined);
 });
 
 test('native results: only a failed check counts in XCTest, not an error, a crash or a wait that ran out', () => {
@@ -126,6 +128,7 @@ test('native results: Gradle, from its report files', async () => {
     testcase('noThrow()', problem('org.opentest4j.AssertionFailedError', 'org.opentest4j.AssertionFailedError: Unexpected exception thrown\nCaused by: java.lang.IllegalStateException: boom')),
     testcase('empty', '<failure/>'),
     testcase('off', '<skipped/>'),
+    testcase('flaky', '<flakyFailure message="why" type="java.lang.AssertionError"><stackTrace>why</stackTrace></flakyFailure>'),
     testcase('inner()', problem('org.opentest4j.AssertionFailedError'), 'app.CartTest$Nested'),
   ].join('\n')) });
   const { text } = await gradle(worktree, 'mkdir -p app/build/test-results/test && cp new.xml app/build/test-results/test/TEST-app.CartTest.xml');
@@ -136,7 +139,9 @@ test('native results: Gradle, from its report files', async () => {
     assert.equal(failedAssertion(text, name), true, name);
   }
   for (const name of ['crashes', 'noThrow()', 'empty']) assert.equal(failedAssertion(text, name), false, name);
-  for (const name of ['off', 'adds', 'printed', 'three"', 'missing']) assert.equal(await namedResult(out, name), undefined, name);
+  for (const name of ['off', 'flaky', 'adds', 'printed', 'three"', 'missing']) assert.equal(await namedResult(out, name), undefined, name);
+  // Another tool's test doesn't fail a check because one in Gradle did.
+  assert.equal(failedAssertion(`not ok 1 - loads\n  error: 'offline'\n${text}`, 'loads'), false);
 });
 
 test('native results: a Gradle report from an earlier run never counts', async () => {
@@ -177,6 +182,9 @@ test('native results: PASS only when the test failed a check on the old code, wi
   const unbuilt = await verify("echo \"e: file:///app/src/test/CartTest.kt:9:38 Unresolved reference 'sum'.\"; exit 1\n");
   assert.equal(unbuilt[0], 'NOT CHECKED');
   assert.match(unbuilt[1]!, /the test does not build on the base/);
+  const other = await verify(writes(testcase('keeps', problem('java.lang.AssertionError'), 'app.OtherTest')));
+  assert.equal(other[0], 'NOT CHECKED');
+  assert.match(other[1]!, /a different test with that name/);
   const project = await verify('exit 0\n', { files: { 'App.xcodeproj/project.pbxproj': 'old\n' } });
   assert.equal(project[0], 'NOT CHECKED');
   assert.match(project[1]!, /also edits App\.xcodeproj\/project\.pbxproj/);
