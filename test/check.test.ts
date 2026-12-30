@@ -54,7 +54,7 @@ async function setup(change: Record<string, string>, o: { npmFails?: string; for
   });
   const config = parseConfig({
     stateDir: state, github: { repo: 'o/app' }, test: 'node --test --test-reporter=tap test/*.test.js',
-    proof: { seconds: 5, ios: { run: o.run ?? 'cp src/greeting.js "$TMPDIR/$GRIDBUILD_DEVICE_ID.js"' } }, ...o.config,
+    proof: { seconds: 5, ios: { run: o.run ?? 'true' } }, ...o.config,
   }, repo);
   const agent = fakeAgent((job) => (job.schema === DRIVE_SCHEMA ? o.drive?.(job) ?? { data: { shown: true, note: 'ok', reproduced: job.prompt.includes('before the change') } } : {}));
   const activity = fileActivity(state);
