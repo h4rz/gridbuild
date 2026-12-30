@@ -33,7 +33,7 @@ export async function namedResult(run: TestResult, name: string): Promise<'pass'
   const lines = printedOutput(output).split('\n');
   const native = nativeResults(output, name);
   if (native.problem) return undefined;
-  const results = new Set(native.states.map((state) => (state === 'pass' ? 'pass' : 'fail')));
+  const results = new Set<'pass' | 'fail'>();
   for (const line of lines) {
     const tap = /^\s*(not ok|ok) \d+ - (.+)$/.exec(line);
     if (tap?.[2].trim() === name) results.add(tap[1] === 'ok' ? 'pass' : 'fail');
@@ -45,6 +45,11 @@ export async function namedResult(run: TestResult, name: string): Promise<'pass'
     // Swift Testing: `✔ Test "name" passed after 0.8 seconds.` (or `Test name()` without a display name)
     const swift = /^\s*[✔✘] Test (?:"(.+)"|(\S+)) (passed|failed) after /.exec(line);
     if (swift && (swift[1] ?? swift[2]) === name) results.add(swift[3] === 'passed' ? 'pass' : 'fail');
+  }
+  if (native.states.length) {
+    // Two tools with a test of that name: their results can't be told apart.
+    if (results.size) return undefined;
+    for (const state of native.states) results.add(state === 'pass' ? 'pass' : 'fail');
   }
   return results.size === 1 ? [...results][0] : undefined;
 }
@@ -140,8 +145,9 @@ export async function verifyRegression(ctx: ProofContext, o: {
     const base = await runTests(ctx, { worktree: o.worktree, outDir: o.outDir, name: 'regression-base.txt', timeoutMs: o.timeoutMs, cleanup: false });
     if (!base || base.timedOut) return check('NOT CHECKED', 'the test command did not finish on the base');
     const before = await namedResult(base, test.name);
-    if (before === 'pass') return check('FAIL', 'the named test also passed on the base');
     const output = plain(await readFile(base.file, 'utf8'));
+    if (before && nativeResults(output, test.name).test !== onFix.test) return check('NOT CHECKED', 'a different test with that name ran on the base: put its class in front of the name');
+    if (before === 'pass') return check('FAIL', 'the named test also passed on the base');
     if (before !== 'fail' || base.passed) {
       // A new test often uses code only the fix adds, so on the base it can't even build.
       const unbuilt = !base.passed && test.files.some((f) => new RegExp(`^e: .*/${escaped(basename(f))}:|${escaped(basename(f))}(?!.*error: -\\[)[^\n]*error`, 'm').test(output));
@@ -155,7 +161,6 @@ export async function verifyRegression(ctx: ProofContext, o: {
     for (const run of [o.tests, base]) {
       if ((await readFile(run.file, 'utf8')).includes(CUT)) return check('NOT CHECKED', 'the test output was too long to keep whole');
     }
-    if (nativeResults(output, test.name).test !== onFix.test) return check('NOT CHECKED', 'a different test with that name ran on the base: put its class in front of the name');
     if (!failedAssertion(output, test.name)) return check('NOT CHECKED', `on the old code the named test stopped with an error instead of a failed assertion. That can mean it doesn't fit the old code, so it proves nothing either way; see ${basename(base.file)}`);
     return check('PASS', 'the named test failed on the base and passed on the fix');
   } catch {

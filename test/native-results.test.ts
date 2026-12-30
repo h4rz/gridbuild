@@ -182,9 +182,13 @@ test('native results: PASS only when the test failed a check on the old code, wi
   const unbuilt = await verify("echo \"e: file:///app/src/test/CartTest.kt:9:38 Unresolved reference 'sum'.\"; exit 1\n");
   assert.equal(unbuilt[0], 'NOT CHECKED');
   assert.match(unbuilt[1]!, /the test does not build on the base/);
-  const other = await verify(writes(testcase('keeps', problem('java.lang.AssertionError'), 'app.OtherTest')));
-  assert.equal(other[0], 'NOT CHECKED');
-  assert.match(other[1]!, /a different test with that name/);
+  for (const inside of [problem('java.lang.AssertionError'), '']) {
+    const other = await verify(writes(testcase('keeps', inside, 'app.OtherTest')));
+    assert.equal(other[0], 'NOT CHECKED');
+    assert.match(other[1]!, /a different test with that name/);
+  }
+  // Another tool has a test with that name too, and there it stopped with an error.
+  assert.equal((await verify(`printf "not ok 1 - keeps\\n  error: 'offline'\\n"; ${writes(testcase('keeps', problem('java.lang.AssertionError')))}`))[0], 'NOT CHECKED');
   const project = await verify('exit 0\n', { files: { 'App.xcodeproj/project.pbxproj': 'old\n' } });
   assert.equal(project[0], 'NOT CHECKED');
   assert.match(project[1]!, /also edits App\.xcodeproj\/project\.pbxproj/);
