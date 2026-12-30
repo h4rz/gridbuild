@@ -196,7 +196,7 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
             'export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"',
             `(${dir === '.' ? '' : `cd ${quote(dir)} && `}ANDROID_SERIAL="$GRIDBUILD_DEVICE_ID" ./gradlew -q ${quote(task)})`,
             // The first screen it lists: a debugging tool in the app can add its own icon after it.
-            `"$ANDROID_HOME/platform-tools/adb" -s "$GRIDBUILD_DEVICE_ID" shell 'am start -W -S -n "$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${v.id} | grep / | head -n 1)"'`,
+            `"$ANDROID_HOME/platform-tools/adb" -s "$GRIDBUILD_DEVICE_ID" shell 'am start -W -S -n "$(cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${v.id} | grep -o "[^ ]*/[^ ]*" | head -n 1)"'`,
           ].join(' && '),
         });
       }

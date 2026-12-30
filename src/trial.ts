@@ -89,6 +89,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     const mentioned = ignored.stdout.split('\0').filter((f) => f && !f.endsWith('/') && basename(f).length > 4 && error.includes(basename(f))).slice(0, 5);
     if (mentioned.length) advice.push(`${mentioned.join(', ')}: on this machine, but git ignores it, so a fresh checkout doesn't have it. Make it in the command before it builds.`);
     if (/Unsupported class file major version|requires (at least )?(Java|JVM)|JVM runtime version|compatible with Java|invalid source release/i.test(output)) advice.push('Gradle needs another Java version: set JAVA_HOME to it.');
+    if (/Unable to locate a Java Runtime|JAVA_HOME is (not set|set to an invalid)/.test(output)) advice.push('Set JAVA_HOME to a JDK. Android Studio on a Mac has one in "/Applications/Android Studio.app/Contents/jbr/Contents/Home".');
     if (/SDK location not found/.test(output)) advice.push('Set ANDROID_HOME to your Android SDK folder.');
     if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(output)) advice.push('The device has this app signed with another key: uninstall it there first.');
     if (/\bcommand not found\b|: not found\b/.test(error)) advice.push('Install the missing command, or check that it is on your PATH.');

@@ -94,6 +94,9 @@ test('find android: Gradle says which apps there are; only debug builds count, a
   assert.deepEqual(found.apps.map((a) => a.name), ['code/app:fossDebug', 'code/demo:debug']);
   assert.match(found.apps[0].run, /\(cd code && ANDROID_SERIAL="\$GRIDBUILD_DEVICE_ID" \.\/gradlew -q :app:installFossDebug\)/);
   assert.match(found.apps[0].run, /LAUNCHER com\.shop\.debug /);
+  // The device prints each screen on its own line, after spaces.
+  const pick = /\| (grep -o "[^"]+" \| head -n 1)/.exec(found.apps[0].run)![1];
+  assert.equal((await exec('/bin/sh', ['-c', pick], { input: '2 activities found:\n  priority=0\n    com.shop.debug/com.shop.Main\n    com.shop.debug/leakcanary.Leaks\n' })).stdout, 'com.shop.debug/com.shop.Main\n');
   const asked = exec.calls.find((c) => c.cmd === './gradlew')!;
   assert.ok(asked.opts.cleanEnv, 'Gradle sees what a real build sees');
   assert.equal(asked.args.at(-1), 'help', 'builds nothing');
