@@ -147,6 +147,16 @@ test('check: the old code is tested with its own packages, and the app is filmed
   assert.deepEqual(t.installed, ['{"v":1}', '{"v":2}', '{"v":1}', '{"v":2}']);
 });
 
+test('check: a change that only corrects a test is never a PASS, whatever its file is called', async () => {
+  for (const file of ['test/test-hello.js', 'src/checks.js']) {
+    const t = await setup({ [file]: spec('greets', "assert.match(app.greeting('Sam'), /Helo/)").replace('../src/', file.startsWith('src') ? './' : '../src/') }, {
+      base: { [file]: spec('greets', "assert.match(app.greeting('Sam'), /Hullo/)").replace('../src/', file.startsWith('src') ? './' : '../src/') },
+      config: { test: `node --test --test-reporter=tap ${file}` },
+    });
+    assert.notEqual((await t.check({ testName: 'greets' })).result, 'PASS', file);
+  }
+});
+
 test('check: never PASS when tests fail and the packages would not install', async () => {
   const t = await setup({ 'src/greeting.js': NEW, ...GOOD_TEST, 'test/other.test.js': spec('other', 'assert.fail()'), 'package-lock.json': '2' }, { base: { 'package-lock.json': '1' }, npmFails: '2' });
   const r = await t.check({ testName: 'says Hello' });
@@ -191,6 +201,9 @@ test('check: only a failed assertion under the named test counts', () => {
   assert.equal(failedAssertion(vitest('AssertionError: expected 1 to be 2'), 'adds one'), true);
   assert.equal(failedAssertion(vitest('AssertionError: expected 1 to be 2'), 'list > adds one'), true);
   assert.equal(failedAssertion(vitest('TypeError: (0 , add) is not a function'), 'adds one'), false);
+  const tap = "not ok 1 - saves\n  error: 'too many'\n  name: 'RangeError'\nnot ok 2 - offline - saves\n  code: 'ERR_ASSERTION'\n";
+  assert.equal(failedAssertion(tap, 'saves'), false);
+  assert.equal(failedAssertion(tap, 'offline - saves'), true);
   const swift = '✘ Test "adds one" recorded an issue at A.swift:12:5: Expectation failed: a == b\n✘ Test other() recorded an issue at A.swift:20:5: Caught error: nope\n';
   assert.equal(failedAssertion(swift, 'adds one'), true);
   assert.equal(failedAssertion(swift, 'other()'), false);

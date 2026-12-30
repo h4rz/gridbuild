@@ -61,7 +61,7 @@ export interface Target {
   pullRequest?: { number: number; url: string; title: string };
 }
 
-const TEST_FILE = /(^|\/)(tests?|__(tests|mocks|snapshots|fixtures)__|\w*Tests?)\/|[._](test|spec)\.\w+$|(Test|Tests|Spec)\.(swift|kt|java|mm?)$/;
+const TEST_FILE = /(^|\/)(tests?|__(tests|mocks|snapshots|fixtures)__|\w*Tests?)\/|(^|\/)test(-[^/]*)?\.\w+$|[._-](test|spec)\.\w+$|(Test|Tests|Spec)\.(swift|kt|java|mm?)$/;
 
 const FORK = "comes from a fork, so anyone could have written it, and checking it runs its code on this machine as you. Read the change first. If you trust it, run the check again with --allow-fork.";
 
@@ -118,7 +118,7 @@ export async function findTarget(exec: Exec, config: Config, ref: string, allowF
 }
 
 /** The changed files the named test needs on the old code. */
-async function testFiles(exec: Exec, dir: string, target: Target, named?: string[]): Promise<string[]> {
+async function testFiles(exec: Exec, dir: string, target: Target, test: string, named?: string[]): Promise<string[]> {
   const list = await git(exec, dir, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', target.before, target.after, '--']);
   const changed = list.split('\0').filter(Boolean);
   if (named?.length) {
@@ -127,7 +127,12 @@ async function testFiles(exec: Exec, dir: string, target: Target, named?: string
     return [...new Set(named)];
   }
   const files: string[] = [];
-  for (const file of changed) if (TEST_FILE.test(file) && (await lstat(join(dir, file)).catch(() => undefined))?.isFile()) files.push(file);
+  // Whatever its file is called, the test itself must be the same on both sides.
+  const title = test.split(' > ').at(-1)!;
+  for (const file of changed) {
+    const path = join(dir, file);
+    if ((await lstat(path)).isFile() && (TEST_FILE.test(file) || (await readFile(path, 'utf8')).includes(title))) files.push(file);
+  }
   return files;
 }
 
@@ -156,7 +161,7 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   try {
     // Before anything slow, so a wrong --test-file stops the check right away.
     await checkout(target.after);
-    const files = o.testName === undefined ? [] : await testFiles(exec, worktree, target, o.testFiles);
+    const files = o.testName === undefined ? [] : await testFiles(exec, worktree, target, o.testName, o.testFiles);
 
     await git(exec, worktree, ['checkout', '-q', '--detach', target.before], 120_000);
     const before = await recordPhase(d, { task, worktree, outDir, phase: 'before' });
