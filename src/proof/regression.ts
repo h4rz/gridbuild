@@ -3,6 +3,7 @@ import { lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { RegressionTest } from '../agent/prompt.ts';
+import { installPackages } from '../packages.ts';
 import { discardChanges, hasChanges, head } from '../worktree.ts';
 import { CUT, type Exec } from '../exec.ts';
 import type { Check, CheckState } from './checks.ts';
@@ -41,6 +42,25 @@ export async function namedResult(run: TestResult, name: string): Promise<'pass'
   return results.size === 1 ? [...results][0] : undefined;
 }
 
+/**
+ * The error, when the named test crashed instead of failing an assertion. On the old code that can only mean the
+ * test doesn't fit it: it calls something the change adds, or passes what the old function didn't take. In a
+ * compiled language such a test doesn't build, so it is never named.
+ */
+export function crashOf(output: string, name: string): string | undefined {
+  const lines = stripVTControlCharacters(output).split('\n');
+  const result = /^\s*(?:●|✓|✕|×|√|FAIL\b|(?:not )?ok \d)/;
+  const about: string[] = [];
+  let inside = false;
+  for (const line of lines) {
+    if (result.test(line)) inside = line.includes(name);
+    if (inside) about.push(line);
+  }
+  // A reporter that prints the reason somewhere else: look at all of it.
+  const reason = about.some((l) => /error|expect|assert/i.test(l)) ? about : lines;
+  return reason.find((l) => /\b(?:TypeError|ReferenceError)\b|is not a (?:function|constructor)\b|\bis not defined\b|Element type is invalid/.test(l))?.trim();
+}
+
 const pendingRestore = (outDir: string) => join(outDir, '.regression-in-progress');
 
 /** Also called before testing on resume, in case the process stopped during the base run. */
@@ -56,11 +76,11 @@ export async function restoreRegression(exec: Exec, o: { worktree: string; outDi
 }
 
 export async function verifyRegression(ctx: ProofContext, o: {
-  test?: RegressionTest; base: string; fix?: string; tests?: TestResult; worktree: string;
+  task: string; test?: RegressionTest; base: string; fix?: string; tests?: TestResult; worktree: string;
   outDir: string; timeoutMs: number;
 }): Promise<Check> {
   const check = regressionCheck;
-  const test = parseRegression(o.test);
+  const test = o.test;
   if (!test) return check('NOT CHECKED', 'no changed regression test and exact test name were reported');
   if (!o.tests) return check('NOT CHECKED', 'no test command is set in gridbuild.json');
   if (o.tests.timedOut) return check('NOT CHECKED', 'the test command timed out on the fix');
@@ -97,6 +117,9 @@ export async function verifyRegression(ctx: ProofContext, o: {
     const applied = await git(['apply', '--index', '--binary', '--whitespace=nowarn'], patch.stdout);
     const matchesBase = !applied.code && (await git(['diff', '--cached', '--quiet', o.base, '--', ...paths])).code === 0;
     if (!matchesBase) return check('NOT CHECKED', 'could not restore the non-test files to the base');
+    // The old code with the packages it asked for: does nothing when they are the same.
+    const noPackages = await installPackages(ctx, { task: o.task, dir: o.worktree });
+    if (noPackages) return check('NOT CHECKED', `on the base, ${noPackages}`);
     const base = await runTests(ctx, { worktree: o.worktree, outDir: o.outDir, name: 'regression-base.txt', timeoutMs: o.timeoutMs, cleanup: false });
     if (!base || base.timedOut) return check('NOT CHECKED', 'the test command did not finish on the base');
     const before = await namedResult(base, test.name);

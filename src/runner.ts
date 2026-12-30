@@ -506,7 +506,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const tests = await runTests(d, { worktree: wt.path, outDir: proofDir });
       if (tests) await activity.log('tests.finished', { task: task.id, passed: tests.passed, code: tests.code });
       const regression = await verifyRegression(d, {
-        test: p.summary?.regression, base: p.base, fix: p.fix, tests, worktree: wt.path,
+        task: task.id, test: p.summary?.regression, base: p.base, fix: p.fix, tests, worktree: wt.path,
         outDir: proofDir, timeoutMs: stepMs(),
       });
       await activity.log('regression.finished', { task: task.id, state: regression.state, reason: regression.reason });

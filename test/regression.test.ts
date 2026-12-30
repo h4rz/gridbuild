@@ -59,7 +59,7 @@ for (const throwDuringBase of [false, true]) {
     const tests = await runTests(ctx, { worktree, outDir });
     testingBase = true;
     assert.equal(tests?.passed, true);
-    const result = await verifyRegression(ctx, { test: { name: 'greets correctly', files: ['greeting.test.mjs'] }, base, fix, tests, worktree, outDir, timeoutMs: 5_000 });
+    const result = await verifyRegression(ctx, { task: 't', test: { name: 'greets correctly', files: ['greeting.test.mjs'] }, base, fix, tests, worktree, outDir, timeoutMs: 5_000 });
     assert.equal(result.state, throwDuringBase ? 'NOT CHECKED' : 'PASS', result.reason);
     if (throwDuringBase) assert.equal(baseStarted, true);
     assert.equal(await gitIn(worktree, 'rev-parse', 'HEAD'), fix);
@@ -94,7 +94,7 @@ test('regression: never PASS when the output was too long to keep whole, since t
     activity: { log: async () => {}, read: async () => [] },
   };
   const tests = await runTests(ctx, { worktree, outDir });
-  const result = await verifyRegression(ctx, { test: { name: 'it works', files: ['long.test.mjs'] }, base, fix, tests, worktree, outDir, timeoutMs: 60_000 });
+  const result = await verifyRegression(ctx, { task: 't', test: { name: 'it works', files: ['long.test.mjs'] }, base, fix, tests, worktree, outDir, timeoutMs: 60_000 });
   assert.deepEqual([result.state, result.reason], ['NOT CHECKED', 'the test output was too long to keep whole']);
 });
 

@@ -8,7 +8,7 @@ import { agentEnv, type Config } from './config.ts';
 import type { Exec } from './exec.ts';
 import { writePrivate } from './redact.ts';
 import type { Activity } from './types.ts';
-import { hasChanges, head } from './worktree.ts';
+import { git, hasChanges } from './worktree.ts';
 
 /** When a folder has more than one, the package manager package.json names wins, then the first here. */
 const LOCKFILES: [file: string, command: string, args: string[]][] = [
@@ -47,8 +47,8 @@ export async function installPackages(
   const files = new Set(listed.stdout.split('\0').map((l) => l.slice(l.indexOf('\t') + 1)));
   const inManifests = (args: string[]) => d.exec('git', ['grep', ...args, '--', ':(glob)**/package.json'], { cwd: o.dir, timeoutMs: 60_000 });
   const scripts = await inManifests(['-hE', '"(preinstall|install|postinstall|prepare)"']);
-  const commit = GENERATES.test(scripts.stdout) ? await head(d.exec, o.dir) : '';
-  const stamp = createHash('sha256').update(listed.stdout + commit).digest('hex');
+  const code = GENERATES.test(scripts.stdout) ? await git(d.exec, o.dir, ['write-tree']) : '';
+  const stamp = createHash('sha256').update(listed.stdout + code).digest('hex');
   const mobile = (await inManifests(['-lF', '"react-native"'])).stdout.split('\n');
   const problems: string[] = [];
   // The root first: an app inside may use what it installs.
@@ -65,7 +65,8 @@ export async function installPackages(
     const [lockfile, command, defaults] = found.find(([, c]) => c === named) ?? found[0];
     // Yarn 2 and later name the same option differently, and have no --prefer-offline.
     const args = command === 'yarn' && (await readFile(join(cwd, lockfile), 'utf8')).includes('__metadata:') ? ['install', '--immutable'] : defaults;
-    for (const f of UP_TO_DATE) await rm(join(cwd, f), { force: true });
+    // The stamp too: an install that stops halfway, or is made for other code, must not pass for a finished one.
+    for (const f of [...UP_TO_DATE, `node_modules/${STAMP}`]) await rm(join(cwd, f), { force: true });
     const started = Date.now();
     const r = await d.exec(command, args, {
       cwd,

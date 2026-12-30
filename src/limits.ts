@@ -68,11 +68,11 @@ export interface TaskBudget {
  * Code stops itself there); a run that starts with nothing left doesn't start. `spent` is what
  * the task cost before, from the activity log.
  */
-export function taskBudget(o: { config: Config; agent: Agent; activity: Activity; taskId: string; spent: Spend }): TaskBudget {
+export function taskBudget(o: { config: Config; agent: Agent; activity: Activity; taskId: string; spent: Spend; next?: string }): TaskBudget {
   const cap = o.config.limits.perTaskUsd;
   let spent = o.spent.usd;
   let hit: string | undefined;
-  const why = () => `This task has used ${usd(spent)} of AI, which reaches its limit of ${usd(cap!)} (limits.perTaskUsd), so Gridbuild stopped it. To go on, raise the limit in gridbuild.json, then run \`gridbuild once ${o.taskId}\`.`;
+  const why = () => `This task has used ${usd(spent)} of AI, which reaches its limit of ${usd(cap!)} (limits.perTaskUsd), so Gridbuild stopped it. To go on, raise the limit in gridbuild.json, then ${o.next ?? `run \`gridbuild once ${o.taskId}\``}.`;
   const check = () => {
     if (cap !== undefined && spent >= cap) hit ??= why();
   };
