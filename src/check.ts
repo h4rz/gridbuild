@@ -12,7 +12,7 @@ import { installPackages } from './packages.ts';
 import { fixChecks, slug, type CheckState } from './proof/checks.ts';
 import { toClip } from './proof/clip.ts';
 import { recordPhase, runTests, type Video } from './proof/proof.ts';
-import { failedAssertion, regressionCheck, verifyRegression } from './proof/regression.ts';
+import { regressionCheck, verifyRegression } from './proof/regression.ts';
 import { redact } from './redact.ts';
 import { filmFix, fixNotSeen, type RunnerDeps } from './runner.ts';
 import type { Task } from './types.ts';
@@ -128,7 +128,8 @@ async function testFiles(exec: Exec, dir: string, target: Target, test: string, 
   }
   const files: string[] = [];
   // The test must be the same on both sides, and app code must not be: when it could be either, a person decides.
-  const title = test.split(' > ').at(-1)!;
+  // Without the class in front of a native test, or the number of a parameterized one: neither is in the code next to its name.
+  const title = test.split(' > ').at(-1)!.replace(/^-\[\S+ (.+)\]$/, '$1').replace(/^(?:[\w$]+[./])+(?=\S)/, '').replace(/\[\d+\]$/, '').replace(/^(.* .*)\(\)$/, '$1');
   for (const file of changed) {
     const path = join(dir, file);
     if (!(await lstat(path)).isFile()) continue;
@@ -176,12 +177,9 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
     const noPackages = config.test ? await installPackages(d, { task: task.id, dir: worktree }) : undefined;
     const tests = await runTests(d, { worktree, outDir });
     goOn();
-    let named = o.testName === undefined
+    const named = o.testName === undefined
       ? regressionCheck('NOT CHECKED', 'no test was named (--test-name)')
       : await verifyRegression(d, { task: task.id, test: { name: o.testName, files }, base: target.before, fix: target.after, tests, worktree, outDir, timeoutMs: config.testMinutes * 60_000 });
-    if (named.state === 'PASS' && !failedAssertion(await readFile(join(outDir, 'regression-base.txt'), 'utf8'), o.testName!)) {
-      named = regressionCheck('NOT CHECKED', "on the old code the named test stopped with an error instead of a failed assertion. That can mean it doesn't fit the old code, so it proves nothing either way; see regression-base.txt");
-    }
     goOn();
     const after = await filmFix(d, { task, worktree, base: target.before, doubt: fixNotSeen }, (dir) => recordPhase(d, { task, worktree: dir, outDir, phase: 'after' }));
     goOn();

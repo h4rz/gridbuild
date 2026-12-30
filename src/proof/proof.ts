@@ -11,6 +11,7 @@ import { redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Task } from '../types.ts';
 import { discardChanges } from '../worktree.ts';
+import { clearReports, readReports } from './native-results.ts';
 import { checkVideo, recordWhenAsked, RecordingFailed, waitForApp } from './recording.ts';
 
 /** Extra time a filming run gets past `proof.seconds`, so one that runs a little long still reports what it saw. */
@@ -264,11 +265,12 @@ async function saveProcessLesson(ctx: ProofContext, task: string, step: string, 
 export async function runTests(ctx: ProofContext, o: { worktree: string; outDir: string; name?: string; timeoutMs?: number; cleanup?: boolean }): Promise<TestResult | undefined> {
   const command = ctx.config.test;
   if (!command) return undefined;
+  const fresh = await clearReports(ctx.exec, o.worktree);
   const r = await shell(ctx.exec, command, { cwd: o.worktree, timeoutMs: Math.min(ctx.config.testMinutes * 60_000, o.timeoutMs ?? Infinity), ...commandEnv(ctx) });
   const output = (r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd();
   const file = join(o.outDir, o.name ?? 'tests.txt');
   await mkdir(o.outDir, { recursive: true });
-  await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n`);
+  await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${fresh ? await readReports(ctx.exec, o.worktree) : ''}`);
   // Files the tests leave behind (snapshots, reports) must not end up in a later commit.
   if (o.cleanup !== false) await discardChanges(ctx.exec, o.worktree);
   return { command, passed: r.code === 0, code: r.code, timedOut: r.timedOut, tail: output.split('\n').slice(-40).join('\n'), file };

@@ -159,7 +159,7 @@ export function fixPrompt(o: {
       '- Find the cause first, then make the smallest change that fixes it. Match the code around it.',
       o.test ? `- Run the tests (\`${o.test}\`) and fix anything you broke.` : '- Run whatever tests the repo has and fix anything you broke.',
       '- Add or update a regression test that fails on the base without the fix and passes with the fix. Keep test-only changes in separate files from the fix.',
-      '- Make sure the test command discovers the test and prints its unique name on failure and success. Return that exact name and all changed test-only paths in regression. If you cannot add the test, leave regression empty and explain why in notChecked.',
+      '- Make sure the test command discovers the test and prints its unique name on failure and success. For Gradle its JUnit reports are enough: do not change the build to print more. On the base the test must fail a check, not stop with an error. Return that exact name and all changed test-only paths in regression. If you cannot add the test, leave regression empty and explain why in notChecked.',
       '- Do not commit, push or open a pull request. Gridbuild does that, and films the app before and after, so don\'t list running the app on a device under what you could not check.',
       '- If the task is unclear or you cannot fix it, change nothing and say why.',
       '- Finish with a short summary: what was wrong, what you changed, how you tested it, and what you could not check.',
