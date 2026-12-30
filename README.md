@@ -53,6 +53,7 @@ gridbuild doctor                # checks git, gh, the coding agent, Xcode and An
 gridbuild once 42 --dry-run     # works issue #42 but writes the pull request to a local folder
 gridbuild once 42               # the same, and opens a real pull request
 gridbuild once task.md          # a task from a Markdown file: the first line is the title
+gridbuild check 57               # checks a pull request or branch it didn't write: runs, films and tests the app before and after
 gridbuild watch                 # keeps working issues labelled `gridbuild`, one at a time
 gridbuild status                # tasks, what waits for approval, pull requests, AI spend and recent activity
 gridbuild approve <task id>     # lets a big task's plan go ahead
@@ -164,6 +165,32 @@ Codex reports tokens, not dollars, so its runs count as unknown cost and the lim
 Gridbuild asks for a test that reproduces the bug and stays in the pull request. It runs your configured test command on the fix, then temporarily restores the other changed files to their original versions in the same checkout. This keeps the reported tests and any installed dependencies in place for the base run. The Checks table shows what happened to the same named test on both versions.
 
 Use a reporter that prints individual test names, such as TAP (`node --test --test-reporter=tap`) or Jest with `--verbose`. A skipped test or setup error can show as NOT CHECKED. The base run's full output is saved locally as `regression-base.txt`.
+
+## Checking a change it didn't write
+
+`gridbuild check` takes a pull request or a branch that you, a teammate or another coding agent wrote. It runs the app before and after the change, films both, runs your tests, and tells you what it found. It only reads from GitHub: it doesn't push, comment or label anything.
+
+```sh
+gridbuild check 57 --test-name "keeps the second item"   # a pull request, by number or link
+gridbuild check my-branch                               # a branch, here or on origin
+gridbuild check 57 --json                               # for a program or a coding agent
+```
+
+"Before" is the commit where the change split off from its base branch, and "after" is its last commit; the result names both. Changes you haven't committed aren't checked. Your coding agent reads the change to find the right screen, then films it as in `gridbuild once`, on your own account. The extra devices in `proof.devices` aren't filmed.
+
+| Result | Exit code | When |
+|---|---|---|
+| PASS | 0 | Nothing failed, and the test you named fails on the old code and passes on the new |
+| FAIL | 1 | A test failed, the named test passes on the old code too, the problem is still on screen, or the app no longer builds |
+| NOT CHECKED | 3 | Nothing failed, but no test proved the change either |
+| The check couldn't run | 2 | A wrong option, missing setup, or a pull request from a fork |
+
+- **Videos are "FILMED", never PASS.** They are there for you to watch. Without `--test-name`, the result is never PASS.
+- **The named test.** Give its name as your test command prints it (see [Regression tests](#regression-tests) for the reporters that work). To run it on the old code, Gridbuild puts every test file the change adds or edits there; if that picks the wrong ones, name them with `--test-file <path>`. A test that doesn't build on the old code, or crashes there instead of failing an assertion, proves nothing: that is NOT CHECKED. A PASS says the test tells the old code from the new, so still read what it tests.
+- **Forks.** A pull request from a fork is a stranger's code, and checking it runs that code on your machine as you. Gridbuild stops and says so. Read the change, then add `--allow-fork` if you trust it.
+- **JSON.** `--json` prints one object with `version`, `result`, `reason`, `pullRequest`, `branch`, `before`, `after`, `checks`, `videos`, `test`, `costUsd` and `folder`, with secrets removed. If the check couldn't run, it has only `version`, `result` (`"ERROR"`) and `reason`. Progress goes to stderr. The same result, the videos and the full test output stay in `runs/check-<number>/` in the state folder until you check that change again.
+
+`limits.perTaskUsd` applies to each check.
 
 ## Public repos
 
