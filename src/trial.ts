@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { fileActivity } from './activity.ts';
 import type { Config } from './config.ts';
 import { usefulEnd, type Exec } from './exec.ts';
+import { checkRepo } from './github.ts';
 import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
 import { lockStateDir } from './queue.ts';
@@ -25,21 +26,27 @@ export interface Tried {
 export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void }): Promise<Tried[]> {
   const { config, exec, write } = o;
   const devices = o.devices.filter((d) => config.proof[d.platform]);
-  const all = (detail: string): Tried[] => devices.map((d) => ({ platform: d.platform, result: 'not tried', detail }));
+  const none = (detail: string): Tried[] => {
+    write(`\nThe build was not tried: ${detail}`);
+    return devices.map((d) => ({ platform: d.platform, result: 'not tried', detail }));
+  };
   const outDir = join(config.stateDir, 'runs', TASK);
   const worktree = join(config.stateDir, 'worktrees', TASK);
   let lock;
-  try { lock = lockStateDir(config.stateDir); } catch (err) { return all((err as Error).message); }
+  try { lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
   try {
     await mkdir(outDir, { recursive: true });
     try {
+      const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);
+      if (problem) return none(problem);
       // What a task starts from. Offline, the copy of it that is here.
-      const commit = await baseCommit(exec, config.repoDir, config.baseBranch, true)
-        .catch(() => baseCommit(exec, config.repoDir, `origin/${config.baseBranch}`, false))
+      const remote = fork?.remote ?? 'origin';
+      const commit = await baseCommit(exec, config.repoDir, config.baseBranch, true, remote)
+        .catch(() => baseCommit(exec, config.repoDir, `${remote}/${config.baseBranch}`, false))
         .catch(() => baseCommit(exec, config.repoDir, config.baseBranch, false));
       await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
     } catch (err) {
-      return all(`a fresh checkout of ${config.baseBranch} couldn't be made: ${(err as Error).message}`);
+      return none(`a fresh checkout of ${config.baseBranch} couldn't be made: ${(err as Error).message}`);
     }
     const tried: Tried[] = [];
     for (const device of devices) {
@@ -70,7 +77,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
       const built = await buildAndOpen({ config, exec }, { device, deviceId, run, worktree, outDir, step: platform });
       const { app, problem } = await built.check();
       if (app) return { platform, result: 'opened', detail: `It built, installed and opened ${app} in ${Math.max(1, Math.round((Date.now() - started) / 60_000))} min.` };
-      return { platform, result: 'failed', detail: `The command finished, but ${problem ?? 'this device can\'t tell which app is open'}.\nCommand: ${run}` };
+      return { platform, result: 'failed', detail: `${problem ? `${problem[0].toUpperCase()}${problem.slice(1)}` : 'The command finished, but this device can\'t tell which app is open'}.\nCommand: ${run}` };
     } catch (err) {
       const e = err as Error;
       const output = e instanceof BuildFailed ? e.output : '';

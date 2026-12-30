@@ -88,7 +88,7 @@ test('find ios: the build folder never shows up in git', async () => {
 const ANDROID = { 'code/gradlew': '', 'code/app/src/main/AndroidManifest.xml': '<manifest/>' };
 
 test('find android: Gradle says which apps there are; only debug builds count, and the app module comes first', async () => {
-  const { found, exec } = await find('android', ANDROID, (cmd) => (cmd === './gradlew' ? {
+  const { found, exec, repoDir } = await find('android', ANDROID, (cmd) => (cmd === './gradlew' ? {
     stdout: 'Warning\nGRIDBUILD-APP :demo debug true com.demo\nGRIDBUILD-APP :app fossDebug true com.shop.debug\nGRIDBUILD-APP :app fossRelease false com.shop\n',
   } : undefined));
   assert.deepEqual(found.apps.map((a) => a.name), ['code/app:fossDebug', 'code/demo:debug']);
@@ -100,6 +100,7 @@ test('find android: Gradle says which apps there are; only debug builds count, a
   const asked = exec.calls.find((c) => c.cmd === './gradlew')!;
   assert.ok(asked.opts.cleanEnv, 'Gradle sees what a real build sees');
   assert.equal(asked.args.at(-1), 'help', 'builds nothing');
+  assert.ok(!asked.opts.cwd!.startsWith(repoDir), 'Gradle leaves files behind, so not in the repo itself');
 });
 
 test('find android: when Gradle fails, its reason is passed on', async () => {

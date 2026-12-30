@@ -394,6 +394,7 @@ export async function setup(o: SetupOptions): Promise<boolean> {
   const todo: string[] = [];
   for (const p of ['ios', 'android'] as const) {
     if (existing || run[p] || !(p === 'ios' ? ios : android)) continue;
+    ask.pause?.(); // so Ctrl-C stops Gradle too
     const found = await finder.find(p);
     const wanted = p === 'ios' ? a.iosApp : a.androidApp;
     const name = p === 'ios' ? 'iOS' : 'Android';
@@ -475,6 +476,7 @@ export async function setup(o: SetupOptions): Promise<boolean> {
   if (toTry.length) {
     const question = `\nBuild the app now, to see that it opens? It starts ${toTry.map((d) => `the ${d.name}`).join(' and ')} and can take many minutes.`;
     if (a.tryBuild ?? (!existing && await ask.confirm(question, true))) {
+      ask.pause?.();
       const tried = await tryBuilds({ config, exec, devices: toTry, write });
       proven = tried.every((t) => t.result === 'opened');
       if (tried.some((t) => t.result === 'failed')) {
@@ -492,8 +494,14 @@ export async function setup(o: SetupOptions): Promise<boolean> {
     proven = false;
     todo.push('There was no build to try.');
   }
-  if (!existing) writeFileSync(join(o.repoDir, CONFIG_FILE), JSON.stringify(starter, null, 2) + '\n');
-  write(existing ? `\nKept your ${CONFIG_FILE}.` : `\nWrote ${CONFIG_FILE} (coding agent: ${AGENTS[provider].name}).`);
+  let kept = !!existing;
+  try {
+    if (!existing) writeFileSync(join(o.repoDir, CONFIG_FILE), JSON.stringify(starter, null, 2) + '\n', { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    kept = true; // someone made one during the trial build
+  }
+  write(kept ? `\nKept your ${CONFIG_FILE}.` : `\nWrote ${CONFIG_FILE} (coding agent: ${AGENTS[provider].name}).`);
 
   listLeft();
   write(`
