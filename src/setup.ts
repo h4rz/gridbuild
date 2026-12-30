@@ -9,7 +9,6 @@ import { createInterface, type Interface } from 'node:readline';
 import { CONFIG_FILE, ConfigError, loadConfig, starterConfig } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
-import { APP_SETTINGS_FIX, missingAppSettings } from './doctor.ts';
 import { findDeviceTools, type DeviceTools } from './devices/tools.ts';
 import type { Exec, Interactive } from './exec.ts';
 import { IOS_NEEDS_MAC, isMac } from './platform.ts';
@@ -434,8 +433,6 @@ export async function setup(o: SetupOptions): Promise<void> {
   });
   write(wrote ? `\nWrote ${CONFIG_FILE} (coding agent: ${AGENTS[provider].name}).` : `\nKept your ${CONFIG_FILE}.`);
 
-  const settings = ios || android ? await missingAppSettings(exec, o.repoDir, await loadConfig(o.repoDir, exec), o.env) : [];
-  if (settings.length) todo.push(`The app reads ${settings.join(', ')}, which its build here won't have. ${APP_SETTINGS_FIX}`);
   const left = [...todo, ...manual];
   if (left.length) write(`\nStill to do:\n${left.map((l) => `  - ${l}`).join('\n')}`);
   write(`

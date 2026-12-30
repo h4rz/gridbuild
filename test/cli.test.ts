@@ -190,6 +190,31 @@ test('doctor: an old .gridbuild/lessons.md is a warning that says where its app 
   assert.equal((await find())?.status, 'skip');
 });
 
+test('doctor: names the EXPO_PUBLIC_ settings the build here will not have, never their values', async () => {
+  const repo = await fixtureRepo({
+    '.gitignore': '.env.local\n',
+    '.env': 'EXPO_PUBLIC_API_URL=https://secret.example\nEXPO_PUBLIC_EMPTY=\n',
+    'README.md': 'process.env.EXPO_PUBLIC_ONLY_IN_DOCS\n',
+    'src/a.ts': 'use(process.env.EXPO_PUBLIC_API_URL, process.env.EXPO_PUBLIC_STORE_KEY!, process.env.EXPO_PUBLIC_EMPTY);\n',
+    'src/a.test.ts': 'process.env.EXPO_PUBLIC_ONLY_IN_TESTS;\n',
+  });
+  // Neither is in a fresh checkout: a file git ignores, and an edit that isn't committed.
+  writeFileSync(join(repo, '.env.local'), 'EXPO_PUBLIC_STORE_KEY=appl_local\n');
+  writeFileSync(join(repo, '.env'), 'EXPO_PUBLIC_API_URL=https://secret.example\nEXPO_PUBLIC_EMPTY=appl_local\n');
+  const check = async (ios: string, android: string, env: string[] = []) => {
+    writeFileSync(join(repo, 'gridbuild.json'), JSON.stringify({ agent: { env }, proof: { ios: { run: ios }, android: { run: android } } }));
+    return (await doctor({ repoDir: repo, exec: gitAndFakes(() => ({ code: 127 })), devices: [] })).find((r) => r.id === 'app-settings');
+  };
+  const warned = await check('build', 'build');
+  assert.equal(warned?.status, 'warn');
+  assert.match(warned?.detail ?? '', /reads EXPO_PUBLIC_EMPTY, EXPO_PUBLIC_STORE_KEY,/);
+  assert.doesNotMatch(JSON.stringify(warned), /secret\.example|appl_local/);
+  const set = 'EXPO_PUBLIC_EMPTY=x build';
+  assert.match((await check(set, 'build', ['EXPO_PUBLIC_STORE_KEY']))?.detail ?? '', /reads EXPO_PUBLIC_EMPTY, EXPO_PUBLIC_STORE_KEY,/, 'one only for iOS, one listed but not set');
+  process.env.EXPO_PUBLIC_STORE_KEY = 'made-up';
+  try { assert.equal((await check(set, set, ['EXPO_PUBLIC_STORE_KEY']))?.status, 'ok'); } finally { delete process.env.EXPO_PUBLIC_STORE_KEY; }
+});
+
 test('cli: once --dry-run runs the whole task through the Claude adapter, with a stand-in claude command', async () => {
   const state = tempDir();
   // Stands in for `claude -p --output-format json`: reads the prompt, fixes the file, prints a result.
