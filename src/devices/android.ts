@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { access, constants } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { firstLine, run, start, type Exec, type Proc, type Start } from '../exec.ts';
+import { firstLine, oneRun, run, start, type Exec, type Proc, type Start } from '../exec.ts';
 import { isLinux } from '../platform.ts';
 import type { DeviceProvider } from '../types.ts';
 
@@ -197,7 +197,8 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       return serial;
     },
 
-    async release() {
+    // Ctrl-C and the end of a job can both ask: neither may go on before the device is gone.
+    release: oneRun(async () => {
       const c = changed;
       changed = undefined;
       if (!c) return;
@@ -208,7 +209,7 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
         await exec(adb, ['-s', c.serial, 'emu', 'kill'], { timeoutMs: 30_000 });
         await c.started.stop();
       }
-    },
+    }),
 
     /**
      * React Native compiles its native code for four CPU types unless told otherwise, and the emulator runs one.

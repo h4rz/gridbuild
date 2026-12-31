@@ -3,7 +3,7 @@
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { firstLine, run, start, type Exec, type RunResult, type Start } from '../exec.ts';
+import { firstLine, oneRun, run, start, type Exec, type RunResult, type Start } from '../exec.ts';
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
 import type { DeviceProvider } from '../types.ts';
 
@@ -140,14 +140,15 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       return device.udid;
     },
 
-    async release() {
+    // Ctrl-C and the end of a job can both ask: neither may go on before the device is gone.
+    release: oneRun(async () => {
       const c = changed;
       changed = undefined;
       if (!c) return;
       for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', c.udid, setting, was], { timeoutMs: 30_000 });
       // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
       if (await c.booted) await exec('xcrun', ['simctl', 'shutdown', c.udid], { timeoutMs: 60_000 });
-    },
+    }),
 
     /**
      * A release build compiles for Apple silicon and Intel unless told otherwise, and the simulator runs one.

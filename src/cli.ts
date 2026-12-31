@@ -443,12 +443,12 @@ if (import.meta.main) {
     process.on(signal, async () => {
       if (stopping) return;
       stopping = true;
-      err('\nStopping (this can take up to 30 seconds). A task in progress resumes on the next start.');
+      err('\nStopping (this can take a minute). A task in progress resumes on the next start.');
       stop.abort();
       try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
       // A simulator isn't a child process, so `shutdown` doesn't stop it.
-      const released = Promise.allSettled([...devicesInUse].map((device) => device.release?.()));
-      await Promise.race([released, new Promise((r) => setTimeout(r, 15_000))]);
+      // Each command it takes has its own time limit.
+      await Promise.allSettled([...devicesInUse].map((device) => device.release?.()));
       await shutdown();
       for (const cleanup of cleanups) {
         try { await cleanup(); } catch (e) { err(`Cleanup failed: ${(e as Error).message}`); }

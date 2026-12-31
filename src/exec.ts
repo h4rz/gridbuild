@@ -225,6 +225,12 @@ export async function shutdown(graceMs = 10_000): Promise<void> {
   }
 }
 
+/** Whoever calls while `fn` is still running waits for that same run. */
+export function oneRun(fn: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined;
+  return () => (running ??= fn().finally(() => { running = undefined; }));
+}
+
 export function firstLine(text: string): string {
   return text.trim().split('\n')[0]?.trim() ?? '';
 }
