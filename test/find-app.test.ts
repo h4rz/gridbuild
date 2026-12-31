@@ -5,8 +5,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appFinder } from '../src/find-app.ts';
 import { usefulEnd } from '../src/exec.ts';
-import { missingAnswers } from '../src/setup.ts';
-import { fixtureRepo, gitAndFakes, writeFiles, type Handler } from './fakes.ts';
+import { defaultAsk, missingAnswers, setup, type Answers, type Ask } from '../src/setup.ts';
+import { fakeDevice, fixtureRepo, gitAndFakes, writeFiles, type Handler } from './fakes.ts';
 
 const APP = 'com.apple.product-type.application';
 
@@ -35,7 +35,7 @@ async function find(platform: 'ios' | 'android', files: Record<string, string>, 
   const repoDir = await fixtureRepo(files);
   const exec = gitAndFakes(handler);
   const finder = await appFinder({ exec, repoDir });
-  return { repoDir, exec, finder, found: await finder.find(platform) };
+  return { repoDir, exec, finder, found: await finder.find(platform, true) };
 }
 const plutil = (json: string): Handler => (cmd) => (cmd === 'plutil' ? { stdout: json } : undefined);
 
@@ -119,13 +119,56 @@ test('find: Expo apps by their app config, at the root or in a folder, without a
 test('init with no one there: names the apps to pick from, and says why there is none', async () => {
   const { finder, repoDir } = await find('android', ANDROID, (cmd) => (cmd === './gradlew' ? { stdout: 'GRIDBUILD-APP :app aDebug true a\nGRIDBUILD-APP :app bDebug true b\n' } : undefined));
   const ask = (a: object) => missingAnswers(finder, repoDir, { provider: 'claude', platforms: ['android'], ...a });
-  const [app, trial] = await ask({});
+  const [app] = await ask({ tryBuild: true });
   assert.match(app, /--android-app <name>: .*"code\/app:aDebug", "code\/app:bDebug"/);
-  assert.match(trial, /--try-build or --no-try-build/);
-  assert.deepEqual(await ask({ androidApp: 'code/app:bDebug', tryBuild: false }), []);
-  await assert.rejects(ask({ androidApp: 'nope', tryBuild: false }), /no app "nope"\. Found: "code\/app:aDebug"/);
+  assert.deepEqual(await ask({ androidApp: 'code/app:bDebug', tryBuild: true }), []);
+  await assert.rejects(ask({ androidApp: 'nope', tryBuild: true }), /no app "nope"\. Found: "code\/app:aDebug"/);
   const generated = await find('ios', { 'project.yml': 'name: Shop\n' }, () => undefined);
   assert.match((await missingAnswers(generated.finder, generated.repoDir, { provider: 'claude', platforms: ['ios'], tryBuild: false }))[0], /--ios-run .*the Xcode project isn't in git \(it is made from project\.yml\)/);
+});
+
+const oneApp: Handler = (cmd) => (cmd === './gradlew' ? { stdout: 'GRIDBUILD-APP :app debug true com.shop\n' } : { stdout: '1.0.0' });
+const ranGradle = (exec: { calls: { cmd: string }[] }) => exec.calls.some((c) => c.cmd === './gradlew');
+
+test('init with no one there: runs none of the project\'s code without --try-build, and says what to add', async () => {
+  const repoDir = await fixtureRepo(ANDROID);
+  const exec = gitAndFakes(oneApp);
+  const finder = await appFinder({ exec, repoDir });
+  for (const a of [{}, { provider: 'claude', platforms: ['android'] }, { provider: 'claude', platforms: ['android'], androidApp: 'code/app:debug', tryBuild: false }] as Answers[]) {
+    assert.match((await missingAnswers(finder, repoDir, a)).join('\n'), /--android-run '<command>' or --try-build: .*Gradle has to run this project's own build files/);
+  }
+  assert.equal(ranGradle(exec), false);
+  assert.deepEqual(await missingAnswers(finder, repoDir, { provider: 'claude', platforms: ['android'], androidRun: 'make', tryBuild: false }), []);
+  assert.equal(ranGradle(exec), false, 'your own command needs no Gradle');
+  assert.deepEqual(await missingAnswers(finder, repoDir, { provider: 'claude', platforms: ['android'], tryBuild: true }), []);
+  assert.equal(ranGradle(exec), true);
+});
+
+test('init: asks before Gradle runs the project\'s code; a no leaves it alone and asks for a command, --yes is a yes', async () => {
+  const init = async (ask: Ask) => {
+    const repoDir = await fixtureRepo(ANDROID);
+    const exec = gitAndFakes(oneApp);
+    const lines: string[] = [];
+    await setup({ repoDir, exec, terminal: async () => 0, ask, interactive: false, write: (l) => lines.push(l), platform: 'linux', env: {}, devices: [fakeDevice('android')], answers: { provider: 'claude', platforms: ['android'], install: [], tryBuild: false } });
+    return { ran: ranGradle(exec), run: JSON.parse(readFileSync(join(repoDir, 'gridbuild.json'), 'utf8')).proof.android.run as string, said: lines.join('\n') };
+  };
+  const asked: string[] = [];
+  const no = await init({ ...defaultAsk, confirm: async (q) => { asked.push(q); return false; }, text: async () => 'make android' });
+  assert.match(asked[0], /Gradle has to run this project's own build files/);
+  assert.deepEqual([no.ran, no.run], [false, 'make android']);
+  assert.match(no.said, /No Android app was found in this repo: Gradle was not run/);
+  const yes = await init(defaultAsk);
+  assert.equal(yes.ran, true);
+  assert.match(yes.run, /:app:installDebug/);
+});
+
+test('find android: Gradle runs away from this machine\'s gh, gcloud and git logins', async () => {
+  const { exec } = await find('android', ANDROID, oneApp);
+  const { env, cleanEnv } = exec.calls.find((c) => c.cmd === './gradlew')!.opts;
+  assert.ok(cleanEnv);
+  assert.ok(env!.GH_CONFIG_DIR && env!.CLOUDSDK_CONFIG, 'empty config folders');
+  assert.deepEqual([env!.GIT_CONFIG_KEY_0, env!.GIT_CONFIG_VALUE_0, env!.GIT_TERMINAL_PROMPT], ['credential.helper', '', '0']);
+  assert.equal(existsSync(env!.GH_CONFIG_DIR!), false, 'removed with the checkout');
 });
 
 test('usefulEnd: the compiler errors, or else the last lines', () => {

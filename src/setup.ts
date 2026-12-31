@@ -113,7 +113,10 @@ export function readAnswers(v: { [K in keyof typeof ANSWER_OPTIONS]?: string | b
   };
 }
 
-/** The flags that are still needed when no one is there to ask, one line each. Installs and changes nothing. */
+/** Why setup needs a yes before it looks for Android apps. */
+const GRADLE_RUNS_CODE = "to list the Android apps, Gradle has to run this project's own build files";
+
+/** The flags that are still needed when no one is there to ask, one line each. Installs and changes nothing, and runs the project's code only with `--try-build`. */
 export async function missingAnswers(finder: AppFinder, repoDir: string, a: Answers): Promise<string[]> {
   if (existsSync(join(repoDir, CONFIG_FILE))) return [];
   const platforms = a.platforms ?? [];
@@ -123,7 +126,11 @@ export async function missingAnswers(finder: AppFinder, repoDir: string, a: Answ
   // With no platform picked yet, the apps for every platform the repo has: all the questions in one go.
   for (const [p, run, app] of [['ios', a.iosRun, a.iosApp], ['android', a.androidRun, a.androidApp]] as const) {
     if (run || !(platforms.length ? platforms.includes(p) : finder.has[p] && (p !== 'ios' || isMac()))) continue;
-    const found = await finder.find(p);
+    if (p === 'android' && finder.needsGradle && !a.tryBuild) {
+      missing.push(`--android-run '<command>' or --try-build: ${GRADLE_RUNS_CODE}. --try-build allows that, and your own command doesn't need it`);
+      continue;
+    }
+    const found = await finder.find(p, a.tryBuild);
     if (app) pickApp(p, found, app);
     else if (found.apps.length > 1) missing.push(`--${p}-app <name>: which app to build. Found, likeliest first: ${found.apps.map((x) => `"${x.name}"`).join(', ')}`);
     else if (!found.apps.length && platforms.length) missing.push(`--${p}-run '<command>': builds, installs and opens the app on the device, then exits. ${noApp(p, found)}`);
@@ -394,8 +401,10 @@ export async function setup(o: SetupOptions): Promise<boolean> {
   const todo: string[] = [];
   for (const p of ['ios', 'android'] as const) {
     if (existing || run[p] || !(p === 'ios' ? ios : android)) continue;
+    const mayRunGradle = p === 'android' && finder.needsGradle
+      && (a.tryBuild || await ask.confirm(`\nLet Gradle run now? ${GRADLE_RUNS_CODE[0].toUpperCase()}${GRADLE_RUNS_CODE.slice(1)}. It builds nothing, but can download what they need.`, true));
     ask.pause?.(); // so Ctrl-C stops Gradle too
-    const found = await finder.find(p);
+    const found = await finder.find(p, mayRunGradle);
     const wanted = p === 'ios' ? a.iosApp : a.androidApp;
     const name = p === 'ios' ? 'iOS' : 'Android';
     const app = wanted ? pickApp(p, found, wanted)

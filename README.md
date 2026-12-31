@@ -65,7 +65,7 @@ gridbuild lessons               # lessons written while filming, waiting for you
 `gridbuild init` finds your app wherever it is in the repo and works out how to build it, so you don't write any settings by hand:
 
 - **Swift:** your Xcode project or workspace, and the scheme that runs each app. It installs CocoaPods when you use it.
-- **Kotlin and Java:** it asks Gradle which apps and variants there are.
+- **Kotlin and Java:** it asks Gradle which apps and variants there are. That runs your project's own build files, so it asks you first. With no one at the terminal it needs `--try-build` or `--yes` for that, or your own command with `--android-run`.
 - **Expo and React Native:** at the root or in a folder.
 
 It asks which app only when there is more than one (`--ios-app` and `--android-app` answer that). If it can't find your app, or your app builds another way, give your own command with `--ios-run` or `--android-run`.

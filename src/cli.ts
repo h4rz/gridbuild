@@ -84,7 +84,8 @@ Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --android-run <command>  The same for the emulator
   --try-build              Build the app now and see it open. It takes minutes and starts a
                            simulator or emulator. If it fails, gridbuild.json isn't written.
-                           Also tries the commands in a gridbuild.json that is already there
+                           Also tries the commands in a gridbuild.json that is already there,
+                           and lets Gradle run the project's build files to list Android apps
   --no-try-build           Don't
   --test <command>         Runs your tests (default: npm test, if there is a test script)
   --base-branch <name>     Where pull requests go (default: the repo's own)
@@ -93,8 +94,8 @@ Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --install <list>         What it may install: gh, claude, codex, agent-device, argent,
                            ios-simulator, or none
   --no-telemetry           Never send anonymous usage counts from this machine; --telemetry turns them back on
-  -y, --yes                Ask nothing: take the default for the rest, installs and the trial
-                           build included
+  -y, --yes                Ask nothing: take the default for the rest, installs, running Gradle
+                           and the trial build included
 `;
 
 const out = (text: string) => process.stdout.write(text + '\n');

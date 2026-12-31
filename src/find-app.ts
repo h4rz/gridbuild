@@ -29,8 +29,10 @@ export interface AppFinder {
   /** Whether the repo looks like it has an app for each platform. Reads files only. */
   has: Record<Platform, boolean>;
   reactNative: boolean;
-  /** Asked once per platform; the answer is kept. */
-  find(platform: Platform): Promise<Found>;
+  /** Finding the Android apps runs the project's own code: its Gradle build files. */
+  needsGradle: boolean;
+  /** Never runs the project's code unless `mayRunGradle`: get a yes first. The answer is kept. */
+  find(platform: Platform, mayRunGradle?: boolean): Promise<Found>;
 }
 
 /** Folders with other people's projects. */
@@ -229,7 +231,7 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
 `);
       const sdk = androidSdkDir(o.platform);
       const r = await exec('./gradlew', ['-q', '-I', script, '-Dorg.gradle.configuration-cache=false', '-Dorg.gradle.unsafe.configuration-cache=false', '-Dorg.gradle.configureondemand=false', 'help'], {
-        cwd: join(checkout, dir), timeoutMs: 15 * 60_000, env: { ...agentEnv([]), ...(sdk ? { ANDROID_HOME: sdk } : {}) }, cleanEnv: true,
+        cwd: join(checkout, dir), timeoutMs: 15 * 60_000, env: { ...agentEnv([], process.env, tmp), ...(sdk ? { ANDROID_HOME: sdk } : {}) }, cleanEnv: true,
       });
       const variants = [...r.stdout.matchAll(/^GRIDBUILD-APP (\S+) (\S+) (true|false) (\S+)$/gm)].map(([, module, variant, debuggable, id]) => ({ module, variant, debuggable: debuggable === 'true', id }));
       return { variants, problem: variants.length ? undefined : r.code === 0 ? undefined : r.timedOut ? 'it took more than 15 minutes' : usefulEnd(r.stdout + r.stderr) };
@@ -239,11 +241,11 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
     }
   }
 
-  const answers = new Map<Platform, Promise<Found>>();
-  async function find(platform: Platform): Promise<Found> {
+  const answers = new Map<string, Promise<Found>>();
+  async function find(platform: Platform, mayRunGradle: boolean): Promise<Found> {
     const apps = expo.map((dir) => ({ name: dir === '.' ? 'Expo' : dir, run: `${dir === '.' ? '' : `cd ${quote(dir)} && `}${EXPO_RUN[platform]}` }));
     if (expo[0] === '.') return { apps };
-    const other = await (platform === 'ios' ? xcodeApps() : gradleApps());
+    const other = await (platform === 'ios' ? xcodeApps() : mayRunGradle || !gradle.length ? gradleApps() : { apps: [], problem: 'Gradle was not run' });
     const found = [...apps, ...other.apps];
     return { apps: found, problem: other.problem ?? (!found.length && flutter.length ? 'Gridbuild has no command for Flutter apps yet' : undefined) };
   }
@@ -253,9 +255,11 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
       android: !!expo.length || !!gradle.length || existsSync(join(repoDir, 'android')),
     },
     reactNative: !!expo.length || [...manifests.keys()].some(isReactNative),
-    find(platform) {
-      if (!answers.has(platform)) answers.set(platform, find(platform));
-      return answers.get(platform)!;
+    needsGradle: !!gradle.length,
+    find(platform, mayRunGradle = false) {
+      const key = platform === 'android' && mayRunGradle ? 'android, with Gradle' : platform;
+      if (!answers.has(key)) answers.set(key, find(platform, mayRunGradle));
+      return answers.get(key)!;
     },
   };
 }
