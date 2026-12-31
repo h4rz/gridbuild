@@ -151,6 +151,22 @@ for (const [what, o] of Object.entries({
   assert.equal(t.progress().after, undefined);
 });
 
+test('exact proof: after filming other code and putting the branch right, it films the fix before it publishes', async () => {
+  const t = await setup();
+  const film = t.deps.devices[0].record;
+  let videos = 0;
+  t.deps.devices[0].record = async (id, file) => {
+    if (++videos === 2) await gitIn(t.wt, 'checkout', '-q', '--detach', 'HEAD~1');
+    return film(id, file);
+  };
+  assert.equal(await t.once(), undefined);
+  assert.equal(t.progress().after, undefined, 'never saved as proof');
+  await gitIn(t.wt, 'checkout', '-q', 'gridbuild/github-3');
+  assert.ok(await t.once(), (await t.item()).error);
+  assert.equal(t.filmed.at(-1), 'Hello 1');
+  assert.deepEqual(t.pushed, ['Hello 1']);
+});
+
 test('exact proof: a resume with no new commits redoes nothing', async () => {
   const t = await setup({ openFails: true });
   assert.equal(await t.once(), undefined);

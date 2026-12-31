@@ -18,7 +18,7 @@ import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
 import { run, runInTerminal, shutdown } from './exec.ts';
-import { devicesInUse, JobCantStart, startJob } from './job.ts';
+import { devicesInUse, JobCantStart, shutDown, startJob } from './job.ts';
 import { fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
@@ -448,7 +448,7 @@ if (import.meta.main) {
       try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
       // A simulator isn't a child process, so `shutdown` doesn't stop it.
       // Each command it takes has its own time limit.
-      await Promise.allSettled([...devicesInUse].map((device) => device.release?.()));
+      await Promise.all([...devicesInUse].map(shutDown));
       await shutdown();
       for (const cleanup of cleanups) {
         try { await cleanup(); } catch (e) { err(`Cleanup failed: ${(e as Error).message}`); }

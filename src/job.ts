@@ -27,6 +27,11 @@ interface Holder {
 /** The devices this process may have started. On Ctrl-C they are released while commands can still run. */
 export const devicesInUse = new Set<DeviceProvider>();
 
+/** Says so when it fails, and never throws: one stuck device must not hold up the rest. */
+export async function shutDown(device: DeviceProvider): Promise<void> {
+  await device.release?.().catch((err: Error) => process.stderr.write(`Couldn't shut down ${device.name}, so it may still be running: ${err.message}\n`));
+}
+
 /** The locks this process holds. */
 const held = new Set<string>();
 
@@ -169,9 +174,7 @@ export async function startJob(o: JobOptions): Promise<Job> {
       if (o.signal?.aborted) return;
       try {
         // Before the next job can pick one of these devices.
-        for (const device of o.devices) {
-          await device.release?.().catch((err: Error) => process.stderr.write(`Couldn't shut down ${device.name}, so it may still be running: ${err.message}\n`));
-        }
+        for (const device of o.devices) await shutDown(device);
       } finally {
         await awake?.stop('SIGTERM');
         lock.release();
