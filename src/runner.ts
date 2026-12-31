@@ -109,7 +109,10 @@ class Stopped extends Error {}
 async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: string): Promise<boolean> {
   if (!(await hasChanges(d.exec, dir))) return true;
   const file = join(runDir, `interrupted-${Date.now()}.patch`);
-  for (const args of [['add', '-A', '--intent-to-add'], ['diff', '--binary', `--output=${file}`, 'HEAD']]) {
+  const diff = (to: string, ...what: string[]) => ['diff', '--binary', `--output=${to}`, ...what];
+  // Staged work can differ from what is in the files now, so it gets a copy of its own.
+  const staged = (await d.exec('git', ['diff', '--cached', '--quiet'], { cwd: dir, timeoutMs: 60_000 })).code !== 0;
+  for (const args of [...(staged ? [diff(file.replace('.patch', '-staged.patch'), '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(file, 'HEAD')]) {
     if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
   }
   await d.activity.log('worktree.changes-saved', { task: task.id, file });
@@ -589,7 +592,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await save('checked-devices', { deviceChecks: devices.length ? await filmFix(d, { task, worktree: wt.path, base: p.base, clean: p.cleanBuild, reuse: true }, check) : [] });
     }
 
-    if (!finished('pushed')) {
+    // Again after a stop too: git refuses when someone added commits on GitHub since, which nobody here tested or filmed.
+    if (!finished('pr-opened')) {
       if ((await head(exec, wt.path)) !== p.fix) throw new Error(`${wt.branch} changed after it was tested and filmed, so it was not published. Run \`gridbuild once ${task.id}\` again to test and film the new commits.`);
       await d.host.push({ branch: wt.branch, worktree: wt.path });
       await save('pushed');

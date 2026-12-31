@@ -435,3 +435,13 @@ test('watch: while another project has the machine it waits without claiming any
   assert.equal(await watchStep(idle.deps, idle.github), 'idle');
   assert.deepEqual([taken, given], [1, 1], 'looking for work takes nothing');
 });
+
+test('watch: a commit that appears while the review changes are tested is not pushed with their proof', async () => {
+  const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
+  const { deps, host, github } = await setup(fakeGitHub(gh));
+  await watchStep(deps, github);
+  gh.prs = [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }];
+  deps.config.test = 'git commit -q --allow-empty -m "Sneaked in"';
+  assert.equal(await watchStep(deps, github), 'reviewed github-2, but stopped');
+  assert.equal(host.pushed.length, 1);
+});

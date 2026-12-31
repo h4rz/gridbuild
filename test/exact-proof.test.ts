@@ -102,13 +102,17 @@ test('exact proof: a second try stopped right after its commit is tested and fil
 test('exact proof: changes nobody committed are never filmed or tested as the fix, and a copy is kept', async () => {
   const t = await setup({ pushFails: true });
   assert.equal(await t.once(), undefined);
+  writeFiles(t.wt, { 'app.js': 'Staged, then changed\n' });
+  await gitIn(t.wt, 'add', 'app.js');
   writeFiles(t.wt, { 'app.js': 'Half an idea\n' });
-  await gitIn(t.wt, 'commit', '-q', '--allow-empty', '-m', 'Retest this');
   assert.ok(await t.once(), (await t.item()).error);
-  assert.deepEqual(t.filmed, ['Hello 1', 'Hello 1']);
+  assert.deepEqual(t.filmed, ['Hello 1']);
   assert.deepEqual(t.pushed, ['Hello 1']);
   const run = join(t.state, 'runs', task.id);
-  assert.match(readFileSync(join(run, readdirSync(run).find((f) => f.startsWith('interrupted-'))!), 'utf8'), /\+Half an idea/);
+  const copy = (end: RegExp) => readFileSync(join(run, readdirSync(run).find((f) => end.test(f))!), 'utf8');
+  assert.match(copy(/^interrupted-\d+\.patch$/), /\+Half an idea/);
+  assert.match(copy(/^interrupted-\d+-staged\.patch$/), /\+Staged, then changed/);
+  assert.equal(readFileSync(join(t.wt, 'app.js'), 'utf8'), 'Hello 1\n');
 });
 
 test('exact proof: a commit that appears after the tests and videos is never pushed with them', async () => {
@@ -137,5 +141,5 @@ test('exact proof: a resume with no new commits redoes nothing', async () => {
   const t = await setup({ openFails: true });
   assert.equal(await t.once(), undefined);
   assert.ok(await t.once());
-  assert.deepEqual([t.filmed, t.tested(), t.pushed], [['Hello 1'], ['Hello 1'], ['Hello 1']]);
+  assert.deepEqual([t.filmed, t.tested(), t.pushed], [['Hello 1'], ['Hello 1'], ['Hello 1', 'Hello 1']]);
 });
