@@ -257,7 +257,7 @@ function publicGithub(approvedBy: string, roles: Record<string, string>, comment
 test('public repo: only maintainers approve a waiting plan, by label or by reply', async () => {
   const waiting: Task = { id: 'github-9', source: 'github', ref: '9', title: 'x', body: '' };
   const since = '2026-11-15T09:00:00Z';
-  const roles = { maintainer: 'write write', stranger: 'read read' };
+  const roles = { maintainer: 'write', stranger: 'read' };
   const approve = (login: string, comments: object[] = []) => githubSource({ repoDir: '/repo', repo: 'example/app', exec: publicGithub(login, roles, comments) }).approval!(waiting, since);
   assert.equal(await approve('stranger'), undefined, 'the approval label from a stranger');
   assert.equal(await approve('maintainer'), 'maintainer');
