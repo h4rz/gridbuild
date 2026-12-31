@@ -180,7 +180,20 @@ Codex reports tokens, not dollars, so its runs count as unknown cost and the lim
 
 Gridbuild asks for a test that reproduces the bug and stays in the pull request. It runs your configured test command on the fix, then temporarily restores the other changed files to their original versions in the same checkout. This keeps the reported tests and any installed dependencies in place for the base run. The Checks table shows what happened to the same named test on both versions.
 
-Use a reporter that prints individual test names, such as TAP (`node --test --test-reporter=tap`) or Jest with `--verbose`. A skipped test or setup error can show as NOT CHECKED. The base run's full output is saved locally as `regression-base.txt`.
+The old code has to fail because a check in the test failed. A test that is skipped, crashes, stops with another error or doesn't build there shows as NOT CHECKED. The base run's full output is saved locally as `regression-base.txt`.
+
+Gridbuild has to be able to read the result of that one test:
+
+| Tests | What your test command needs |
+|---|---|
+| Node | `--test-reporter=tap` |
+| Jest, Vitest | `--verbose`, or `--reporter=verbose` for Vitest |
+| XCTest, Swift Testing | `xcodebuild test` with its normal output: no `-quiet` or `xcbeautify`, and add `-parallel-testing-enabled NO`, because Xcode doesn't print why a test failed when it runs them in parallel |
+| Gradle (JUnit 4 or 5) | Nothing. Gridbuild reads the reports Gradle writes, for tests on your machine and on a device. It deletes the reports of earlier runs in its own checkout first, so an old result never counts |
+
+If two native tests have the same name, put the class in front: `CartTests/testKeepsItem` or `CartTest.keeps the second item`.
+
+Native tests often sit in the same project as the app, so a new test may not build on the old code. That is NOT CHECKED too. If the change adds a test file to an Xcode project that lists its files one by one, the old project doesn't know the new file.
 
 ## Checking a change it didn't write
 
@@ -202,7 +215,7 @@ gridbuild check 57 --json                               # for a program or a cod
 | The check couldn't run | 2 | A wrong option, missing setup, or a pull request from a fork |
 
 - **Videos are "FILMED", never PASS.** They are there for you to watch. Without `--test-name`, the result is never PASS.
-- **The named test.** Give its name as your test command prints it (see [Regression tests](#regression-tests) for the reporters that work). To run it on the old code, Gridbuild puts every test file the change adds or edits there. If that picks the wrong ones, or it can't tell which file holds the test, name them with `--test-file <path>`. A test that doesn't build on the old code, or stops there with an error instead of a failed assertion, proves nothing: that is NOT CHECKED. A PASS says the test tells the old code from the new, so still read what it tests.
+- **The named test.** Give its name as your test command prints it (see [Regression tests](#regression-tests) for what works). To run it on the old code, Gridbuild puts every test file the change adds or edits there. If that picks the wrong ones, or it can't tell which file holds the test, name them with `--test-file <path>`. A test that doesn't build on the old code, or stops there with an error instead of a failed assertion, proves nothing: that is NOT CHECKED. A PASS says the test tells the old code from the new, so still read what it tests.
 - **Forks.** A pull request from a fork is a stranger's code, and checking it runs that code on your machine as you. Gridbuild stops and says so. Read the change, then add `--allow-fork` if you trust it.
 - **JSON.** `--json` prints one object with `version`, `result`, `reason`, `pullRequest`, `branch`, `before`, `after`, `checks`, `videos`, `test`, `costUsd` and `folder`, with secrets removed. If the check couldn't run, it has only `version`, `result` (`"ERROR"`) and `reason`. Progress goes to stderr. The same result, the videos and the full test output stay in the state folder (`folder` in the JSON) until you check that change again.
 
