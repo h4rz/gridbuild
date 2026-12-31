@@ -90,7 +90,9 @@ test('native results: only a failed check counts in XCTest, not an error, a cras
 test('native results: Xcode leaves out why a test failed when it runs them in parallel', async () => {
   const out = "Test case 'KitTests.testAdds()' failed on 'Clone 1 of iPhone 17 - Kit (19206)' (0.362 seconds)\n";
   assert.equal(await namedResult(await saved(out), 'testAdds'), undefined);
-  assert.match(nativeResults(out, 'testAdds').problem!, /-parallel-testing-enabled NO/);
+  assert.match(nativeResults(out, 'testAdds').hint!, /-parallel-testing-enabled NO/);
+  // A Swift Testing result next to it still counts.
+  assert.equal(await namedResult(await saved(`${out}✔ Test opens() passed after 0.8 seconds.\n`), 'opens()'), 'pass');
 });
 
 test('native results: Swift Testing in xcodebuild, with its invisible space, and never an error that was thrown', async () => {
@@ -126,6 +128,7 @@ test('native results: Gradle, from its report files', async () => {
     testcase('device', '<failure>java.lang.AssertionError: why\n</failure>'),
     testcase('crashes', problem('java.lang.IllegalStateException')),
     testcase('noThrow()', problem('org.opentest4j.AssertionFailedError', 'org.opentest4j.AssertionFailedError: Unexpected exception thrown\nCaused by: java.lang.IllegalStateException: boom')),
+    testcase('rerun', problem('java.lang.AssertionError') + '<rerunFailure message="why" type="java.lang.IllegalStateException"><stackTrace>why</stackTrace></rerunFailure>'),
     testcase('empty', '<failure/>'),
     testcase('off', '<skipped/>'),
     testcase('flaky', '<flakyFailure message="why" type="java.lang.AssertionError"><stackTrace>why</stackTrace></flakyFailure>'),
@@ -138,7 +141,7 @@ test('native results: Gradle, from its report files', async () => {
     assert.equal(await namedResult(out, name), 'fail', name);
     assert.equal(failedAssertion(text, name), true, name);
   }
-  for (const name of ['crashes', 'noThrow()', 'empty']) assert.equal(failedAssertion(text, name), false, name);
+  for (const name of ['crashes', 'noThrow()', 'rerun', 'empty']) assert.equal(failedAssertion(text, name), false, name);
   for (const name of ['off', 'flaky', 'adds', 'printed', 'three"', 'missing']) assert.equal(await namedResult(out, name), undefined, name);
   // Another tool's test doesn't fail a check because one in Gradle did.
   assert.equal(failedAssertion(`not ok 1 - loads\n  error: 'offline'\n${text}`, 'loads'), false);

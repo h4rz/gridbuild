@@ -126,7 +126,7 @@ export async function verifyRegression(ctx: ProofContext, o: {
     const fixed = await namedResult(o.tests, test.name);
     if (fixed === 'fail') return check('FAIL', 'the named test failed on the fix');
     const onFix = nativeResults(plain(await readFile(o.tests.file, 'utf8')), test.name);
-    if (fixed !== 'pass') return check('NOT CHECKED', onFix.problem ?? 'the test output did not show the named test passing on the fix');
+    if (fixed !== 'pass') return check('NOT CHECKED', onFix.problem ?? onFix.hint ?? 'the test output did not show the named test passing on the fix');
 
     const paths = test.files.map((file) => `:(exclude,literal)${file}`);
     const git = (args: string[], input?: string) => exec('git', args, { cwd: o.worktree, input });
@@ -152,8 +152,8 @@ export async function verifyRegression(ctx: ProofContext, o: {
       // A new test often uses code only the fix adds, so on the base it can't even build.
       const unbuilt = !base.passed && test.files.some((f) => new RegExp(`^e: .*/${escaped(basename(f))}:|${escaped(basename(f))}(?!.*error: -\\[)[^\n]*error`, 'm').test(output));
       if (unbuilt) return check('NOT CHECKED', 'the test does not build on the base (it uses code the fix adds), so it could not be run there');
-      const problem = nativeResults(output, test.name).problem;
-      if (problem) return check('NOT CHECKED', `on the base, ${problem}`);
+      const { problem, hint } = nativeResults(output, test.name);
+      if (problem ?? hint) return check('NOT CHECKED', `on the base, ${problem ?? hint}`);
       const project = [...changed].find((f) => f.endsWith('.pbxproj') && !test.files.includes(f));
       return check('NOT CHECKED', `the test output did not show the named test failing on the base${project && !before ? `. The change also edits ${project}, so the base project may not know the test's file` : ''}`);
     }

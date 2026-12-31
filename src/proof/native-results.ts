@@ -56,8 +56,8 @@ function reportLines(xml: string): string[] {
   // What the tests printed could look like a result.
   const cases = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '').matchAll(/<testcase\b((?:\s+[\w:.-]+="[^"]*")*)\s*(?:\/>|>([\s\S]*?)<\/testcase>)/g);
   for (const [, tag, inside = ''] of cases) {
-    const problems = [...inside.matchAll(/<(?:failure|error)\b((?:\s+[\w:.-]+="[^"]*")*)\s*(?:\/>|>([\s\S]*?)<\/(?:failure|error)>)/g)]
-      .map(([, attributes, text = '']) => ({ type: attribute(attributes, 'type'), text: unescape(text).trim() }));
+    const problems = [...inside.matchAll(/<(failure|error|rerunFailure|rerunError)\b((?:\s+[\w:.-]+="[^"]*")*)\s*(?:\/>|>([\s\S]*?)<\/\1>)/g)]
+      .map(([, , attributes, text = '']) => ({ type: attribute(attributes, 'type'), text: unescape(text).trim() }));
     const checks = problems.length > 0 && problems.every(({ type, text }) => {
       // An unexpected error inside a check, such as assertDoesNotThrow, is the cause of the failed check.
       const others = [...text.matchAll(/^\s*(?:Caused by|Suppressed): ([\w.$]+)/gm)].map((m) => m[1]);
@@ -112,12 +112,12 @@ function isNamed(r: NativeResult, name: string): boolean {
   return !before || (!!className && `.${r.className.replaceAll('$', '.')}`.endsWith(`.${className.replace(/ > |[/$]/g, '.')}`));
 }
 
-/** Every result of the named test and its full name, or why there is no clear one. */
-export function nativeResults(output: string, name: string): { states: NativeResult['state'][]; test?: string; problem?: string } {
+/** Every result of the named test and its full name, or why there is no clear one. `hint`: why it may be missing. */
+export function nativeResults(output: string, name: string): { states: NativeResult['state'][]; test?: string; problem?: string; hint?: string } {
   const found = allResults(output).filter((r) => isNamed(r, name));
   if (new Set(found.map((r) => `${r.className} ${r.method}`)).size > 1) return { states: [], problem: `more than one test is called "${name}": put its class in front, such as ${found[0].className}.${found[0].method}` };
   if (found.some((r) => r.state === 'unclear')) return { states: found.map((r) => r.state), problem: 'the named test has no clear result: it never finished, or passed only when it was run again' };
   if (found.some((r) => r.state === 'skip')) return { states: found.map((r) => r.state), problem: 'the named test was skipped' };
-  if (!found.length && /^Test case '.+' (?:passed|failed) on '/m.test(output)) return { states: [], problem: "Xcode doesn't print why a test failed when it runs tests in parallel: add `-parallel-testing-enabled NO` to the test command" };
+  if (!found.length && /^Test case '.+' (?:passed|failed) on '/m.test(output)) return { states: [], hint: "Xcode doesn't print why a test failed when it runs tests in parallel: add `-parallel-testing-enabled NO` to the test command" };
   return { states: found.map((r) => r.state), ...(found.length ? { test: `${found[0].className}.${found[0].method}` } : {}) };
 }
