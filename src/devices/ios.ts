@@ -115,14 +115,14 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       if (unsupported) throw new Error(unsupported);
       const device = pick(await list());
       if (!device) throw new Error(opts.device || opts.os ? missing() : 'No iPhone simulator is installed');
-      const booted = device.state !== 'Booted';
-      if (booted) {
-        await simctl(['boot', device.udid], 120_000);
-        await simctl(['bootstatus', device.udid, '-b'], 300_000);
-      }
       // Every step prepares the same simulator again: keep what the first one changed.
       const earlier = changed?.udid === device.udid ? changed : undefined;
-      changed = { udid: device.udid, booted: booted || !!earlier?.booted, ui: earlier?.ui ?? [] };
+      changed = { udid: device.udid, booted: !!earlier?.booted, ui: earlier?.ui ?? [] };
+      if (device.state !== 'Booted') {
+        await simctl(['boot', device.udid], 120_000);
+        changed.booted = true; // before the wait, which can fail
+        await simctl(['bootstatus', device.udid, '-b'], 300_000);
+      }
       const wanted: [string, string | undefined][] = [
         ['appearance', opts.appearance],
         ['content_size', opts.textSize === 'large' ? LARGE_TEXT : opts.textSize === 'default' ? 'large' : undefined],

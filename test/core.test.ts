@@ -393,7 +393,7 @@ setInterval(() => {}, 1000);
   assert.ok(!events.includes('task.failed'), 'stopping is not a failure');
 });
 
-test('cli: once shuts down the simulator it booted, even when the task stops early', { skip: !isMac() }, async () => {
+for (const ctrlC of [false, true]) test(`cli: once shuts down the simulator it booted, even when ${ctrlC ? 'it is stopped with Ctrl-C' : 'the task stops early'}`, { skip: !isMac() }, async () => {
   const state = tempDir();
   const bin = tempDir();
   const log = join(state, 'xcrun.txt');
@@ -401,11 +401,16 @@ test('cli: once shuts down the simulator it booted, even when the task stops ear
   writeFileSync(join(bin, 'xcrun'), `#!/bin/sh\necho "$2 $3" >> '${log}'\n[ "$2" = list ] && echo '${sims}'\nexit 0\n`, { mode: 0o755 });
   // Installed device tools must not be pointed at the pretend simulator.
   for (const tool of ['agent-device', 'argent']) writeFileSync(join(bin, tool), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  const repo = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ stateDir: state, proof: { ios: { device: 'iPhone 17', run: 'exit 65' } } }) });
+  const repo = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ stateDir: state, proof: { ios: { device: 'iPhone 17', run: ctrlC ? `touch '${state}/building'; sleep 60` : 'exit 65' } } }) });
   writeFiles(state, { 'task.md': '# Fix the greeting\n' });
-  const r = await run(process.execPath, [fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'once', join(state, 'task.md'), '--repo', repo], { timeoutMs: 60_000, env: { PATH: `${bin}:${process.env.PATH}` } });
-  assert.equal(r.code, 1, r.stderr);
-  assert.match(r.stderr, /did not build before the fix/);
+  const cli = start(process.execPath, [fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'once', join(state, 'task.md'), '--repo', repo], { timeoutMs: 60_000, env: { PATH: `${bin}:${process.env.PATH}` } });
+  if (ctrlC) {
+    for (let i = 0; i < 200 && !existsSync(join(state, 'building')); i++) await new Promise((r) => setTimeout(r, 100));
+    await cli.stop('SIGINT', 30_000);
+  }
+  const r = await cli.done;
+  assert.equal(r.code, ctrlC ? 130 : 1, r.stderr);
+  if (!ctrlC) assert.match(r.stderr, /did not build before the fix/);
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['list devices', 'boot AAA', 'bootstatus AAA', 'shutdown AAA']);
 });
 

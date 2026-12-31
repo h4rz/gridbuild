@@ -104,7 +104,7 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
   }
 
   /** Starts the emulator and waits until it has booted. One that hangs is stopped and started once more, without its saved state. */
-  async function boot(): Promise<{ serial: string; started: Proc }> {
+  async function boot(): Promise<{ serial: string; started?: Proc }> {
     const avd = opts.avd ?? (await avds())[0];
     if (!avd) throw new Error('No Android virtual device to start');
     const wait = opts.bootWaitMs ?? 5 * 60_000;
@@ -113,10 +113,12 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
     return booted;
   }
 
-  async function bootOnce(avd: string, waitMs: number, extra: string[] = []): Promise<{ serial: string; started: Proc } | undefined> {
+  async function bootOnce(avd: string, waitMs: number, extra: string[] = []): Promise<{ serial: string; started?: Proc } | undefined> {
     // Runs until `release`, or until Gridbuild ends.
     const args = ['-avd', avd, '-no-snapshot-save', '-no-boot-anim', ...extra, ...(headless ? ['-no-window', '-no-audio', '-gpu', 'swiftshader_indirect'] : [])];
     const proc = startProc(emulator, args, { timeoutMs: 24 * 3600_000 });
+    let ended = false;
+    void proc.done.then(() => { ended = true; });
     const poll = opts.bootPollMs ?? 5000;
     const until = Date.now() + waitMs;
     while (Date.now() < until) {
@@ -127,7 +129,10 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       const booted = await exec(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], { timeoutMs: 15_000 });
       if (booted.stdout.trim() !== '1') continue;
       // Storage mounts a little after boot; recordings and test files go to /sdcard.
-      if ((await exec(adb, ['-s', serial, 'shell', 'ls', '/sdcard/'], { timeoutMs: 15_000 })).code === 0) return { serial, started: proc };
+      if ((await exec(adb, ['-s', serial, 'shell', 'ls', '/sdcard/'], { timeoutMs: 15_000 })).code === 0) {
+        // Ours quit, so this is one that was already open and slow to answer: not ours to stop.
+        return ended ? { serial } : { serial, started: proc };
+      }
     }
     // Left hanging, it would keep the next one from starting: a virtual device runs only once.
     await proc.stop();

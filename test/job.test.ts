@@ -136,8 +136,9 @@ test('a job: no room gives the machine back; a Mac stays awake until the job end
 });
 
 test('android: an emulator Gridbuild started is stopped when the job ends, and one that was running is not', async () => {
-  for (const already of [false, true]) {
-    let up = already;
+  // `quits`: one was open but slow to answer, so the one Gridbuild started gave up at once.
+  for (const o of [{ already: false }, { already: true }, { already: false, quits: true }]) {
+    let up = o.already;
     const events: string[] = [];
     const exec = fakeExec((_cmd, args) => {
       if (args[0] === '-list-avds') return { stdout: 'Pixel_9\n' };
@@ -150,13 +151,13 @@ test('android: an emulator Gridbuild started is stopped when the job ends, and o
     const start = (): Proc => {
       up = true;
       const result = { code: 0, stdout: '', stderr: '', timedOut: false };
-      return { output: () => '', done: Promise.resolve(result), stop: async () => { events.push('gone'); return result; } };
+      return { output: () => '', done: o.quits ? Promise.resolve(result) : new Promise(() => {}), stop: async () => { events.push('gone'); return result; } };
     };
     const android = androidEmulator({ platform: 'darwin', sdkDir: '/sdk', bootPollMs: 1, exec, start });
     await android.prepare();
     await android.prepare(); // each step prepares it again
     await android.release!();
     await android.release!();
-    assert.deepEqual(events, already ? [] : ['asked to quit', 'gone']);
+    assert.deepEqual(events, o.already || o.quits ? [] : ['asked to quit', 'gone']);
   }
 });

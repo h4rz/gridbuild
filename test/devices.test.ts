@@ -79,7 +79,15 @@ test('ios: a simulator it booted is shut down at the end, however many steps use
   const running = iosSimulator({ platform: 'darwin', device: 'iPad Pro', exec });
   await running.prepare();
   await running.release!();
-  assert.deepEqual(shutdowns(), ['AAA'], 'shut down once, and never a simulator someone else booted');
+  // It booted, but waiting for it to be ready failed.
+  states.AAA = 'Shutdown';
+  const stuck = iosSimulator({ platform: 'darwin', device: 'iPhone 17', exec: async (cmd, args, o) => (args[1] === 'bootstatus' ? { code: 1, stdout: '', stderr: 'timed out', timedOut: true } : exec(cmd, args, o)) });
+  await assert.rejects(stuck.prepare(), /bootstatus/);
+  await stuck.release!();
+  assert.deepEqual(shutdowns().splice(1), ['AAA']);
+  exec.calls.length = 0;
+  await running.release!();
+  assert.deepEqual(shutdowns(), [], 'shut down once, and never a simulator someone else booted');
 });
 
 test('android: missing adb and emulator are reported clearly', async () => {

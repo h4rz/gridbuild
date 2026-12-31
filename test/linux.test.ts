@@ -90,7 +90,7 @@ test('linux: the emulator needs /dev/kvm, and starts with no window when there i
     started.push({ cmd, args });
     up = true;
     const result = { code: 0, stdout: '', stderr: '', timedOut: false };
-    return { output: () => '', done: Promise.resolve(result), stop: async () => result };
+    return { output: () => '', done: new Promise(() => {}), stop: async () => result };
   };
   const headless = androidEmulator({ platform: 'linux', sdkDir: '/sdk', avd: 'Pixel_9', headless: true, bootPollMs: 5, exec: bootExec, start });
   assert.equal(await headless.prepare(), 'emulator-5554');
@@ -118,7 +118,7 @@ test('android: an emulator that hangs while booting is stopped and started once 
     const start = (_cmd: string, args: string[]): Proc => {
       assert.equal(stopped, started.length, 'the one before was stopped first');
       started.push(args);
-      return { output: () => '', done: Promise.resolve(result), stop: async () => { stopped++; return result; } };
+      return { output: () => '', done: new Promise(() => {}), stop: async () => { stopped++; return result; } };
     };
     const device = androidEmulator({ platform: 'darwin', sdkDir: '/sdk', avd: 'Pixel_9', bootPollMs: 5, bootWaitMs: 20, exec, start });
     const serial = await device.prepare().catch((err: Error) => err.message);
