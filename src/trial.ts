@@ -7,6 +7,7 @@ import type { Config } from './config.ts';
 import { usefulEnd, type Exec } from './exec.ts';
 import { opensAndroidApp } from './find-app.ts';
 import { checkRepo } from './github.ts';
+import { startJob, type Job } from './job.ts';
 import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
 import { lockStateDir } from './queue.ts';
@@ -36,7 +37,9 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
   const worktree = join(config.stateDir, 'worktrees', TASK);
   let lock;
   try { lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
+  let job: Job | undefined;
   try {
+    try { job = await startJob({ job: `\`gridbuild init\` in ${config.repoDir}`, config, devices, exec: o.exec }); } catch (err) { return none((err as Error).message); }
     await mkdir(outDir, { recursive: true });
     try {
       const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);
@@ -64,6 +67,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     return tried;
   } finally {
     await removeDetachedWorktree(exec, config.repoDir, worktree).catch((err: Error) => write(`Could not remove ${worktree}: ${err.message}`));
+    await job?.release();
     lock.release();
   }
 

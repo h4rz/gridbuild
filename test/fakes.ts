@@ -7,6 +7,9 @@ import { run, type Exec, type RunOptions, type RunResult } from '../src/exec.ts'
 import { DRIVE_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
 import type { Agent, AgentJob, AgentResult, DeviceProvider } from '../src/types.ts';
 
+// Gridbuild keeps its state, and the lock on this machine, in the home folder: never this person's own.
+process.env.HOME = mkdtempSync(join(tmpdir(), 'gridbuild-home-'));
+
 export interface Call {
   cmd: string;
   args: string[];

@@ -12,6 +12,7 @@ import { parseConfig } from '../src/config.ts';
 import { fileLessons } from '../src/lessons.ts';
 import type { PrHost } from '../src/pr/host.ts';
 import { fileQueue } from '../src/queue.ts';
+import { JobCantStart } from '../src/job.ts';
 import type { RunnerDeps } from '../src/runner.ts';
 import type { Source, Task } from '../src/types.ts';
 import { BLOCKED, connect, FAILED, watch, watchStep, WORKING } from '../src/watch.ts';
@@ -413,4 +414,24 @@ test('watch: giving an issue back keeps its branch when someone pushed to it, or
     assert.deepEqual(gh.deleted, []);
     assert.ok(gh.labels.at(-1)!.join(' ').includes(`--add-label ${FAILED}`), 'still given to a person');
   }
+});
+
+test('watch: while another project has the machine it waits without claiming anything, and holds the machine only while it works', async () => {
+  const gh = fakeGitHub({ issues });
+  const t = await setup(gh);
+  let taken = 0;
+  let given = 0;
+  t.deps.startJob = async () => { throw new JobCantStart('This machine is already running a Gridbuild job: x'); };
+  assert.equal(await watchStep(t.deps, t.github), 'waiting: This machine is already running a Gridbuild job: x');
+  assert.deepEqual([gh.claimed, gh.labels, await t.deps.queue.list()], [[], [], []]);
+
+  t.deps.startJob = async () => { taken++; return { release: async () => { given++; } }; };
+  assert.match(await watchStep(t.deps, t.github), /^worked github-/);
+  assert.equal(gh.claimed.length, 1);
+  assert.deepEqual([taken, given], [1, 1]);
+
+  const idle = await setup(fakeGitHub());
+  idle.deps.startJob = t.deps.startJob;
+  assert.equal(await watchStep(idle.deps, idle.github), 'idle');
+  assert.deepEqual([taken, given], [1, 1], 'looking for work takes nothing');
 });

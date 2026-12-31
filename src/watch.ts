@@ -9,6 +9,7 @@ import { FIX_SCHEMA, fixPrompt, readRepoRules, readRepoSkills } from './agent/pr
 import { checkApprovals } from './approval.ts';
 import { checkBusy } from './busy.ts';
 import { firstLine, type RunResult } from './exec.ts';
+import { JobCantStart, type Job } from './job.ts';
 import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
 import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
@@ -97,6 +98,20 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
 
 /** One look for work, and that work done. Returns what it did, such as "idle" or "worked github-5". */
 export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> {
+  let job: Job | undefined;
+  try {
+    // Taken only once there is work, so looking never keeps another project's job from starting.
+    return await step(d, github, async () => { job ??= await d.startJob?.(); });
+  } catch (err) {
+    if (err instanceof JobCantStart) return `waiting: ${err.message}`;
+    throw err;
+  } finally {
+    await job?.release();
+  }
+}
+
+/** `start` takes the machine. It comes before anything is claimed or changed. */
+async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>): Promise<string> {
   await checkApprovals(d);
   const capped = monthCapMessage(d.config, await d.activity.read());
   if (capped) return `waiting: ${capped}`;
@@ -106,14 +121,20 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   // This Mac's own unfinished tasks first: one stopped by Ctrl-C or a crash, or a plan just approved.
   const items = await d.queue.list();
   const unfinished = items.find((i) => i.task.source === 'github' && (i.state === 'queued' || i.state === 'claimed'));
-  if (unfinished) return `worked ${await work(d, github, unfinished.task)}`;
+  if (unfinished) {
+    await start();
+    return `worked ${await work(d, github, unfinished.task)}`;
+  }
 
   const review = await nextReview(d, github, items);
-  if (review) return `reviewed ${await rework(d, github, review)}`;
+  if (review) {
+    await start();
+    return `reviewed ${await rework(d, github, review)}`;
+  }
 
   const prCap = await openPrCap(d);
   if (prCap) return `waiting: ${prCap}`;
-  const task = await claimNext(d, github, items);
+  const task = await claimNext(d, github, items, start);
   return task ? `worked ${await work(d, github, task)}` : 'idle';
 }
 
@@ -139,7 +160,7 @@ async function tasksWithPrs(github: GitHub): Promise<Set<string>> {
 }
 
 /** Claims the oldest open issue with the watch label that no one is working on. */
-async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[]): Promise<Task | undefined> {
+async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[], start: () => Promise<void>): Promise<Task | undefined> {
   const issues = JSON.parse(await github.must(['issue', 'list', '--repo', github.repo, '--label', d.config.watch.label, '--state', 'open', '--json', 'number,title,labels,createdAt', '--limit', '1000'])) as
     { number: number; title: string; labels?: { name: string }[]; createdAt: string }[];
   issues.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -157,6 +178,7 @@ async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[]): Pro
     // About to claim it, so ask about this one issue: the list may be incomplete or minutes old.
     if ((await source?.openPullRequests?.(task))?.length) continue;
     base ??= await baseCommit(d.exec, d.config.repoDir, d.config.baseBranch, true);
+    await start();
     const claim = await github.gh(['api', '-X', 'POST', `repos/${github.repo}/git/refs`, '-f', `ref=refs/heads/${branchFor(task.id)}`, '-f', `sha=${base}`]);
     if (claim.code !== 0) {
       // Another Mac claimed it first.

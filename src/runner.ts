@@ -9,6 +9,7 @@ import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, PR_SCHEMA, prPrompt, re
 import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
 import { firstLine, type Exec } from './exec.ts';
+import type { Job } from './job.ts';
 import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
 import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer, type BodyInput } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
@@ -39,6 +40,8 @@ export interface RunnerDeps {
   /** Where tasks come from: GitHub issues. */
   sources: Source[];
   dryRun: boolean;
+  /** Takes this machine for one job. Throws JobCantStart when it is taken or has no room. `once` and `check` run inside one; `watch` takes one for each piece of work. */
+  startJob?: () => Promise<Job>;
   /** Aborted on Ctrl-C. Work stops without failing the task, and resumes on the next start. */
   signal?: AbortSignal;
 }

@@ -18,6 +18,7 @@ import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
 import { run, runInTerminal, shutdown } from './exec.ts';
+import { JobCantStart, startJob } from './job.ts';
 import { fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
@@ -132,8 +133,11 @@ function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
   };
 }
 
-/** For `once` and `watch`: checks where PRs go, takes the state folder's lock, and gives it back after. */
-async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
+/**
+ * For `once`, `check` and `watch`: checks where PRs go, takes the state folder's lock, and gives it back after.
+ * `once` and `check` take the machine for the whole run too; `watch` takes it itself, only while it has work.
+ */
+async function work<T>(config: Config, dryRun: boolean, command: string, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
   const { problem, fork } = await checkRepo(run, config.repoDir, config.github.repo);
   if (problem) throw new ConfigError(problem);
   if (fork) config = { ...config, github: { ...config.github, fork } };
@@ -143,6 +147,7 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
   try {
     if (!dryRun && !config.publicRepo) config = await withPublicRepoDefaults(config, run, await resolveRepo(run, config.repoDir, config.github.repo));
     const deps = buildDeps(config, dryRun);
+    deps.startJob = () => startJob({ job: `\`gridbuild ${command}\` in ${config.repoDir}`, config, devices: deps.devices, signal: stop.signal });
     deps.deviceTools = await findDeviceTools(run);
     await deps.activity.log('device.tools', { use: describeDeviceTools(deps.deviceTools) });
     cleanups.push(async () => {
@@ -150,11 +155,11 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
         if (i.state === 'claimed' && i.pid === process.pid) await deps.queue.release(i.task.id);
       }
     }, () => lock.release());
+    const job = command === 'watch' ? undefined : await deps.startJob();
     try {
       return await fn(deps);
     } finally {
-      // Unlike the emulator, a simulator isn't a child process, so `shutdown` doesn't stop it.
-      for (const device of deps.devices) await device.release?.();
+      await job?.release();
     }
   } finally {
     lock.release();
@@ -380,7 +385,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           err('Which task? For example: gridbuild once 42');
           return 2;
         }
-        return await work(await loadConfig(repoDir), dryRun, async (deps) => {
+        return await work(await loadConfig(repoDir), dryRun, `once ${rest[0]}`, async (deps) => {
           usage.provider = deps.config.agent.provider;
           const pr = await runOnce(deps, rest[0]);
           usage.pr = !!pr;
@@ -400,7 +405,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         }
         try {
           // As a dry run: nothing here may reach GitHub.
-          const report = await work(await loadConfig(repoDir), true, async (deps) => {
+          const report = await work(await loadConfig(repoDir), true, `check ${rest[0]}`, async (deps) => {
             usage.provider = deps.config.agent.provider;
             const target = await findTarget(deps.exec, deps.config, rest[0], values['allow-fork']);
             return checkChange(deps, target, { testName: name, testFiles: values['test-file'] });
@@ -413,7 +418,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         }
       }
       case 'watch':
-        return await work(await loadConfig(repoDir), dryRun, async (deps) => {
+        return await work(await loadConfig(repoDir), dryRun, 'watch', async (deps) => {
           usage.provider = deps.config.agent.provider;
           out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
           await watch(deps, { once: !!values.once });
@@ -424,7 +429,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         return 2;
     }
   } catch (e) {
-    err(e instanceof ConfigError || e instanceof LockError ? e.message : `Error: ${(e as Error).message}`);
+    err(e instanceof ConfigError || e instanceof LockError || e instanceof JobCantStart ? e.message : `Error: ${(e as Error).message}`);
     return 1;
   }
 }
