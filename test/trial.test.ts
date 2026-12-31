@@ -61,7 +61,7 @@ test('trial: a command that succeeds is not enough: the app has to be seen open'
 });
 
 test('trial: another app open on the device does not pass for the one that was built, also with a gridbuild.json already there', async () => {
-  const command = 'echo -c android.intent.category.LAUNCHER com.shop | cat';
+  const command = 'echo cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.shop | cat';
   for (const existing of [false, true]) {
     const r = await init(command, { opens: 'com.android.settings', existing });
     assert.equal(r.ready, false);

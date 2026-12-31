@@ -94,6 +94,7 @@ test('find android: Gradle says which apps there are; only debug builds count, a
   assert.deepEqual(found.apps.map((a) => a.name), ['code/app:fossDebug', 'code/demo:debug']);
   assert.match(found.apps[0].run, /\(cd code && ANDROID_SERIAL="\$GRIDBUILD_DEVICE_ID" \.\/gradlew -q :app:installFossDebug\)/);
   assert.equal(opensAndroidApp(found.apps[0].run), 'com.shop.debug');
+  assert.equal(opensAndroidApp('adb shell monkey -p com.shop -c android.intent.category.LAUNCHER 1 >/dev/null'), undefined, 'your own command');
   // The device prints each screen on its own line, after spaces.
   const pick = /\| (grep -o "[^"]+" \| head -n 1)/.exec(found.apps[0].run)![1];
   assert.equal((await exec('/bin/sh', ['-c', pick], { input: '2 activities found:\n  priority=0\n    com.shop.debug/com.shop.Main\n    com.shop.debug/leakcanary.Leaks\n' })).stdout, 'com.shop.debug/com.shop.Main\n');

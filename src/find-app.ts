@@ -45,7 +45,7 @@ const EXPO_RUN: Record<Platform, string> = {
 };
 
 /** The Android app a command from here opens, so another one on the screen can't pass for it. Unknown for other commands. */
-export const opensAndroidApp = (run: string) => /android\.intent\.category\.LAUNCHER ([\w.]+) /.exec(run)?.[1];
+export const opensAndroidApp = (run: string) => /cmd package query-activities --brief -a android\.intent\.action\.MAIN -c android\.intent\.category\.LAUNCHER ([\w.]+) \|/.exec(run)?.[1];
 
 /** For a shell command: quoted only when it needs to be. */
 const quote = (text: string) => (/^[\w./:@%+=-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
