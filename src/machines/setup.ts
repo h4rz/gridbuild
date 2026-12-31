@@ -12,7 +12,7 @@ import type { Tried } from '../trial.ts';
 import { findMachines, type FoundMachine } from './find.ts';
 import { hasGridbuild, install, INSTALL, overSsh, ownName, PARTS, type Checked, type Finding, type Here } from './here.ts';
 import { bold, dim, green, yellow, type Screen } from './screen.ts';
-import { connect, KeyChanged, knownKeys, lookUp, plain, sameKeys, shownKey, trust, type Address, type Connection } from './ssh.ts';
+import { checkKeys, connect, hostName, isInCharge, KeyChanged, knownKeys, lookUp, plain, shownKey, trust, written, type Address, type Connection } from './ssh.ts';
 
 /** The options of `gridbuild machines add`, for `parseArgs`. */
 export const MACHINE_OPTIONS = {
@@ -276,16 +276,18 @@ async function checkTeam(o: AddOptions, team: Member[], needed?: 'claude' | 'cod
   }
 }
 
+/** The helpers' keys are on that machine, in that account: taking them off another one would only look done. */
+async function stillInCharge(fleet: Fleet, a: Address, here: Here): Promise<void> {
+  if (fleet.inChargeAt && !await isInCharge(fleet.inChargeAt, a, await here('keys', {}))) {
+    throw new ConfigError(`${fleet.inCharge} is in charge at ${fleet.inChargeAt}, and ${a.ssh} leads to another machine or account now. Give a new machine another name. Nothing was changed.`);
+  }
+}
+
 async function whoIsInCharge(o: AddOptions, team: Member[], fleet: Fleet, away: Machine[]): Promise<Member> {
   // Also when another one takes over: the helpers' keys have to come off it.
   if (away.some((m) => m.name === fleet.inCharge)) throw new ConfigError(`${fleet.inCharge} is in charge, but it can't be reached now. Wake it up and try again. If it is gone for good, delete ${fleetFile()} and add your machines again. Nothing was saved.`);
-  // Its address may lead somewhere else by now, and the keys to take off are on that machine, in that account.
   const lead = team.find((m) => m.name === fleet.inCharge);
-  if (lead?.address && fleet.inChargeAt && lead.address.full !== fleet.inChargeAt) {
-    const was = await lookUp(o.exec, fleet.inChargeAt);
-    const [known, now] = [await knownKeys(o.exec, was), await lead.here('keys', {})];
-    if (now.user !== was.user || !now.host.some((k) => known.includes(`${k.type} ${k.key}`))) throw new ConfigError(`${lead.name} is in charge at ${fleet.inChargeAt}, and ${lead.address.full} is another machine or account. Give a new machine another name. Nothing was saved.`);
-  }
+  if (lead?.address) await stillInCharge(fleet, lead.address, lead.here);
   const given = team.find((m) => m.name === o.answers.inCharge);
   if (o.answers.inCharge && !given) throw new ConfigError(`${o.answers.inCharge} can't be in charge: it can't be reached now.`);
   if (given || team.length === 1) return given ?? team[0];
@@ -332,15 +334,15 @@ async function joinUp(o: { exec: Exec; fleet: Fleet; before: Fleet; team: Member
   const behind: Member[] = [];
   const helpers = team.filter((m) => m !== inCharge);
   let trusted: { lookup: string; keys: { type: string; key: string }[] } | undefined;
-  let address = inCharge.address?.full;
+  let address = o.before.inCharge === inCharge.name ? o.before.inChargeAt : undefined;
   if (helpers.length) {
     const own = await inCharge.here('keys', {});
     if (!own.host.length) throw new ConfigError(`${inCharge.name} doesn't let anyone in over SSH yet. On a Mac, turn on System Settings > General > Sharing > Remote Login. Nothing was saved.`);
-    const host = inCharge.address?.host ?? o.selfHost ?? `${ownName()}.local`;
-    address ??= `${own.user}@${host}`;
-    trusted = { lookup: inCharge.address && inCharge.address.port !== '22' ? `[${host}]:${inCharge.address.port}` : host, keys: own.host };
+    const at = { host: inCharge.address?.host ?? o.selfHost ?? `${ownName()}.local`, port: inCharge.address?.port ?? '22', user: own.user };
+    address = written(at);
+    trusted = { lookup: hostName(at), keys: own.host };
     // This machine checked who it is, so it says so before anything changes if the keys don't match.
-    if (inCharge.address) sameKeys(inCharge.address.lookup, own.host, await knownKeys(o.exec, inCharge.address));
+    if (inCharge.address) await checkKeys(o.exec, inCharge.address, own.host);
     const allowed = await Promise.all(helpers.map(async (m) => ({ name: m.name, key: (await m.here('keys', {})).own })));
     const stays = o.before.inCharge === inCharge.name;
     await inCharge.here('allow', { helpers: allowed, keep: stays ? o.away.map((m) => m.name) : [] });
@@ -438,8 +440,11 @@ export async function removeMachine(o: Pick<AddOptions, 'exec' | 'terminal' | 'i
   for (const m of others) {
     let connection: Connection | undefined;
     try {
-      connection = await connect(o.exec, await lookUp(o.exec, addressOf(m, fleet)!), { terminal: o.interactive ? o.terminal : undefined });
-      await overSsh(connection.run)('leave', { name });
+      const a = await lookUp(o.exec, addressOf(m, fleet)!);
+      connection = await connect(o.exec, a, { terminal: o.interactive ? o.terminal : undefined });
+      const there = overSsh(connection.run);
+      if (m.name === fleet.inCharge) await stillInCharge(fleet, a, there);
+      await there('leave', { name });
     } catch (err) {
       kept ||= m.name === fleet.inCharge;
       left.push(m.name === fleet.inCharge

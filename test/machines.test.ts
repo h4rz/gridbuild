@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run, type Exec, type RunResult } from '../src/exec.ts';
@@ -28,7 +29,7 @@ async function network(names: string[]) {
   const homes: Record<string, string> = {};
   const codes: Record<string, string> = {};
   const keyLines: Record<string, string> = {};
-  const state = { changed: '', off: '', sent: [] as string[] };
+  const state = { changed: '', off: '', moved: '', sent: [] as string[] };
   for (const name of ['laptop', ...names]) {
     const home = homes[name] = join(root, name);
     mkdirSync(join(home, 'bin'), { recursive: true });
@@ -52,7 +53,7 @@ console.log(await answerHere(thisMachine({ exec: run, hostKeysDir: ${JSON.string
     script(join(home, 'bin/claude'), `echo '{"loggedIn": true}'`);
     for (const missing of ['codex', 'xcodebuild', 'xcrun', 'adb', 'npm', 'brew', 'agent-device', 'argent']) script(join(home, 'bin', missing), 'exit 127');
     // With Gridbuild's key: what sshd does with the line for that key in authorized_keys, and nothing else.
-    script(join(home, 'bin/ssh'), `if [ "$1" = -G ]; then printf 'user me\\nhostname %s\\nport 22\\nuserknownhostsfile %s\\n' "\${3#*@}" "$HOME/.ssh/known_hosts"; exit; fi
+    script(join(home, 'bin/ssh'), `if [ "$1" = -G ]; then printf 'user me\\nhostname %s\\nport 22\\nhostkeyalias boss\\nuserknownhostsfile %s\\n' "\${3#*@}" "$HOME/.ssh/known_hosts"; exit; fi
 for a; do case "$a" in *@*) to=$a;; esac; done
 to="${root}/\${to#*@}"
 key=$(cut -d' ' -f2 "$HOME/.gridbuild/id_ed25519.pub")
@@ -67,7 +68,8 @@ HOME="$to" exec /bin/sh -c "$command"`);
     if (cmd !== 'ssh') return run(cmd, args, opts);
     if (args[0] === '-G') return ok(`user me\nhostname ${args.at(-1)!.replace(/^.*@/, '')}\nport 22\nuserknownhostsfile ${homes.laptop}/.ssh/known_hosts\n`);
     if (args.includes('-i')) return run(join(homes.laptop, 'bin/ssh'), args, opts);
-    const name = args[args.indexOf('--') + 1].replace(/^.*@/, '');
+    let name = args[args.indexOf('--') + 1].replace(/^.*@/, '');
+    if (name === state.moved) name = 'tower';
     if (name === state.off) return { ...ok(), code: 255, stderr: `ssh: connect to host ${name} port 22: Operation timed out` };
     if (args.includes('-M') && name === state.changed) return { ...ok(), code: 255, stderr: '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.' };
     if (args.includes('-M') || args.includes('-O')) return ok();
@@ -118,7 +120,7 @@ test('machines: a new machine is refused until its code was read there, then the
     assert.deepEqual([lines(net, 'tower'), lines(net, 'laptop')], [[THEIRS], [THEIRS]], 'only the machine in charge lets anyone in');
     for (const name of ['laptop', 'studio', 'tower']) {
       const f = await fleetOf(net, name);
-      assert.deepEqual([f.inCharge, f.inChargeAt, f.repos, f.agent, f.models.write, f.machines.length], ['studio', 'me@studio', ['octo/shop'], 'claude', 'opus', 3]);
+      assert.deepEqual([f.inCharge, f.inChargeAt, f.repos, f.agent, f.models.write, f.machines.length], ['studio', `${userInfo().username}@studio`, ['octo/shop'], 'claude', 'opus', 3]);
     }
     assert.equal((await fleetOf(net, 'tower')).thisMachine, 'tower');
     assert.match(said.join('\n'), /every helper reaches studio/);
@@ -128,17 +130,17 @@ test('machines: a new machine is refused until its code was read there, then the
     const hostKey = join(net.homes.studio, 'etc/ssh_host_ed25519_key.pub');
     const [mine, before] = [readFileSync(hostKey, 'utf8'), lines(net, 'studio')];
     writeFileSync(hostKey, readFileSync(join(net.homes.tower, 'etc/ssh_host_ed25519_key.pub')));
-    await assert.rejects(add([]), /another host key than the one this machine knows/);
+    await assert.rejects(add([]), /leads to another machine/);
     const saved = join(net.homes.laptop, '.gridbuild/known_hosts');
     renameSync(saved, join(net.homes.laptop, '.ssh/known_hosts'));
     await assert.rejects(add([]), /another host key than the one this machine knows/, 'also when only SSH itself knows it');
     renameSync(join(net.homes.laptop, '.ssh/known_hosts'), saved);
     writeFileSync(hostKey, mine);
-    await assert.rejects(addMachines({ ...options(net), repoDir, machines: ['studio=me@tower', 'tower2=me@studio'], answers: readMachineAnswers({ 'no-try-build': true }) }), /me@tower is another machine/);
-    writeFileSync(join(net.homes.tower, '.ssh/known_hosts'), `studio ${net.keyLines.tower}\n`);
+    await assert.rejects(addMachines({ ...options(net), repoDir, machines: ['studio=me@tower', 'tower2=me@studio'], answers: readMachineAnswers({ 'no-try-build': true }) }), /me@tower leads to another machine/);
+    writeFileSync(join(net.homes.tower, '.ssh/known_hosts'), `boss ${net.keyLines.tower}\n`);
     writeFileSync(join(net.homes.tower, '.gridbuild/known_hosts'), '');
     assert.equal(await add([]), false);
-    assert.match(said.join('\n'), /tower didn't save the team's settings: Stopped: studio gives another host key/);
+    assert.match(said.join('\n'), /tower didn't save the team's settings: Stopped: boss gives another host key/);
     writeFileSync(join(net.homes.tower, '.ssh/known_hosts'), '');
     net.state.off = 'studio';
     const takeOver = { ...options(net), repoDir, machines: [], answers: readMachineAnswers({ 'in-charge': 'tower', 'no-try-build': true }) };
@@ -154,6 +156,10 @@ test('machines: a new machine is refused until its code was read there, then the
     assert.equal(await removeMachine(options(net), 'tower'), false);
     assert.match(said.join('\n'), /studio still lets tower ask/);
     net.state.off = '';
+    net.state.moved = 'studio';
+    assert.equal(await removeMachine(options(net), 'tower'), false);
+    assert.match(said.join('\n'), /leads to another machine/, 'studio now leads to tower');
+    net.state.moved = '';
     assert.equal(await removeMachine(options(net), 'tower'), true, 'it can be run again');
     assert.deepEqual(lines(net, 'studio').map((l) => l.split(' ').at(-1)), ['me@phone', `gridbuild-helper:${self}`]);
     assert.deepEqual((await fleetOf(net, 'laptop')).machines.map((m) => m.name), [self, 'studio']);

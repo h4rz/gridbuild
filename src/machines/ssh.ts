@@ -23,8 +23,6 @@ export const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 export interface Address {
   /** What SSH was given. */
   ssh: string;
-  /** Without anything from this machine's SSH settings, so it means the same on every machine. */
-  full: string;
   /** What known_hosts lists it under. */
   lookup: string;
   host: string;
@@ -33,16 +31,22 @@ export interface Address {
   knownHosts: string[];
 }
 
+type Place = Pick<Address, 'user' | 'host' | 'port'>;
+/** What known_hosts lists it under, whatever the SSH settings on a machine say. */
+export const hostName = (a: Place) => (a.port === '22' ? a.host : `[${a.host}]:${a.port}`);
+/** Its address without anything from the SSH settings here, so it means the same on every machine. */
+export const written = (a: Place) => (a.port === '22' ? `${a.user}@${a.host}` : `ssh://${a.user}@${a.host}:${a.port}`);
+
 export async function lookUp(exec: Exec, ssh: string): Promise<Address> {
   const r = await exec('ssh', ['-G', '--', ssh], { timeoutMs: 15_000 });
   if (r.code !== 0) throw new ConfigError(`SSH can't use the address ${ssh}: ${plain(firstLine(r.stderr))}`);
   const get = (name: string) => new RegExp(`^${name} (.+)$`, 'm').exec(r.stdout)?.[1].trim() ?? '';
   const [host, port, user, alias] = [get('hostname'), get('port') || '22', get('user'), get('hostkeyalias')];
   const files = `${get('userknownhostsfile')} ${get('globalknownhostsfile')}`.split(/\s+/).filter((f) => f && f !== 'none').map((f) => f.replace(/^~(?=\/)/, homedir()));
+  const a = { host, port, user };
   return {
-    ssh, host, port, user,
-    full: port === '22' ? `${user}@${host}` : `ssh://${user}@${host}:${port}`,
-    lookup: alias || (port === '22' ? host : `[${host}]:${port}`),
+    ssh, ...a,
+    lookup: alias || hostName(a),
     knownHosts: [...files, knownHostsFile()],
   };
 }
@@ -83,16 +87,39 @@ export async function writeWhole(file: string, text: string, mode = 0o600): Prom
 }
 
 /** Throws when one of `keys` is another key than the one `known` for that host. */
-export function sameKeys(lookup: string, keys: { type: string; key: string }[], known: string[]): void {
+function sameKeys(lookup: string, keys: { type: string; key: string }[], known: string[]): void {
   if (keys.some((k) => known.some((l) => l.startsWith(`${k.type} `)) && !known.includes(`${k.type} ${k.key}`))) {
     throw new KeyChanged(`Stopped: ${lookup} gives another host key than the one this machine knows it by. If you set it up again yourself, remove the old key with \`ssh-keygen -R ${quote(lookup)}\` and from ${knownHostsFile()}, then try again.`);
   }
 }
 
+/** The same, for all that SSH and Gridbuild on this machine know, under the name its SSH settings give that host and under its own. */
+export async function checkKeys(exec: Exec, a: Address, keys: { type: string; key: string }[], own = hostName(a)): Promise<void> {
+  for (const lookup of new Set([a.lookup, own])) sameKeys(lookup, keys, await knownKeys(exec, { ...a, lookup }));
+}
+
+/** The keys Gridbuild saved for a host, as "type key". */
+async function savedKeys(lookup: string): Promise<string[]> {
+  const lines = (await readFile(knownHostsFile(), 'utf8').catch(() => '')).split('\n');
+  return lines.filter((l) => l.startsWith(`${lookup} `)).map((l) => l.slice(lookup.length + 1));
+}
+
+/**
+ * Whether the machine at `a` is still the one in charge: the same account, and a host key setup saved for it. What
+ * `inChargeAt` says is taken as it is written, since a name in the SSH settings here may lead somewhere else by now.
+ * With no key saved any more, you removed it and confirmed the machine again, so then the address has to be the same.
+ */
+export async function isInCharge(inChargeAt: string, a: Address, shown: { user: string; host: { type: string; key: string }[] }): Promise<boolean> {
+  const [, user, host, port = '22'] = /^(?:ssh:\/\/)?([^@]*)@([^:]*)(?::(\d+))?$/.exec(inChargeAt) ?? [];
+  const saved = host ? await savedKeys(hostName({ user, host, port })) : [];
+  if (user !== shown.user) return false;
+  return saved.length ? shown.host.some((k) => saved.includes(`${k.type} ${k.key}`)) : written({ ...a, user }) === inChargeAt;
+}
+
 /** Remembers a host's keys. Never replaces one. */
 export async function trust(lookup: string, keys: { type: string; key: string }[]): Promise<void> {
+  sameKeys(lookup, keys, await savedKeys(lookup));
   const saved = (await readFile(knownHostsFile(), 'utf8').catch(() => '')).split('\n').filter(Boolean);
-  sameKeys(lookup, keys, saved.filter((l) => l.startsWith(`${lookup} `)).map((l) => l.slice(lookup.length + 1)));
   const added = keys.map((k) => `${lookup} ${k.type} ${k.key}`).filter((l) => !saved.includes(l));
   if (added.length) await writeWhole(knownHostsFile(), `${[...saved, ...added].join('\n')}\n`);
 }

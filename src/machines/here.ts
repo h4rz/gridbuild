@@ -15,7 +15,7 @@ import { look } from '../setup.ts';
 import { tryBuilds, type Tried } from '../trial.ts';
 import type { DeviceProvider } from '../types.ts';
 import { inLoginSession } from './session.ts';
-import { keyFile, knownKeys, lookUp, plain, quote, sameKeys, sshToMachineInCharge, trust, writeWhole } from './ssh.ts';
+import { checkKeys, keyFile, lookUp, plain, quote, sshToMachineInCharge, trust, writeWhole } from './ssh.ts';
 
 /** `none`: missing, and that may be fine. */
 export interface Finding {
@@ -179,7 +179,7 @@ async function act(d: HereDeps, action: string, body: any): Promise<unknown> {
       if (body.trust) {
         const [lookup, keys] = [host(body.trust.lookup), body.trust.keys.map(publicKey)];
         // This machine's own SSH may know it already, by another key.
-        sameKeys(lookup, keys, await knownKeys(d.exec, { ...await lookUp(d.exec, fleet.inChargeAt!), lookup }));
+        await checkKeys(d.exec, await lookUp(d.exec, fleet.inChargeAt!), keys, lookup);
         await trust(lookup, keys);
       }
       await writeFleet(fleet);
