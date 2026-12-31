@@ -8,7 +8,8 @@ const FIELDS = 'number,title,body,url,labels,author,comments';
 /** The newest comments the AI engineer reads, each cut to a length that keeps the prompt small. */
 const MAX_COMMENTS = 30;
 const MAX_COMMENT_CHARS = 2_000;
-const WRITE_ROLES = new Set(['admin', 'maintain', 'write']);
+/** GitHub's own levels: it reports maintain, and custom roles that can write, as write. */
+const WRITE_LEVELS = new Set(['admin', 'write']);
 
 interface GhIssue {
   number: number;
@@ -62,10 +63,10 @@ export function steeringCheck(exec: Exec, repo: () => Promise<string>, allowedUs
     if (allowed.has(login.toLowerCase())) return true;
     const known = cache.get(login);
     if (known !== undefined) return known;
-    const r = await exec('gh', ['api', `repos/${await repo()}/collaborators/${encodeURIComponent(login)}/permission`, '--jq', '[.permission // "", .role_name // ""] | join(" ")'], { timeoutMs: 30_000 });
+    const r = await exec('gh', ['api', `repos/${await repo()}/collaborators/${encodeURIComponent(login)}/permission`, '--jq', '.permission'], { timeoutMs: 30_000 });
     // 404 means not a collaborator; other failures are not cached, so the next poll asks again.
     if (r.code !== 0 && !/HTTP 404/.test(r.stderr)) return false;
-    const ok = r.code === 0 && r.stdout.trim().split(/\s+/).some((role) => WRITE_ROLES.has(role));
+    const ok = r.code === 0 && WRITE_LEVELS.has(r.stdout.trim());
     cache.set(login, ok);
     return ok;
   };

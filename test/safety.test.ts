@@ -107,8 +107,8 @@ test('github: approval counts the label or an "approve" reply from someone with 
       { login: 'maintainer', body: 'Approve\n\nLooks good.', at: '2026-11-12T00:00:00Z' },
     ].map((e) => JSON.stringify(e)).join('\n') };
     if (path.endsWith('/issues/8/events') || path.endsWith('/issues/8/comments')) return { stdout: '' };
-    if (path.includes('/collaborators/maintainer/')) return { stdout: 'write write\n' };
-    if (path.includes('/collaborators/')) return { stdout: 'read read\n' };
+    if (path.includes('/collaborators/maintainer/')) return { stdout: 'write\n' };
+    if (path.includes('/collaborators/')) return { stdout: 'read\n' };
     return undefined;
   });
   const w = githubSource({ repoDir: '/tmp/app', exec });

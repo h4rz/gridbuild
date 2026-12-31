@@ -21,6 +21,9 @@ const HEADER = `# Gridbuild lessons
 What Gridbuild learned about itself and its tools, in any project. Every job reads this. Edit it as you like; the oldest lessons go when there are more than ${MAX_LESSONS}.
 `;
 
+/** How older versions started a project's own list, so no other lessons.md is taken for one. */
+const OLD_HEADER = '# Gridbuild lessons\n\nProblems with how Gridbuild itself worked';
+
 const today = () => new Date().toISOString().slice(0, 10);
 const isLesson = (line: string) => line.startsWith('- ');
 /** The rule without its "(date)" tail, lowercased and stripped of punctuation, to spot repeats. */
@@ -31,7 +34,7 @@ function readText(file: string): string {
   try {
     return readFileSync(file, 'utf8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    if (['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code!)) return '';
     throw err;
   }
 }
@@ -68,24 +71,23 @@ async function locked<T>(file: string, fn: () => T): Promise<T> {
   }
 }
 
-/** Adds the lines that aren't there yet, and leaves the rest of the file as the user has it. Returns how many were new. */
-function addLines(file: string, added: string[]): number {
+/**
+ * Adds the lines that aren't there yet, and leaves the rest of the file as the user has it. `older` lines go
+ * before the lessons already there, so they are the first to be dropped. Returns how many were new.
+ */
+function addLines(file: string, added: string[], older = false): number {
   const lines = (readText(file) || HEADER).trimEnd().split('\n');
   const seen = new Set(lines.filter(isLesson).map(key));
-  let fresh = 0;
-  for (const line of added) {
-    if (!key(line) || seen.has(key(line))) continue;
-    seen.add(key(line));
-    if (!isLesson(lines.at(-1)!)) lines.push('');
-    lines.push(line);
-    fresh++;
-  }
-  if (!fresh) return 0;
+  const fresh = added.filter((line) => key(line) && !seen.has(key(line)) && seen.add(key(line)));
+  if (!fresh.length) return 0;
+  const first = lines.findIndex(isLesson);
+  if (older && first >= 0) lines.splice(first, 0, ...fresh);
+  else lines.push(...(isLesson(lines.at(-1)!) ? [] : ['']), ...fresh);
   let extra = lines.filter(isLesson).length - MAX_LESSONS;
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, lines.filter((l) => !(isLesson(l) && extra-- > 0)).join('\n') + '\n');
   renameSync(tmp, file);
-  return fresh;
+  return fresh.length;
 }
 
 export function fileLessons(home = gridbuildHome()): Lessons {
@@ -117,7 +119,7 @@ export function fileLessons(home = gridbuildHome()): Lessons {
 export async function adoptProjectLessons(stateDir: string, home = gridbuildHome()): Promise<number> {
   const shared = resolve(home, 'lessons.md');
   const folders = existsSync(home) ? readdirSync(home).map((name) => join(home, name)) : [];
-  const find = () => [...new Set([...folders, stateDir].map((dir) => resolve(dir, 'lessons.md')))].filter((f) => f !== shared && existsSync(f));
+  const find = () => [...new Set([...folders, stateDir].map((dir) => resolve(dir, 'lessons.md')))].filter((f) => f !== shared && readText(f).startsWith(OLD_HEADER));
   if (!find().length) return 0;
   mkdirSync(home, { recursive: true });
   return locked(shared, () => {
@@ -125,7 +127,7 @@ export async function adoptProjectLessons(stateDir: string, home = gridbuildHome
     const files = find();
     const date = (line: string) => /\((\d{4}-\d\d-\d\d)\)\s*$/.exec(line)?.[1] ?? '';
     const lines = files.flatMap((f) => readText(f).split('\n').filter(isLesson)).map((l) => redact(l).trimEnd());
-    const added = addLines(shared, lines.sort((a, b) => date(a).localeCompare(date(b))));
+    const added = addLines(shared, lines.sort((a, b) => date(a).localeCompare(date(b))), true);
     for (const f of files) renameSync(f, f.replace(/\.md$/, '-moved.md'));
     return added;
   });

@@ -242,9 +242,13 @@ export async function filmOnce(
       : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
       : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
   } finally {
-    recorded = await recording.finish();
+    try {
+      recorded = await recording.finish();
+    } finally {
+      // Also when the recording failed: that is often what the lesson is about.
+      await saveProcessLesson(ctx, o.task, step, lesson);
+    }
   }
-  await saveProcessLesson(ctx, o.task, step, lesson);
   if (recorded) {
     await checkVideo(ctx.exec, o.file);
     return { tried, shown };

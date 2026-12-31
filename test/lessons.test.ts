@@ -15,6 +15,8 @@ import { runOnce, type RunnerDeps } from '../src/runner.ts';
 import { fakeAgent, fakeDevice, fakeExec, fixtureRepo, gitAndFakes, tempDir, writeFiles } from './fakes.ts';
 
 const LESSON = 'Wait for the launch screen to go before tapping.';
+/** How older versions started a project's list. */
+const OLD = '# Gridbuild lessons\n\nProblems with how Gridbuild itself worked, so it does better next time. Short and pruned to the newest few.\n\n';
 const rules = (text: string) => text.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2).replace(/ \(\d{4}-\d\d-\d\d\)$/, ''));
 
 /** A project as the `gridbuild` command sets it up, with fakes only for the AI engineer, the device and GitHub. */
@@ -38,7 +40,7 @@ function github(o: { author?: string; comments?: string[]; later?: string[]; wri
       return { stdout: JSON.stringify({ number: 7, title: 'Crash', body: 'It crashes.', url: 'u', author: o.author && { login: o.author }, comments }) };
     }
     const who = /collaborators\/([^/]+)\/permission/.exec(args[1])?.[1];
-    if (who) return o.down ? { code: 1, stderr: 'HTTP 502' } : o.writers.includes(who) ? { stdout: 'write write' } : { stdout: 'read read' };
+    if (who) return o.down ? { code: 1, stderr: 'HTTP 502' } : { stdout: `${o.writers.includes(who) ? 'write' : 'read'}${args.at(-1)!.includes('role_name') ? ' no write access' : ''}\n` };
     return { stdout: '[]' };
   }) });
 }
@@ -80,6 +82,15 @@ test('lessons: a stranger whose comment was deleted since, or a task saved befor
   assert.equal(await source.onlyWriters!(task), true);
   assert.equal(await source.onlyWriters!({ ...task, authors: ['ana', 'eve'] }), false);
   assert.equal(await source.onlyWriters!({ ...task, authors: undefined }), false);
+});
+
+test('lessons: one about a recording that could not start is still saved', async () => {
+  const task = join(tempDir(), 'task.md');
+  writeFileSync(task, '# The list will not scroll\n');
+  const { deps } = await project({ lesson: 'Close other recorders first.' });
+  deps.devices = [{ ...fakeDevice('android'), record: async () => { throw new Error('the recorder is busy'); } }];
+  await runOnce(deps, task);
+  assert.ok((await fileLessons().list()).some((l) => l.startsWith('Close other recorders first.')));
 });
 
 test('lessons: no repeats, no secrets, nothing long, and only the newest are kept', async () => {
@@ -129,11 +140,11 @@ test("lessons: each project's approved ones move to the shared list once, and pe
   const home = tempDir();
   const elsewhere = tempDir();
   writeFiles(home, {
-    'app-1/lessons.md': '# Gridbuild lessons\n\n- Newer. (2026-12-20)\n- Same. (2026-12-21)\n',
-    'app-2/lessons.md': '# Gridbuild lessons\n\n- Older. (2026-12-01)\n- same (2026-12-22)\n',
+    'app-1/lessons.md': OLD + '- Newer. (2026-12-20)\n- Same. (2026-12-21)\n',
+    'app-2/lessons.md': OLD + '- Older. (2026-12-01)\n- same (2026-12-22)\n',
     'app-2/lessons-pending.md': '- Never read. (from github-1 ios-before, 2026-12-01)\n',
   });
-  writeFiles(elsewhere, { 'lessons.md': '- Own folder. (2026-12-30)\n' });
+  writeFiles(elsewhere, { 'lessons.md': OLD + '- Own folder. (2026-12-30)\n' });
   assert.equal(await adoptProjectLessons(elsewhere, home), 4);
   const text = readFileSync(join(home, 'lessons.md'), 'utf8');
   assert.deepEqual(rules(text), ['Older.', 'Newer.', 'Same.', 'Own folder.']);
@@ -142,6 +153,15 @@ test("lessons: each project's approved ones move to the shared list once, and pe
   writeFileSync(join(home, 'lessons.md'), text.replace(/- Older.*\n/, ''));
   assert.equal(await adoptProjectLessons(elsewhere, home), 0);
   assert.ok(!(await fileLessons(home).list()).some((l) => l.includes('Older')));
+  // Older ones never push out what is already there, and a file Gridbuild didn't write is not touched.
+  const late = tempDir();
+  writeFiles(late, { 'lessons.md': OLD + Array.from({ length: MAX_LESSONS }, (_, i) => `- Late ${i}. (2026-11-01)\n`).join('') });
+  await adoptProjectLessons(late, home);
+  assert.deepEqual(rules((await fileLessons(home).list()).map((l) => `- ${l}`).join('\n')).slice(-3), ['Newer.', 'Same.', 'Own folder.']);
+  const theirs = tempDir();
+  writeFiles(theirs, { 'lessons.md': '# Lessons\n\n- Never use hex colors.\n' });
+  assert.equal(await adoptProjectLessons(theirs, home), 0);
+  assert.deepEqual(readdirSync(theirs), ['lessons.md']);
   // A state folder that is Gridbuild's own folder holds the shared list itself.
   assert.equal(await adoptProjectLessons(home, home), 0);
   assert.ok(existsSync(join(home, 'lessons.md')));
