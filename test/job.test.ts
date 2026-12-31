@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parseConfig } from '../src/config.ts';
 import { androidEmulator } from '../src/devices/android.ts';
 import { run, type Proc } from '../src/exec.ts';
-import { freeRoom, JobCantStart, lockMachine, roomProblem, startJob, type JobOptions } from '../src/job.ts';
+import { devicesInUse, freeRoom, JobCantStart, lockMachine, roomProblem, startJob, type JobOptions } from '../src/job.ts';
 import { fakeDevice, fakeExec, fixtureRepo, tempDir } from './fakes.ts';
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
@@ -122,6 +122,7 @@ test('a job: no room gives the machine back; a Mac stays awake until the job end
   assert.deepEqual([events, readdirSync(dir)], [[], []]);
 
   await (await startJob({ ...o, platform: 'darwin' })).release();
+  assert.ok(devicesInUse.has(device), 'Ctrl-C shuts it down too');
   assert.deepEqual(events.splice(0), [`caffeinate -i -s -w ${process.pid}`, 'device released, 1 lock', 'sleep allowed']);
   assert.deepEqual(readdirSync(dir), []);
   await (await startJob({ ...o, platform: 'linux' })).release();

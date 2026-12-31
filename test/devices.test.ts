@@ -85,6 +85,17 @@ test('ios: a simulator it booted is shut down at the end, however many steps use
   await assert.rejects(stuck.prepare(), /bootstatus/);
   await stuck.release!();
   assert.deepEqual(shutdowns().splice(1), ['AAA']);
+  // Ctrl-C while it boots.
+  states.AAA = 'Shutdown';
+  exec.calls.length = 0;
+  let boots!: () => void;
+  const slow = iosSimulator({ platform: 'darwin', device: 'iPhone 17', exec: async (cmd, args, o) => { if (args[1] === 'boot') await new Promise<void>((r) => { boots = r; }); return exec(cmd, args, o); } });
+  const preparing = slow.prepare().catch(() => {});
+  while (!boots) await new Promise((r) => setTimeout(r, 1));
+  const releasing = slow.release!();
+  boots();
+  await Promise.all([preparing, releasing]);
+  assert.deepEqual(shutdowns(), ['AAA']);
   exec.calls.length = 0;
   await running.release!();
   assert.deepEqual(shutdowns(), [], 'shut down once, and never a simulator someone else booted');

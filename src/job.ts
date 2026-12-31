@@ -24,6 +24,9 @@ interface Holder {
   since: string;
 }
 
+/** The devices this process may have started. On Ctrl-C they are released while commands can still run. */
+export const devicesInUse = new Set<DeviceProvider>();
+
 /** The locks this process holds. */
 const held = new Set<string>();
 
@@ -158,6 +161,7 @@ export async function startJob(o: JobOptions): Promise<Job> {
     lock.release();
     throw err;
   }
+  for (const device of o.devices) devicesInUse.add(device);
   // Ends with this process, even one that is killed. The screen may still turn off.
   const awake = isMac(o.platform) ? (o.start ?? start)('caffeinate', ['-i', '-s', '-w', String(process.pid)], { timeoutMs: 24 * 3600_000 }) : undefined;
   return {

@@ -18,7 +18,7 @@ import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
 import { run, runInTerminal, shutdown } from './exec.ts';
-import { JobCantStart, startJob } from './job.ts';
+import { devicesInUse, JobCantStart, startJob } from './job.ts';
 import { fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
@@ -31,7 +31,7 @@ import { runOnce, type RunnerDeps } from './runner.ts';
 import { watch } from './watch.ts';
 import { ANSWER_OPTIONS, defaultAsk, missingAnswers, readAnswers, settleUsageCounts, setup, terminalAsk, type Answers } from './setup.ts';
 import { sendUsage, telemetryEnabled, type UsageEvent } from './telemetry.ts';
-import type { ActivityEvent, Agent, DeviceProvider } from './types.ts';
+import type { ActivityEvent, Agent } from './types.ts';
 
 const HELP = `Gridbuild: an AI engineer for your mobile app, on your own machine.
 
@@ -104,8 +104,6 @@ const err = (text: string) => process.stderr.write(text + '\n');
 
 /** Aborted on Ctrl-C. */
 const stop = new AbortController();
-/** On Ctrl-C, the devices to shut down while commands can still run. */
-const devicesInUse: DeviceProvider[] = [];
 /** Run on Ctrl-C once every child process has stopped: give back the claim, then the lock. */
 const cleanups: (() => Promise<void> | void)[] = [];
 
@@ -157,7 +155,7 @@ async function work<T>(config: Config, dryRun: boolean, command: string, fn: (de
         if (i.state === 'claimed' && i.pid === process.pid) await deps.queue.release(i.task.id);
       }
     }, () => lock.release());
-    devicesInUse.push(...deps.devices, ...(deps.deviceChecks ?? []));
+    for (const device of deps.deviceChecks ?? []) devicesInUse.add(device);
     const job = command === 'watch' ? undefined : await deps.startJob();
     try {
       return await fn(deps);
@@ -449,7 +447,7 @@ if (import.meta.main) {
       stop.abort();
       try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
       // A simulator isn't a child process, so `shutdown` doesn't stop it.
-      const released = Promise.allSettled(devicesInUse.map((device) => device.release?.()));
+      const released = Promise.allSettled([...devicesInUse].map((device) => device.release?.()));
       await Promise.race([released, new Promise((r) => setTimeout(r, 15_000))]);
       await shutdown();
       for (const cleanup of cleanups) {

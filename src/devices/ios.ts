@@ -54,7 +54,7 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
   const exec = opts.exec ?? run;
   const startProc = opts.start ?? start;
   /** What to put back in `release`. */
-  let changed: { udid: string; booted: boolean; ui: [string, string][] } | undefined;
+  let changed: { udid: string; booted?: Promise<boolean>; ui: [string, string][] } | undefined;
 
   async function list(): Promise<SimDevice[]> {
     const r = await exec('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], { timeoutMs: LIST_TIMEOUT_MS });
@@ -117,10 +117,12 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       if (!device) throw new Error(opts.device || opts.os ? missing() : 'No iPhone simulator is installed');
       // Every step prepares the same simulator again: keep what the first one changed.
       const earlier = changed?.udid === device.udid ? changed : undefined;
-      changed = { udid: device.udid, booted: !!earlier?.booted, ui: earlier?.ui ?? [] };
+      changed = { udid: device.udid, booted: earlier?.booted, ui: earlier?.ui ?? [] };
       if (device.state !== 'Booted') {
-        await simctl(['boot', device.udid], 120_000);
-        changed.booted = true; // before the wait, which can fail
+        const boot = simctl(['boot', device.udid], 120_000);
+        // Noted before it is done: Ctrl-C can come first, and the wait for it to be ready can fail.
+        changed.booted = boot.then(() => true, () => false);
+        await boot;
         await simctl(['bootstatus', device.udid, '-b'], 300_000);
       }
       const wanted: [string, string | undefined][] = [
@@ -144,7 +146,7 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       if (!c) return;
       for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', c.udid, setting, was], { timeoutMs: 30_000 });
       // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
-      if (c.booted) await exec('xcrun', ['simctl', 'shutdown', c.udid], { timeoutMs: 60_000 });
+      if (await c.booted) await exec('xcrun', ['simctl', 'shutdown', c.udid], { timeoutMs: 60_000 });
     },
 
     /**
