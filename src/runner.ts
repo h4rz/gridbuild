@@ -102,6 +102,23 @@ export interface Progress {
 
 class Stopped extends Error {}
 
+/** Keeps a copy of the changes nobody committed in `dir`. True once it is safe to throw them away. */
+async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: string): Promise<boolean> {
+  if (!(await hasChanges(d.exec, dir))) return true;
+  const file = join(runDir, `interrupted-${Date.now()}.patch`);
+  for (const args of [['add', '-A', '--intent-to-add'], ['diff', '--binary', `--output=${file}`, 'HEAD']]) {
+    if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
+  }
+  await d.activity.log('worktree.changes-saved', { task: task.id, file });
+  return true;
+}
+
+/** A new fix commit. Everything that was tested, filmed or uploaded shows an older one, so none of it is kept. */
+function newFix(p: Progress, fix: string, summary?: FixSummary): void {
+  for (const key of ['tests', 'regression', 'after', 'cleanBuild', 'deviceChecks', 'links'] as const) delete p[key];
+  Object.assign(p, { fix, summary, phase: 'fixed' });
+}
+
 const films = (d: RunnerDeps) => d.devices.some((x) => d.config.proof[x.platform] && !x.unsupported);
 
 /**
@@ -123,13 +140,8 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   // The last try was cut short, and a half-made build can't be trusted.
   if (p.filmingBefore && (await atBase())) {
     // Changes here are most likely the build's, but someone may have worked here since: only go on with a copy.
-    const file = join(runDir, `interrupted-${Date.now()}.patch`);
-    const changed = await hasChanges(exec, wt.path);
-    const saved = changed && (await exec('git', ['add', '-A', '--intent-to-add'], { cwd: wt.path, timeoutMs: 120_000 })).code === 0
-      && (await exec('git', ['diff', '--binary', `--output=${file}`, 'HEAD'], { cwd: wt.path, timeoutMs: 120_000 })).code === 0;
-    if (saved) await d.activity.log('worktree.changes-saved', { task: task.id, file });
     // Loose files git ignores stay where they are: one could be a .env someone added, which belongs in no copy.
-    if (saved || !changed) await dropBuild(exec, wt.path);
+    if (await copyChanges(d, task, wt.path, runDir)) await dropBuild(exec, wt.path);
   }
   if (!(await atBase()) || !(await isPristine(exec, wt.path))) {
     const path = join(config.stateDir, 'before', task.id);
@@ -496,12 +508,23 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await persist();
       await save('fixed');
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix });
-    } else if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
-      throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
+    } else {
+      if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
+        throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
+      }
+      await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
+      // Left by a try that was cut short, or by someone: only committed work is tested and filmed.
+      if (!(await copyChanges(d, task, wt.path, runDir))) throw new Error(`Couldn't keep a copy of the uncommitted changes in ${wt.path}. Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
+      await discardChanges(exec, wt.path);
+      const now = await head(exec, wt.path);
+      if (now !== p.fix) {
+        newFix(p, now);
+        await persist();
+        await activity.log('fix.found', { task: task.id, commit: now, note: 'the branch has newer commits than the ones tested and filmed; testing and filming again' });
+      }
     }
 
     const test = async () => {
-      await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
       if (config.test) await installPackages(d, { task: task.id, dir: wt.path });
       const tests = await runTests(d, { worktree: wt.path, outDir: proofDir });
       if (tests) await activity.log('tests.finished', { task: task.id, passed: tests.passed, code: tests.code });
@@ -550,7 +573,9 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         break;
       }
       await discardChanges(exec, wt.path);
-      Object.assign(p, { fix: await head(exec, wt.path), summary: asFixSummary(result.data, result.text) });
+      // Saved right away: a stop during the tests must not leave the first try's proof with this commit.
+      newFix(p, await head(exec, wt.path), asFixSummary(result.data, result.text));
+      await persist();
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix, retry: p.retries });
       await test();
       await filmAfter();
@@ -562,6 +587,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     }
 
     if (!finished('pushed')) {
+      if ((await head(exec, wt.path)) !== p.fix) throw new Error(`${wt.branch} changed after it was tested and filmed, so it was not published. Run \`gridbuild once ${task.id}\` again to test and film the new commits.`);
       await d.host.push({ branch: wt.branch, worktree: wt.path });
       await save('pushed');
       await activity.log('branch.pushed', { task: task.id, branch: wt.branch, dryRun: d.dryRun || undefined });
