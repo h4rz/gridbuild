@@ -270,13 +270,13 @@ export function jobList(file: string, o: JobListOptions = {}) {
       });
     },
 
-    /** The work is done: `commit` was tested and filmed. From here on only the machine in charge has it. */
-    ready(c: Claim, spent: Spend, commit: string): boolean {
+    /** The work is done: exactly `fix` was tested and filmed. From here on only the machine in charge has it. */
+    ready(c: Claim, spent: Spend, fix: Fix): boolean {
       return change((s) => {
         const j = heard(s, c, spent, ['working', 'publishing']);
         if (!j) return false;
-        if (j.fix?.commit !== commit) throw new GridError(`The proof is for commit ${commit}, but the saved fix is ${j.fix?.commit ?? 'missing'}`);
-        settle(j, 'publishing');
+        // Sent again after a lost reply: what is being published doesn't change.
+        if (j.state === 'working') settle(j, 'publishing').fix = fix;
         return true;
       });
     },
@@ -292,10 +292,10 @@ export function jobList(file: string, o: JobListOptions = {}) {
     },
 
     /** For the machine in charge: the pull request is open, or couldn't be. */
-    published(id: string, result: { pr: string } | { error: string }): void {
+    published(id: string, attempt: number, result: { pr: string } | { error: string }): void {
       change((s) => {
         const j = find(s, id);
-        if (j.state !== 'publishing') throw new GridError(`${j.id} is ${j.state}, not waiting for its pull request`);
+        if (j.state !== 'publishing' || j.attempts.length !== attempt) throw new GridError(`Attempt ${attempt} of ${j.id} isn't waiting for its pull request`);
         if ('pr' in result) Object.assign(settle(j, 'done'), { pr: result.pr });
         else settle(j, 'failed', result.error);
       });

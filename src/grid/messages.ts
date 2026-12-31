@@ -2,8 +2,9 @@
 // The message goes in on stdin and one line comes back on stdout. The machine in charge never
 // connects out, and nothing listens on a port except the SSH server that was there already.
 //
-// Every message can be sent again after a lost reply: asking twice gives the same job, and spending
-// is sent as a total.
+// What a working machine sends (ask, renew, ready, end) can be sent again after a lost reply: asking
+// twice gives the same job, and spending is sent as a total. A person's assign, unassign and stop act
+// on the job as it is when they arrive, so they are never sent again on their own.
 import type { Exec } from '../exec.ts';
 import { firstLine } from '../exec.ts';
 import type { Spend } from '../limits.ts';
@@ -20,7 +21,7 @@ type ClaimRef = Omit<Claim, 'machine'>;
 interface Messages {
   ask: [Omit<Machine, 'name'>, Work | { wait: string }];
   renew: [ClaimRef & { spent: Spend; fix?: Fix }, boolean];
-  ready: [ClaimRef & { spent: Spend; commit: string }, boolean];
+  ready: [ClaimRef & { spent: Spend; fix: Fix }, boolean];
   end: [ClaimRef & { spent: Spend; outcome: Outcome }, boolean];
   assign: [{ job: string; to: string }, Job];
   unassign: [{ job: string }, Job];
@@ -32,7 +33,7 @@ type Type = keyof Messages;
 /** Talks to the machine in charge, from that machine itself or from another one. */
 export type Grid = <T extends Type>(type: T, body: Messages[T][0]) => Promise<Messages[T][1]>;
 
-/** The machine in charge didn't answer. The message may have arrived, and can be sent again. */
+/** The machine in charge didn't answer, or had a problem that may pass. The message may have arrived. */
 export class Unreachable extends Error {}
 
 const MACHINE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
@@ -46,6 +47,11 @@ const amount = (v: unknown, what: string): number => (typeof v === 'number' && N
 const commit = (v: unknown, what: string): string => (typeof v === 'string' && COMMIT.test(v) ? v : bad(what));
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], what: string): T => (allowed.includes(v as T) ? (v as T) : bad(what));
 const list = <T>(v: unknown, each: (x: unknown) => T, what: string): T[] => (Array.isArray(v) ? v.map(each) : bad(what));
+
+const fixOf = (v: unknown): Fix => {
+  const f = object(v, 'fix');
+  return { base: commit(f.base, 'fix.base'), commit: commit(f.commit, 'fix.commit') };
+};
 
 const spend = (v: unknown): Spend => {
   const s = object(v, 'spent');
@@ -64,12 +70,10 @@ function apply(jobs: JobList, from: string, type: unknown, b: Fields): unknown {
         freeMemoryGb: amount(b.freeMemoryGb, 'freeMemoryGb'),
         freeDiskGb: amount(b.freeDiskGb, 'freeDiskGb'),
       });
-    case 'renew': {
-      const fix = b.fix === undefined ? undefined : object(b.fix, 'fix');
-      return jobs.renew(claim(), spend(b.spent), fix && { base: commit(fix.base, 'fix.base'), commit: commit(fix.commit, 'fix.commit') });
-    }
+    case 'renew':
+      return jobs.renew(claim(), spend(b.spent), b.fix === undefined ? undefined : fixOf(b.fix));
     case 'ready':
-      return jobs.ready(claim(), spend(b.spent), commit(b.commit, 'commit'));
+      return jobs.ready(claim(), spend(b.spent), fixOf(b.fix));
     case 'end': {
       const o = object(b.outcome, 'outcome');
       return jobs.end(claim(), spend(b.spent), {
@@ -139,8 +143,8 @@ export function sshGrid(exec: Exec, o: { host: string; command: string }): Grid 
 }
 
 /**
- * Renews a claim while the work goes on. `lost` aborts when the job is no longer this machine's, so
- * the work stops. Being out of reach is no reason to stop: the claim may well be good when the
+ * Renews a claim while the work goes on. `lost` aborts when the job is no longer this machine's, or
+ * when renewing is refused for good (another version of Gridbuild), so the work stops. Being out of reach is no reason to stop: the claim may well be good when the
  * machine in charge is back, and until it answers nothing can be published anyway.
  */
 export function keepClaim(grid: Grid, claim: ClaimRef, spent: () => Spend | Promise<Spend>, everyMs = 60_000): { lost: AbortSignal; stop(): void } {
@@ -149,14 +153,17 @@ export function keepClaim(grid: Grid, claim: ClaimRef, spent: () => Spend | Prom
   let stopped = false;
   const next = () => { if (!stopped) timer = setTimeout(() => void renew(), everyMs); };
   const renew = async () => {
+    let held = true;
     try {
-      const held = await grid('renew', { ...claim, spent: await spent() });
-      if (!held && !stopped) {
-        stopped = true;
-        lost.abort();
-      }
-    } catch {
+      // Only these fields: `claim` may be the whole job, with a fix older than the one just saved.
+      held = await grid('renew', { job: claim.job, attempt: claim.attempt, spent: await spent() });
+    } catch (err) {
       // Out of reach: try again.
+      if (err instanceof GridError) held = false;
+    }
+    if (!held && !stopped) {
+      stopped = true;
+      lost.abort();
     }
     next();
   };

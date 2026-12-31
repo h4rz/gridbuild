@@ -88,7 +88,7 @@ test('an old machine that wakes up can change nothing, but its spending counts',
   const b = got(g.jobs.ask(machine('b')));
   assert.equal(b.spent.usd, 2, 'what the job has spent travels with it');
   assert.equal(g.jobs.renew(a, cost(3, 2), { ...fix, commit: 'c'.repeat(40) }), false);
-  assert.equal(g.jobs.ready(a, cost(3, 2), 'c'.repeat(40)), false);
+  assert.equal(g.jobs.ready(a, cost(3, 2), fix), false);
   assert.equal(g.jobs.end(a, cost(3, 2), { state: 'failed' }), false);
   assert.equal(g.job(1).fix, undefined);
   assert.equal(g.job(1).state, 'working');
@@ -106,25 +106,26 @@ test('a claim that ran out is still good if nobody took the job', () => {
   assert.ok('wait' in g.jobs.ask(machine('b')));
 });
 
-test('a saved fix moves to the next machine, and only its exact commit can be published', () => {
+test('a saved fix moves to the next machine, and exactly the commit that was proved is published', () => {
   const g = setup();
   g.add(1);
   g.add(2);
   const a = claim('a', got(g.jobs.ask(machine('a'))));
   const other = claim('b', got(g.jobs.ask(machine('b'))));
-  assert.throws(() => g.jobs.ready(a, free, fix.commit), GridError, 'no fix saved yet');
   g.jobs.renew(other, free, fix);
   g.jobs.end(a, free, { state: 'waiting' });
   g.pass(11);
   const c = got(g.jobs.ask(machine('c')));
   assert.deepEqual([c.job, c.fix], ['acme/app#2', fix], 'a job with a fix goes before an older one without');
-  assert.throws(() => g.jobs.ready(claim('c', c), free, 'c'.repeat(40)), /proof is for commit/);
-  assert.equal(g.jobs.ready(claim('c', c), free, fix.commit), true);
-  assert.equal(g.jobs.ready(claim('c', c), free, fix.commit), true, 'sent again after a lost reply');
-  assert.equal(g.jobs.ready(other, free, fix.commit), false);
+  const proved = { ...fix, commit: 'd'.repeat(40) };
+  assert.equal(g.jobs.ready(claim('c', c), free, proved), true);
+  assert.equal(g.jobs.ready(claim('c', c), free, proved), true, 'sent again after a lost reply');
+  assert.equal(g.jobs.ready(other, free, fix), false);
+  assert.deepEqual(g.job(2).fix, proved);
   assert.equal(got(g.jobs.ask(machine('c'))).job, 'acme/app#1', 'the machine is free for the next job');
-  g.jobs.published(c.job, { pr: 'https://example.com/pull/1' });
-  assert.throws(() => g.jobs.published(c.job, { pr: 'https://example.com/pull/2' }), GridError);
+  assert.throws(() => g.jobs.published(c.job, 1, { error: 'late' }), GridError, 'an older attempt');
+  g.jobs.published(c.job, 2, { pr: 'https://example.com/pull/1' });
+  assert.throws(() => g.jobs.published(c.job, 2, { pr: 'https://example.com/pull/2' }), GridError);
   assert.equal(g.job(2).pr, 'https://example.com/pull/1');
 });
 
@@ -202,8 +203,7 @@ test('unassign gives a job to any free machine; stop ends it', () => {
   assert.throws(() => g.jobs.stop('1'), /Say which: acme\/app#1, acme\/web#1/);
   g.jobs.unassign('acme/app#1');
   const b = claim('b', got(g.jobs.ask(machine('b'))));
-  g.jobs.renew(b, free, fix);
-  g.jobs.ready(b, free, fix.commit);
+  g.jobs.ready(b, free, fix);
   assert.throws(() => g.jobs.stop('acme/app#1'), /pull request is being opened/);
 });
 

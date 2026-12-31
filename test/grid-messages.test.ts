@@ -39,7 +39,7 @@ test('a job goes from the list to a finished fix over SSH', async () => {
   assert.equal(work.task.body, 'It’s “broken”\n$(rm -rf /)');
   const claim = { job: work.job, attempt: work.attempt };
   assert.equal(await grid('renew', { ...claim, spent: free, fix }), true);
-  assert.equal(await grid('ready', { ...claim, spent: free, commit: fix.commit }), true);
+  assert.equal(await grid('ready', { ...claim, spent: free, fix }), true);
   assert.equal(jobs.status().jobs[0].state, 'publishing');
   // What people and the AI wrote goes in on stdin, never on the command line.
   for (const c of exec.calls) assert.deepEqual(c.args.slice(-3), ['--', 'desk', 'gridbuild serve laptop']);
@@ -73,7 +73,7 @@ test('a machine can only speak for itself, and a bad message changes nothing', (
   assert.deepEqual(jobs.status().machines.map((m) => m.name), ['laptop']);
   const claim = { job: 'acme/app#42', attempt: 1, spent: free };
   const before = JSON.stringify(jobs.status().jobs);
-  assert.match(say({ type: 'ready', body: { ...claim, commit: '--upload-pack=x' } }), /"ok":false.*Not a valid message: commit/);
+  assert.match(say({ type: 'ready', body: { ...claim, fix: { ...fix, commit: '--upload-pack=x' } } }), /"ok":false.*Not a valid message: fix\.commit/);
   assert.match(say({ type: 'renew', body: { ...claim, spent: { usd: -5, runs: 0, unknown: 0 } } }), /spent\.usd/);
   assert.match(say({ type: 'published', body: claim }), /Not a valid message: type/);
   assert.match(say('{'), /not JSON/);
@@ -101,4 +101,23 @@ test('work goes on while the machine in charge is out of reach, and stops when t
   const after = exec.calls.length;
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(exec.calls.length, after, 'and it stops asking');
+});
+
+test('renewing keeps the newest fix, and stops for good when the versions differ', async () => {
+  const { jobs, connect } = setup();
+  const { grid } = connect('laptop');
+  const first = (await grid('ask', able)) as Work;
+  await grid('renew', { job: first.job, attempt: first.attempt, spent: free, fix });
+  const work = (await grid('ask', able)) as Work;
+  assert.deepEqual(work.fix, fix);
+  const newer = { ...fix, commit: 'c'.repeat(40) };
+  await grid('renew', { job: work.job, attempt: work.attempt, spent: free, fix: newer });
+  const kept = keepClaim(grid, work, () => ({ usd: 1, runs: 1, unknown: 0 }), 5);
+  await until(() => jobs.status().month.usd === 1);
+  kept.stop();
+  assert.deepEqual(jobs.status().jobs[0].fix, newer);
+
+  const updated = sshGrid(fakeExec(() => ({ stdout: 'gridbuild-reply {"v":2,"ok":true,"value":true}\n' })), { host: 'desk', command: 'x' });
+  const old = keepClaim(updated, work, () => free, 5);
+  await until(() => old.lost.aborted);
 });
