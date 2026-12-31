@@ -4,7 +4,7 @@
 import { firstLine, run, type Exec } from './exec.ts';
 import type { Source, Task } from './types.ts';
 
-const FIELDS = 'number,title,body,url,labels,comments';
+const FIELDS = 'number,title,body,url,labels,author,comments';
 /** The newest comments the AI engineer reads, each cut to a length that keeps the prompt small. */
 const MAX_COMMENTS = 30;
 const MAX_COMMENT_CHARS = 2_000;
@@ -16,8 +16,12 @@ interface GhIssue {
   body?: string;
   url?: string;
   labels?: { name: string }[];
+  author?: { login?: string };
   comments?: { author?: { login?: string }; body?: string; createdAt?: string }[];
 }
+
+/** Everyone who wrote part of an issue, blank and cut comments included. '' when GitHub doesn't say who. */
+const issueAuthors = (issue: Pick<GhIssue, 'author' | 'comments'>) => [...new Set([issue, ...(issue.comments ?? [])].map((x) => x.author?.login ?? ''))];
 
 export function issueToTask(issue: GhIssue): Task {
   const labels = (issue.labels ?? []).map((l) => l.name);
@@ -28,7 +32,7 @@ export function issueToTask(issue: GhIssue): Task {
   });
   const thread = comments.length ? `Comments, oldest first (a newer comment overrides older ones and the description):\n\n${comments.join('\n\n')}` : '';
   const body = [issue.body?.trim() ?? '', labels.length ? `Labels: ${labels.join(', ')}` : '', thread].filter(Boolean).join('\n\n');
-  return { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body, url: issue.url };
+  return { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body, url: issue.url, authors: issueAuthors(issue) };
 }
 
 /** "owner/repo" from a GitHub remote, including SSH host aliases such as `git@github.com-work:owner/repo.git`. */
@@ -165,6 +169,15 @@ export function githubSource(opts: { repoDir: string; repo?: string; allowedUser
       ];
       for (const c of candidates) if (c.login && (await canSteer(c.login))) return c.login;
       return undefined;
+    },
+    async onlyWriters(task) {
+      if (!task.authors) return false;
+      // Asked again too: the AI engineer can open the issue's link and read what was added since.
+      const now = JSON.parse(await gh(['issue', 'view', task.ref, '--json', 'author,comments', '--repo', await repoName()])) as GhIssue;
+      // Write access itself, asked now: approval.allowedUsers may approve plans, not teach every project.
+      const canWrite = steeringCheck(exec, repoName);
+      for (const login of new Set([...task.authors, ...issueAuthors(now)])) if (!(await canWrite(login))) return false;
+      return true;
     },
   };
 }

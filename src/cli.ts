@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `gridbuild` command: init, doctor, once <task>, check <change>, watch, approve <task>, status, lessons.
+// The `gridbuild` command: init, doctor, once <task>, check <change>, watch, approve <task>, status.
 import { readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,7 +10,7 @@ import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { approve, isWaiting, requestApproval } from './approval.ts';
 import { checkChange, checkErrorJson, checkExitCode, checkJson, findTarget, formatCheck } from './check.ts';
-import { ConfigError, loadConfig, type Config } from './config.ts';
+import { ConfigError, gridbuildHome, loadConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
 import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
@@ -18,7 +18,7 @@ import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
 import { run, runInTerminal, shutdown } from './exec.ts';
-import { fileLessons } from './lessons.ts';
+import { adoptProjectLessons, fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
@@ -54,9 +54,6 @@ Commands:
                  for changes. Several machines can watch one repo (--once: look one time and stop)
   approve <id>   Let a bigger task's plan go ahead
   status         Show tasks, pull requests, AI spend and recent activity
-  lessons        List the lessons the AI engineer wrote while filming, waiting for review
-  lessons approve [n...]   Use them from now on (all, or the numbered ones)
-  lessons drop [n...]      Delete them (all, or the numbered ones)
 
 Options:
   --repo <dir>   The app's repo (default: the current folder)
@@ -113,13 +110,13 @@ export function buildAgent(config: Config): Agent {
   return a.provider === 'codex' ? codexAgent({ ...opts, companyAccountOnly: a.companyAccountOnly }) : claudeAgent(opts);
 }
 
-function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
+export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
   return {
     config,
     exec: run,
     queue: fileQueue(config.stateDir),
     activity: fileActivity(config.stateDir, (line) => err(line)),
-    lessons: fileLessons(config.stateDir, config.lessons.max),
+    lessons: fileLessons(),
     agent: buildAgent(config),
     devices: [iosSimulator({ device: config.proof.ios?.device }), androidEmulator({ avd: config.proof.android?.device })],
     deviceChecks: deviceChecks(config),
@@ -143,6 +140,12 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
   try {
     if (!dryRun && !config.publicRepo) config = await withPublicRepoDefaults(config, run, await resolveRepo(run, config.repoDir, config.github.repo));
     const deps = buildDeps(config, dryRun);
+    try {
+      const moved = await adoptProjectLessons(config.stateDir);
+      if (moved) await deps.activity.log('lessons.moved', { count: moved, to: join(gridbuildHome(), 'lessons.md') });
+    } catch (e) {
+      await deps.activity.log('lessons.move-failed', { error: (e as Error).message });
+    }
     deps.deviceTools = await findDeviceTools(run);
     await deps.activity.log('device.tools', { use: describeDeviceTools(deps.deviceTools) });
     cleanups.push(async () => {
@@ -221,32 +224,6 @@ async function approveTask(config: Config, id: string): Promise<number> {
   return 0;
 }
 
-/** `gridbuild lessons`: list, approve or drop the lessons waiting for review. */
-async function lessonsCommand(config: Config, args: string[]): Promise<number> {
-  const lessons = fileLessons(config.stateDir, config.lessons.max);
-  const [action, ...rest] = args;
-  const numbers = rest.map(Number);
-  if (action === 'approve' || action === 'drop') {
-    const done = action === 'approve' ? await lessons.approvePending(numbers) : await lessons.dropPending(numbers);
-    if (action === 'approve' && done.length) await fileActivity(config.stateDir).log('lesson.saved', { kind: 'process', by: 'gridbuild lessons approve', rules: done });
-    out(done.length ? `${action === 'approve' ? 'Approved' : 'Dropped'} ${done.length} lesson${done.length === 1 ? '' : 's'}:\n${done.map((r) => `  - ${r}`).join('\n')}` : 'No lessons changed.');
-    return 0;
-  }
-  if (action) {
-    err(`Unknown lessons command "${action}". Use \`gridbuild lessons\`, \`gridbuild lessons approve [n...]\` or \`gridbuild lessons drop [n...]\`.`);
-    return 2;
-  }
-  const pending = await lessons.pending();
-  if (!pending.length) {
-    out(`No lessons waiting for review. Approved ones are in ${join(config.stateDir, 'lessons.md')}.`);
-    return 0;
-  }
-  out(`Lessons the AI engineer wrote while filming, waiting for review (${join(config.stateDir, 'lessons-pending.md')}):`);
-  pending.forEach((l, i) => out(`  ${i + 1}. ${l}`));
-  out('\nRead each one: it was written after reading issue text anyone could have written. Then `gridbuild lessons approve [n...]` or `gridbuild lessons drop [n...]`.');
-  return 0;
-}
-
 const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
 /** One line per model: cost, runs and tokens, from `agent.finished` events. Older events without `models` count as "unknown model". */
@@ -293,8 +270,6 @@ async function status(config: Config): Promise<number> {
   out(monthLine(config, events));
   const cap = await openPrLine(config, githubHost({ repoDir: config.repoDir, baseBranch: config.baseBranch, stateDir: config.stateDir, repo: config.github.repo }));
   if (cap) out(cap);
-  const pending = (await fileLessons(config.stateDir).pending()).length;
-  if (pending) out(`\n${pending} lesson${pending === 1 ? '' : 's'} from filming waiting for review: run \`gridbuild lessons\`.`);
   out(`\nRecent activity (${join(config.stateDir, 'activity.jsonl')}):`);
   for (const e of events.slice(-15)) out(`  ${formatEvent(e).slice(0, 200)}`);
   return 0;
@@ -307,7 +282,7 @@ const CHECK_OPTIONS = {
   'allow-fork': { type: 'boolean' },
 } as const;
 
-const COMMANDS = ['init', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'lessons', 'help'];
+const COMMANDS = ['init', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'help'];
 
 /** What this run reports to anonymous usage counts; `main` fills it in. */
 export type Usage = Partial<UsageEvent> & { off?: boolean };
@@ -367,8 +342,6 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
       }
       case 'status':
         return await status(await loadConfig(repoDir));
-      case 'lessons':
-        return await lessonsCommand(await loadConfig(repoDir), rest);
       case 'approve':
         if (!rest[0]) {
           err('Which task? For example: gridbuild approve github-42');
