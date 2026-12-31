@@ -127,13 +127,21 @@ test('machines: a new machine is refused until its code was read there, then the
     const hostKey = join(net.homes.studio, 'etc/ssh_host_ed25519_key.pub');
     const [mine, before] = [readFileSync(hostKey, 'utf8'), lines(net, 'studio')];
     writeFileSync(hostKey, readFileSync(join(net.homes.tower, 'etc/ssh_host_ed25519_key.pub')));
-    await assert.rejects(add([]), /another host key than the one saved/);
+    await assert.rejects(add([]), /another host key than the one this machine knows/);
+    const saved = join(net.homes.laptop, '.gridbuild/known_hosts');
+    renameSync(saved, join(net.homes.laptop, '.ssh/known_hosts'));
+    await assert.rejects(add([]), /another host key than the one this machine knows/, 'also when only SSH itself knows it');
+    renameSync(join(net.homes.laptop, '.ssh/known_hosts'), saved);
     writeFileSync(hostKey, mine);
+    await assert.rejects(addMachines({ ...options(net), repoDir, machines: ['studio=me@tower', 'tower2=me@studio'], answers: readMachineAnswers({ 'no-try-build': true }) }), /me@tower is another machine/);
     net.state.off = 'studio';
     const takeOver = { ...options(net), repoDir, machines: [], answers: readMachineAnswers({ 'in-charge': 'tower', 'no-try-build': true }) };
     await assert.rejects(addMachines(takeOver), /studio is in charge, but it can't be reached/);
+    net.state.off = 'tower';
+    assert.equal(await add([]), false);
     net.state.off = '';
-    assert.deepEqual([lines(net, 'studio'), (await fleetOf(net, 'laptop')).inCharge], [before, 'studio']);
+    assert.deepEqual(lines(net, 'studio').toSorted(), before.toSorted(), 'one that is asleep keeps its key');
+    assert.deepEqual([(await fleetOf(net, 'laptop')).inCharge], ['studio']);
 
     await assert.rejects(removeMachine(options(net), 'studio'), /studio is in charge/);
     net.state.off = 'studio';
@@ -149,6 +157,7 @@ test('machines: a new machine is refused until its code was read there, then the
     const file = join(net.homes.laptop, '.gridbuild/config.json');
     const own = JSON.parse(readFileSync(file, 'utf8'));
     writeFileSync(file, JSON.stringify({ ...own, machines: own.machines.map(({ name }: { name: string }) => ({ name })) }));
+    await assert.rejects(addMachines({ ...options(net), repoDir, machines: [], answers: readMachineAnswers({ 'no-try-build': true }) }), /no address for tower/);
     assert.equal(await removeMachine(options(net), 'tower'), true);
     assert.deepEqual(lines(net, 'studio').map((l) => l.split(' ').at(-1)), ['me@phone', `gridbuild-helper:${self}`]);
   });
@@ -218,9 +227,10 @@ test('machines: a reply can\'t change the screen, and one that makes no sense is
 
 test('stopping undoes what would outlive Gridbuild, and waits for it', async () => {
   const r = await run(process.execPath, ['--input-type=module', '-e', `import { atStop, run, shutdown } from ${JSON.stringify(src('exec.ts'))};
-atStop(async () => { console.log((await run('sh', ['-c', 'sleep 0.2; echo undone'], { whileStopping: true })).stdout.trim()); });
+const running = atStop(async () => { console.log((await run('sh', ['-c', 'sleep 0.2; echo undone'], { whileStopping: true })).stdout.trim()); });
 const done = atStop(async () => { console.log('once'); });
 await done();
+void running();
 await shutdown();
 console.log((await run('echo', ['no'])).code);
 process.exit();`]);

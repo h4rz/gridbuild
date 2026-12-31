@@ -46,13 +46,10 @@ export async function lookUp(exec: Exec, ssh: string): Promise<Address> {
   };
 }
 
-/** Whether SSH on this machine knows its host key already. */
-export async function isKnown(exec: Exec, a: Address): Promise<boolean> {
-  for (const file of a.knownHosts) {
-    const r = await exec('ssh-keygen', ['-F', a.lookup, '-f', file], { timeoutMs: 15_000 });
-    if (r.code === 0 && r.stdout.trim()) return true;
-  }
-  return false;
+/** The host keys SSH on this machine knows it by, as "type key". */
+export async function knownKeys(exec: Exec, a: Address): Promise<string[]> {
+  const found = await Promise.all(a.knownHosts.map((file) => exec('ssh-keygen', ['-F', a.lookup, '-f', file], { timeoutMs: 15_000 })));
+  return found.flatMap((r) => (r.code === 0 ? r.stdout.split('\n') : [])).filter((l) => l && !/^[#@]/.test(l)).map((l) => l.split(/\s+/).slice(1, 3).join(' '));
 }
 
 export interface HostKey {
@@ -84,19 +81,18 @@ export async function writeWhole(file: string, text: string, mode = 0o600): Prom
   await rename(`${file}.${process.pid}.tmp`, file);
 }
 
-/** The saved lines, and those of `keys` that aren't there yet. Throws when a key was saved for this host and another one is given now. */
-export async function newKeys(lookup: string, keys: { type: string; key: string }[]): Promise<{ saved: string[]; added: string[] }> {
-  const saved = (await readFile(knownHostsFile(), 'utf8').catch(() => '')).split('\n').filter(Boolean);
-  const added = keys.map((k) => `${lookup} ${k.type} ${k.key}`).filter((l) => !saved.includes(l));
-  if (keys.some((k) => added.includes(`${lookup} ${k.type} ${k.key}`) && saved.some((l) => l.startsWith(`${lookup} ${k.type} `)))) {
-    throw new KeyChanged(`Stopped: ${lookup} gives another host key than the one saved in ${knownHostsFile()}. If you set that machine up again yourself, delete its lines from that file, then try again.`);
+/** Throws when one of `keys` is another key than the one `known` for that host. */
+export function sameKeys(lookup: string, keys: { type: string; key: string }[], known: string[]): void {
+  if (keys.some((k) => known.some((l) => l.startsWith(`${k.type} `)) && !known.includes(`${k.type} ${k.key}`))) {
+    throw new KeyChanged(`Stopped: ${lookup} gives another host key than the one this machine knows it by. If you set it up again yourself, remove the old key with \`ssh-keygen -R ${quote(lookup)}\` and from ${knownHostsFile()}, then try again.`);
   }
-  return { saved, added };
 }
 
 /** Remembers a host's keys. Never replaces one. */
 export async function trust(lookup: string, keys: { type: string; key: string }[]): Promise<void> {
-  const { saved, added } = await newKeys(lookup, keys);
+  const saved = (await readFile(knownHostsFile(), 'utf8').catch(() => '')).split('\n').filter(Boolean);
+  sameKeys(lookup, keys, saved.filter((l) => l.startsWith(`${lookup} `)).map((l) => l.slice(lookup.length + 1)));
+  const added = keys.map((k) => `${lookup} ${k.type} ${k.key}`).filter((l) => !saved.includes(l));
   if (added.length) await writeWhole(knownHostsFile(), `${[...saved, ...added].join('\n')}\n`);
 }
 

@@ -12,7 +12,7 @@ import type { Tried } from '../trial.ts';
 import { findMachines, type FoundMachine } from './find.ts';
 import { hasGridbuild, install, INSTALL, overSsh, ownName, PARTS, type Checked, type Finding, type Here } from './here.ts';
 import { bold, dim, green, yellow, type Screen } from './screen.ts';
-import { connect, isKnown, KeyChanged, lookUp, newKeys, plain, shownKey, trust, type Address, type Connection } from './ssh.ts';
+import { connect, KeyChanged, knownKeys, lookUp, plain, sameKeys, shownKey, trust, type Address, type Connection } from './ssh.ts';
 
 /** The options of `gridbuild machines add`, for `parseArgs`. */
 export const MACHINE_OPTIONS = {
@@ -92,6 +92,8 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
   const members = [self, ...await pickMachines(o, fleet, found, self.name)];
   const doubled = members.find((m, i) => members.findIndex((x) => x.name.toLowerCase() === m.name.toLowerCase()) !== i);
   if (doubled) throw new ConfigError(`Two machines are called "${doubled.name}". Name one yourself: \`gridbuild machines add other-name=address\`.`);
+  const unknown = fleet.machines.filter((m) => !addressOf(m, fleet) && !members.some((x) => x.name === m.name));
+  if (unknown.length) throw new ConfigError(`This machine has no address for ${unknown.map((m) => m.name).join(', ')}. Run this on the machine you built your team from, or give the address too, like ${unknown[0].name}=me@${unknown[0].name}. Nothing was changed.`);
   const wanted = answers.inCharge;
   if (wanted && !members.some((m) => m.name === wanted)) throw new ConfigError(`--in-charge: no machine "${wanted}". You have: ${members.map((m) => m.name).join(', ')}`);
 
@@ -130,7 +132,7 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
       thisMachine: self.name, inCharge: inCharge.name, repos,
       ...(model ? { agent: model.agent, models: { plan: model.model, write: model.model } } : {}),
     };
-    left.push(...await joinUp({ fleet: next, before: fleet, team, away, inCharge, self, selfHost: found.self.host, write }));
+    left.push(...await joinUp({ exec, fleet: next, before: fleet, team, away, inCharge, self, selfHost: found.self.host, write }));
     const built = await tryApp(o, team, left);
     showTeam(write, next, team, built);
     if (left.length) write(`\n${bold('Still to do:')}\n${left.map((l) => `  - ${l}`).join('\n')}`);
@@ -183,7 +185,7 @@ async function pickMachines(o: AddOptions, fleet: Fleet, found: Awaited<ReturnTy
 async function reach(o: AddOptions, m: Member): Promise<void> {
   const { exec, screen, write } = o;
   const a = m.address = await lookUp(exec, m.ssh!);
-  if (!await isKnown(exec, a)) {
+  if (!(await knownKeys(exec, a)).length) {
     const shown = await shownKey(exec, a);
     const read = `ssh-keygen -lf ${shown.file}`;
     if (o.answers.trust.includes(shown.code)) {
@@ -277,6 +279,14 @@ async function checkTeam(o: AddOptions, team: Member[], needed?: 'claude' | 'cod
 async function whoIsInCharge(o: AddOptions, team: Member[], fleet: Fleet, away: Machine[]): Promise<Member> {
   // Also when another one takes over: the helpers' keys have to come off it.
   if (away.some((m) => m.name === fleet.inCharge)) throw new ConfigError(`${fleet.inCharge} is in charge, but it can't be reached now. Wake it up and try again. If it is gone for good, delete ${fleetFile()} and add your machines again. Nothing was saved.`);
+  // Under a new address it must be the same machine: the keys to take off are on that one.
+  const lead = team.find((m) => m.name === fleet.inCharge);
+  const before = fleet.machines.find((m) => m.name === fleet.inCharge);
+  const was = before && addressOf(before, fleet);
+  if (lead?.ssh && was && lead.ssh !== was) {
+    const known = await knownKeys(o.exec, await lookUp(o.exec, was));
+    if (!(await lead.here('keys', {})).host.some((k) => known.includes(`${k.type} ${k.key}`))) throw new ConfigError(`${lead.name} is in charge at ${was}, and ${lead.ssh} is another machine. Give the new one another name. Nothing was saved.`);
+  }
   const given = team.find((m) => m.name === o.answers.inCharge);
   if (o.answers.inCharge && !given) throw new ConfigError(`${o.answers.inCharge} can't be in charge: it can't be reached now.`);
   if (given || team.length === 1) return given ?? team[0];
@@ -317,7 +327,7 @@ async function whichModel(o: AddOptions, team: Member[], fleet: Fleet): Promise<
 }
 
 /** Lets the helpers in on the machine in charge, and gives every machine its copy of the settings. Returns what didn't work. */
-async function joinUp(o: { fleet: Fleet; before: Fleet; team: Member[]; away: Machine[]; inCharge: Member; self: Member; selfHost?: string; write: (line: string) => void }): Promise<string[]> {
+async function joinUp(o: { exec: Exec; fleet: Fleet; before: Fleet; team: Member[]; away: Machine[]; inCharge: Member; self: Member; selfHost?: string; write: (line: string) => void }): Promise<string[]> {
   const { fleet, team, inCharge, self } = o;
   const left: string[] = [];
   const behind: Member[] = [];
@@ -331,10 +341,11 @@ async function joinUp(o: { fleet: Fleet; before: Fleet; team: Member[]; away: Ma
     address ??= `${own.user}@${host}`;
     trusted = { lookup: inCharge.address && inCharge.address.port !== '22' ? `[${host}]:${inCharge.address.port}` : host, keys: own.host };
     // This machine checked who it is, so it says so before anything changes if the keys don't match.
-    if (inCharge !== self) await newKeys(trusted.lookup, trusted.keys);
+    if (inCharge.address) sameKeys(inCharge.address.lookup, own.host, await knownKeys(o.exec, inCharge.address));
     const allowed = await Promise.all(helpers.map(async (m) => ({ name: m.name, key: (await m.here('keys', {})).own })));
-    await inCharge.here('allow', { helpers: allowed });
-    if (o.away.length) left.push(`${o.away.map((m) => m.name).join(', ')}: can't be reached now, so ${inCharge.name} doesn't let it in. Run \`gridbuild machines add\` when it is back.`);
+    const stays = o.before.inCharge === inCharge.name;
+    await inCharge.here('allow', { helpers: allowed, keep: stays ? o.away.map((m) => m.name) : [] });
+    if (o.away.length) left.push(`${o.away.map((m) => m.name).join(', ')}: can't be reached now, so ${stays ? 'it keeps its old settings' : `${inCharge.name} doesn't let it in`}. Run \`gridbuild machines add\` when it is back.`);
   }
   // Another machine was in charge until now: its helpers' keys go.
   const old = team.find((m) => m.name === o.before.inCharge);

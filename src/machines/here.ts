@@ -35,8 +35,8 @@ interface Actions {
   check: [Record<string, never>, Checked];
   /** This machine's own Gridbuild key, made when there is none, and the host keys it shows over SSH. */
   keys: [Record<string, never>, { own: PublicKey; host: PublicKey[]; user: string }];
-  /** Only these helpers' keys may ask this machine for Gridbuild's work from now on. */
-  allow: [{ helpers: { name: string; key: PublicKey }[] }, true];
+  /** Only these helpers' keys may ask this machine for Gridbuild's work from now on, and the ones it has of `keep`. */
+  allow: [{ helpers: { name: string; key: PublicKey }[]; keep?: string[] }, true];
   /** This machine's copy of the shared settings, and the host keys of the machine in charge. */
   save: [{ fleet: Fleet; trust?: { lookup: string; keys: PublicKey[] } }, true];
   /** Another machine is out of the team: forget it, and its key. */
@@ -173,7 +173,7 @@ async function act(d: HereDeps, action: string, body: any): Promise<unknown> {
     case 'version': return VERSION;
     case 'check': return check(d);
     case 'keys': return keys(d);
-    case 'allow': return allow(d, body.helpers);
+    case 'allow': return allow(d, body.helpers, body.keep ?? []);
     case 'save':
       if (body.trust) await trust(host(body.trust.lookup), body.trust.keys.map(publicKey));
       await writeFleet(parseFleet(body.fleet));
@@ -251,7 +251,7 @@ async function keys(d: HereDeps) {
 /** Ends each line Gridbuild adds to authorized_keys, so it finds only its own again. */
 const TAG = 'gridbuild-helper:';
 
-async function allow(d: HereDeps, helpers: { name: string; key: PublicKey }[]): Promise<true> {
+async function allow(d: HereDeps, helpers: { name: string; key: PublicKey }[], keep: string[]): Promise<true> {
   const self = d.self ?? await selfCommand(d.env);
   const lines = helpers.map(({ name, key }) => {
     if (!NAME.test(name)) throw new ConfigError('Not a valid machine name');
@@ -260,7 +260,7 @@ async function allow(d: HereDeps, helpers: { name: string; key: PublicKey }[]): 
     // `restrict`: no shell, no forwarding, no terminal. `command`: whatever it asks for, only this runs.
     return `restrict,command="${command.replace(/"/g, '\\"')}" ${k.type} ${k.key} ${TAG}${name}`;
   });
-  await writeKeys(d, () => lines);
+  await writeKeys(d, (ours) => [...ours.filter((l) => keep.some((name) => l.endsWith(` ${TAG}${name}`))), ...lines]);
   return true;
 }
 

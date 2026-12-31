@@ -110,7 +110,7 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     return { child: undefined, done: Promise.resolve(result), output: () => result.stderr };
   }
   const stopSignal = opts.stopSignal ?? 'SIGTERM';
-  live.set(child, stopSignal);
+  if (!opts.whileStopping) live.set(child, stopSignal);
   const done = new Promise<RunResult>((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
