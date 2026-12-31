@@ -7,6 +7,7 @@ import { installPackages } from '../packages.ts';
 import { discardChanges, hasChanges, head } from '../worktree.ts';
 import { CUT, type Exec } from '../exec.ts';
 import type { Check, CheckState } from './checks.ts';
+import { nativeResults, printedOutput } from './native-results.ts';
 import { runTests, type ProofContext, type TestResult } from './proof.ts';
 
 export function parseRegression(value: unknown): RegressionTest | undefined {
@@ -23,9 +24,15 @@ export function regressionCheck(state: CheckState, reason: string): Check {
   return { name: 'Regression test', state, reason };
 }
 
-/** Recognize a named TAP or verbose Jest test, ignoring suite summaries and skipped tests. */
+/** Without colours, and without the invisible space Xcode puts in front of some Swift Testing results. */
+const plain = (output: string) => stripVTControlCharacters(output).replaceAll('\u200b', '');
+
+/** Recognize a named TAP, verbose Jest or Vitest, Swift Testing, XCTest or Gradle test, ignoring suite summaries and skipped tests. */
 export async function namedResult(run: TestResult, name: string): Promise<'pass' | 'fail' | undefined> {
-  const lines = stripVTControlCharacters(await readFile(run.file, 'utf8')).split('\n');
+  const output = plain(await readFile(run.file, 'utf8'));
+  const lines = printedOutput(output).split('\n');
+  const native = nativeResults(output, name);
+  if (native.problem) return undefined;
   const results = new Set<'pass' | 'fail'>();
   for (const line of lines) {
     const tap = /^\s*(not ok|ok) \d+ - (.+)$/.exec(line);
@@ -39,10 +46,17 @@ export async function namedResult(run: TestResult, name: string): Promise<'pass'
     const swift = /^\s*[✔✘] Test (?:"(.+)"|(\S+)) (passed|failed) after /.exec(line);
     if (swift && (swift[1] ?? swift[2]) === name) results.add(swift[3] === 'passed' ? 'pass' : 'fail');
   }
+  if (native.states.length) {
+    // Two tools with a test of that name: their results can't be told apart.
+    if (results.size) return undefined;
+    for (const state of native.states) results.add(state === 'pass' ? 'pass' : 'fail');
+  }
   return results.size === 1 ? [...results][0] : undefined;
 }
 
-const CRASH = /\b(?:TypeError|ReferenceError)\b|is not a (?:function|constructor)\b|\bis not defined\b|Element type is invalid|\bMatcher error\b/;
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const CRASH = /\b(?:TypeError|ReferenceError)\b|is not a (?:function|constructor)\b|\bis not defined\b|Element type is invalid|\bMatcher error\b|: Caught error: |: Expectation failed: an error was thrown/;
 /** How Node, Jest, Vitest, Swift Testing and Testing Library say that a check in the test failed. */
 const ASSERTION = /\bAssertionError\b|ERR_ASSERTION|^\s*(?:Error: )?expect\(|: Expectation failed|Unable to find an? (?:accessible )?element/;
 
@@ -52,13 +66,16 @@ const ASSERTION = /\bAssertionError\b|ERR_ASSERTION|^\s*(?:Error: )?expect\(|: E
  * passes what the old function didn't take. In a compiled language such a test doesn't build, so it is never named.
  */
 export function failedAssertion(output: string, name: string): boolean {
+  output = plain(output);
+  const native = nativeResults(output, name).states;
+  if (native.length) return native.every((state) => state === 'fail');
   const result = /^\s*(?:[●✓✔✕✘×√◇]|FAIL\b|(?:not )?ok \d)/;
-  const exact = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exact = escaped(name);
   // Only the lines that print how long a test took may have more after its name.
   const heading = new RegExp(`^\\s*(?:(?:not ok \\d+ - |(?:●|FAIL)\\s+(?:.*[>›] )?)${exact}|[✘◇] Test "?${exact}"?(?: recorded an issue.*| failed after.*)?|[✕×]\\s+(?:.*[>›] )?${exact}(?:\\s+\\(?[\\d.]+ ?m?s\\)?)?)\\s*$`);
   const about: string[] = [];
   let inside = false;
-  for (const line of stripVTControlCharacters(output).split('\n')) {
+  for (const line of printedOutput(output).split('\n')) {
     if (result.test(line)) inside = heading.test(line);
     if (inside) about.push(line);
   }
@@ -108,7 +125,8 @@ export async function verifyRegression(ctx: ProofContext, o: {
 
     const fixed = await namedResult(o.tests, test.name);
     if (fixed === 'fail') return check('FAIL', 'the named test failed on the fix');
-    if (fixed !== 'pass') return check('NOT CHECKED', 'the test output did not show the named test passing on the fix');
+    const onFix = nativeResults(plain(await readFile(o.tests.file, 'utf8')), test.name);
+    if (fixed !== 'pass') return check('NOT CHECKED', onFix.problem ?? onFix.hint ?? 'the test output did not show the named test passing on the fix');
 
     const paths = test.files.map((file) => `:(exclude,literal)${file}`);
     const git = (args: string[], input?: string) => exec('git', args, { cwd: o.worktree, input });
@@ -127,17 +145,23 @@ export async function verifyRegression(ctx: ProofContext, o: {
     const base = await runTests(ctx, { worktree: o.worktree, outDir: o.outDir, name: 'regression-base.txt', timeoutMs: o.timeoutMs, cleanup: false });
     if (!base || base.timedOut) return check('NOT CHECKED', 'the test command did not finish on the base');
     const before = await namedResult(base, test.name);
+    const output = plain(await readFile(base.file, 'utf8'));
+    if (before && nativeResults(output, test.name).test !== onFix.test) return check('NOT CHECKED', 'a different test with that name ran on the base: put its class in front of the name');
     if (before === 'pass') return check('FAIL', 'the named test also passed on the base');
     if (before !== 'fail' || base.passed) {
       // A new test often uses code only the fix adds, so on the base it can't even build.
-      const output = stripVTControlCharacters(await readFile(base.file, 'utf8'));
-      const unbuilt = !base.passed && test.files.some((f) => new RegExp(`${basename(f).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\n]*error`).test(output));
-      return check('NOT CHECKED', unbuilt ? 'the test does not build on the base (it uses code the fix adds), so it could not be run there' : 'the test output did not show the named test failing on the base');
+      const unbuilt = !base.passed && test.files.some((f) => new RegExp(`^e: .*/${escaped(basename(f))}:|${escaped(basename(f))}(?!.*error: -\\[)[^\n]*error`, 'm').test(output));
+      if (unbuilt) return check('NOT CHECKED', 'the test does not build on the base (it uses code the fix adds), so it could not be run there');
+      const { problem, hint } = nativeResults(output, test.name);
+      if (problem ?? hint) return check('NOT CHECKED', `on the base, ${problem ?? hint}`);
+      const project = [...changed].find((f) => f.endsWith('.pbxproj') && !test.files.includes(f));
+      return check('NOT CHECKED', `the test output did not show the named test failing on the base${project && !before ? `. The change also edits ${project}, so the base project may not know the test's file` : ''}`);
     }
     // The part left out could hold another result for the same name.
     for (const run of [o.tests, base]) {
       if ((await readFile(run.file, 'utf8')).includes(CUT)) return check('NOT CHECKED', 'the test output was too long to keep whole');
     }
+    if (!failedAssertion(output, test.name)) return check('NOT CHECKED', `on the old code the named test stopped with an error instead of a failed assertion. That can mean it doesn't fit the old code, so it proves nothing either way; see ${basename(base.file)}`);
     return check('PASS', 'the named test failed on the base and passed on the fix');
   } catch {
     return check('NOT CHECKED', 'could not prepare the base files or read the test output');
