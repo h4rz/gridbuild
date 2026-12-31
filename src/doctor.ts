@@ -4,12 +4,12 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentProblems, describeAgent } from './agent/account.ts';
-import { loadConfig, PUBLIC_REPO_DEFAULTS, type Config } from './config.ts';
+import { gridbuildHome, loadConfig, PUBLIC_REPO_DEFAULTS, type Config } from './config.ts';
 import { firstLine, run, type Exec } from './exec.ts';
 import { androidEmulator, androidSdkDir, buildToolsProblem } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { describeDeviceTools, findDeviceTools, MIN_AGENT_DEVICE } from './devices/tools.ts';
-import { fileLessons, LEGACY_LESSONS_PATH } from './lessons.ts';
+import { LEGACY_LESSONS_PATH } from './lessons.ts';
 import { IOS_NEEDS_MAC, isLinux, isMac } from './platform.ts';
 import { redact } from './redact.ts';
 import type { DeviceProvider } from './types.ts';
@@ -212,9 +212,10 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
 
     { id: 'pending-lessons', name: 'Pending lessons', check: async () => {
       if (!config) return { status: 'skip', detail: 'no gridbuild.json' };
-      const n = (await fileLessons(config.stateDir).pending()).length;
-      if (!n) return { status: 'ok', detail: 'none waiting for review' };
-      return { status: 'warn', detail: `${n} lesson${n === 1 ? '' : 's'} from filming waiting for review`, fix: 'Run `gridbuild lessons` to read them, then approve or drop them.' };
+      const file = join(config.stateDir, 'lessons-pending.md');
+      const n = (await readFile(file, 'utf8').catch(() => '')).split('\n').filter((l) => l.startsWith('- ')).length;
+      if (!n) return { status: 'ok', detail: 'none left from an earlier version' };
+      return { status: 'warn', detail: `${n} lesson${n === 1 ? '' : 's'} from an earlier version, never approved and not used`, fix: `Read ${file}. Copy any worth keeping into ${join(gridbuildHome(), 'lessons.md')}, then delete it.` };
     } },
 
     { id: 'github-repo', name: 'GitHub repo', check: async () => {

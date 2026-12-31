@@ -13,6 +13,8 @@ export interface Task {
   /** Plain text or Markdown the AI engineer reads. */
   body: string;
   url?: string;
+  /** Everyone who wrote part of a GitHub issue or its comments. '' for an account GitHub doesn't name. */
+  authors?: string[];
   /** For `gridbuild check`: the change is already written, and goes from one commit to the other. */
   change?: { before: string; after: string };
 }
@@ -28,6 +30,8 @@ export interface Source {
   openPullRequests?(task: Task): Promise<string[]>;
   /** Who approved a waiting plan in the source since `since` (an ISO time), or undefined. Only people with write access count. */
   approval?(task: Task, since: string): Promise<string | undefined>;
+  /** True only when everyone who wrote part of the task has write access now. Throws when it can't find out. */
+  onlyWriters?(task: Task): Promise<boolean>;
 }
 
 /**
@@ -151,19 +155,19 @@ export interface Agent {
   run(job: AgentJob): Promise<AgentResult>;
 }
 
-/** Lessons about Gridbuild's own process, kept in its lessons.md in the state folder, never in the target repo. */
+/** Lessons about Gridbuild and its tools: one list for every project on this machine, never in the target repo. */
 export interface Lessons {
   /** Gridbuild's own lessons (plus any old `.gridbuild/lessons.md` in the repo), for prompts. */
   read(repoDir: string): Promise<string>;
   /** The old `.gridbuild/lessons.md` in the repo, or '' when there is none. */
   legacy(repoDir: string): Promise<string>;
-  /** Saves a process lesson in Gridbuild's lessons.md. False when it was already there. */
-  addProcess(rule: string): Promise<boolean>;
+  /** Gridbuild's own lessons, oldest first. */
+  list(): Promise<string[]>;
   /**
-   * Keeps a process lesson the AI engineer wrote itself (while filming, after reading untrusted
-   * text) until a person approves it. False when it was already there.
+   * Saves a lesson for every project's jobs. False when it was already there, or too long. Never pass one the
+   * AI engineer wrote without checking who wrote its task: see `saveProcessLesson` in proof/proof.ts.
    */
-  addPending?(rule: string, from?: string): Promise<boolean>;
+  addProcess(rule: string): Promise<boolean>;
 }
 
 export interface ActivityEvent {

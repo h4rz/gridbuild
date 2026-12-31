@@ -9,7 +9,7 @@ import { firstLine, shell, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
 import { redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
-import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Task } from '../types.ts';
+import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Source, Task } from '../types.ts';
 import { discardChanges } from '../worktree.ts';
 import { clearReports, readReports } from './native-results.ts';
 import { checkVideo, recordWhenAsked, RecordingFailed, waitForApp } from './recording.ts';
@@ -51,6 +51,8 @@ export interface ProofContext {
   activity: Activity;
   /** Gridbuild's lessons, so the AI engineer driving the app knows its device tips too. */
   lessons?: Lessons;
+  /** Where tasks come from, to ask who wrote one before a lesson from it is saved. */
+  sources?: Source[];
   /** agent-device and Argent, when installed; found once at start. */
   deviceTools?: DeviceTools;
 }
@@ -202,6 +204,7 @@ export async function filmOnce(
   await rm(o.file, { force: true });
   const recording = await recordWhenAsked(device, deviceId, o.file);
   let recorded: boolean;
+  let lesson: string | undefined;
   try {
     const prompt = drivePrompt({
       task: o.task,
@@ -233,14 +236,19 @@ export async function filmOnce(
       tried.reason = text(answer.reason) ?? note ?? 'the problem still happened';
     }
     if (Array.isArray(answer.steps)) tried.steps = answer.steps.filter((x): x is string => typeof x === 'string' && !!x.trim());
-    await saveProcessLesson(ctx, o.task.id, step, text(answer.processLesson));
+    lesson = text(answer.processLesson);
     shown = !result.ok
       ? { ok: false, why: result.error ?? 'the AI engineer stopped' }
       : tried.reproduced === false ? { ok: false, why: `it could not reproduce the problem: ${tried.reason}` }
       : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
       : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
   } finally {
-    recorded = await recording.finish();
+    try {
+      recorded = await recording.finish();
+    } finally {
+      // Also when the recording failed: that is often what the lesson is about.
+      await saveProcessLesson(ctx, o.task, step, lesson);
+    }
   }
   if (recorded) {
     await checkVideo(ctx.exec, o.file);
@@ -252,13 +260,21 @@ export async function filmOnce(
 }
 
 /**
- * A problem with filming itself, never saved to the repo. The AI engineer wrote it after reading
- * untrusted task text, so it waits in lessons-pending.md until a person runs `gridbuild lessons approve`.
+ * Saves a lesson the AI engineer wrote while filming, for every project's jobs. It wrote it after reading the
+ * task, so a stranger's text could plant a bad one: it is saved only from a task file on this machine, or an
+ * issue where everyone who wrote has write access. Anything else, `gridbuild check` included, saves nothing.
  */
-async function saveProcessLesson(ctx: ProofContext, task: string, step: string, rule: string | undefined): Promise<void> {
-  if (!rule || !ctx.lessons?.addPending) return;
-  const clean = redact(rule);
-  if (await ctx.lessons.addPending(clean, `${task} ${step}`)) await ctx.activity.log('lesson.pending', { task, step, kind: 'process', rules: [clean] });
+async function saveProcessLesson(ctx: ProofContext, task: Task, step: string, rule: string | undefined): Promise<void> {
+  if (!rule || !ctx.lessons) return;
+  const event = { task: task.id, step, kind: 'process', rules: [redact(rule)] };
+  try {
+    const trusted = task.source === 'file' || (await ctx.sources?.find((s) => s.name === task.source)?.onlyWriters?.(task));
+    if (!trusted) await ctx.activity.log('lesson.skipped', { ...event, reason: 'not sure that everyone who wrote the task has write access to the repo' });
+    else if (await ctx.lessons.addProcess(rule)) await ctx.activity.log('lesson.saved', event);
+  } catch (err) {
+    // A lesson is never worth failing the task for.
+    await ctx.activity.log('lesson.skipped', { ...event, reason: (err as Error).message });
+  }
 }
 
 /** Runs the repo's test command and keeps the full output next to the videos. */

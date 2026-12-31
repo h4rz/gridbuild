@@ -6,7 +6,6 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { run, type Exec } from './exec.ts';
 import type { Fork } from './github.ts';
-import { DEFAULT_MAX_LESSONS } from './lessons.ts';
 
 export const CONFIG_FILE = 'gridbuild.json';
 
@@ -83,10 +82,6 @@ export interface Config {
     check: boolean;
     /** Estimated lines changed above which the plan is posted on the issue and waits for approval. */
     threshold: number;
-  };
-  lessons: {
-    /** Most lessons about Gridbuild's own process kept in its lessons.md; the oldest are dropped. */
-    max: number;
   };
   proof: {
     seconds: number;
@@ -238,10 +233,13 @@ export async function repoIdentity(repoDir: string, exec: Exec = run): Promise<s
   try { return realpathSync(repoDir); } catch { return resolve(repoDir); }
 }
 
+/** Gridbuild's own folder on this machine: its lessons, and a state folder per project. */
+export const gridbuildHome = () => join(homedir(), '.gridbuild');
+
 export function defaultStateDir(identity: string): string {
   const name = (basename(identity) || 'repo').replace(/[^A-Za-z0-9._-]+/g, '-');
   const hash = createHash('sha256').update(identity).digest('hex').slice(0, 8);
-  return join(homedir(), '.gridbuild', `${name}-${hash}`);
+  return join(gridbuildHome(), `${name}-${hash}`);
 }
 
 function platform(value: unknown, name: string): PlatformProof | undefined {
@@ -335,7 +333,6 @@ export function parseConfig(raw: unknown, repoDir: string, identity = repoDir): 
       check: bool(obj(c.plan, 'plan').check, 'plan.check') ?? true,
       threshold: positiveInt(c.plan?.threshold, 'plan.threshold') ?? 200,
     },
-    lessons: { max: positiveInt(obj(c.lessons, 'lessons').max, 'lessons.max') ?? DEFAULT_MAX_LESSONS },
     proof: {
       seconds: p.seconds ?? 90,
       buildMinutes: p.buildMinutes ?? 20,

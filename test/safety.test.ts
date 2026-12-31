@@ -56,6 +56,7 @@ function noting(name: string, tasks: Task[], approval?: Source['approval']): Sou
     get: async (ref) => tasks.find((t) => t.ref === ref),
     report: async (_t, m) => { reports.push(m); },
     approval,
+    onlyWriters: async () => true,
   };
 }
 
@@ -106,8 +107,8 @@ test('github: approval counts the label or an "approve" reply from someone with 
       { login: 'maintainer', body: 'Approve\n\nLooks good.', at: '2026-11-12T00:00:00Z' },
     ].map((e) => JSON.stringify(e)).join('\n') };
     if (path.endsWith('/issues/8/events') || path.endsWith('/issues/8/comments')) return { stdout: '' };
-    if (path.includes('/collaborators/maintainer/')) return { stdout: 'write write\n' };
-    if (path.includes('/collaborators/')) return { stdout: 'read read\n' };
+    if (path.includes('/collaborators/maintainer/')) return { stdout: 'write\n' };
+    if (path.includes('/collaborators/')) return { stdout: 'read\n' };
     return undefined;
   });
   const w = githubSource({ repoDir: '/tmp/app', exec });
@@ -148,11 +149,9 @@ test('not reproduced: stops before any fix, posts what it tried with the attempt
   const event = (await deps.activity.read()).find((e) => e.type === 'task.not-reproduced');
   assert.equal((event?.tried as unknown[]).length, 2);
 
-  // The AI engineer wrote it after reading untrusted issue text: it waits for a person.
-  assert.match(readFileSync(join(state, 'lessons-pending.md'), 'utf8'), /- On iOS, wait for the launch screen to go before tapping\. \(from github-7 ios-before, /);
-  assert.equal(existsSync(join(state, 'lessons.md')), false, 'not used until approved');
+  assert.match(readFileSync(join(state, 'lessons.md'), 'utf8'), /- On iOS, wait for the launch screen to go before tapping\. \(/);
   assert.equal(existsSync(join(repo, 'AGENTS.md')), false, 'filming lessons never go in the repo');
-  assert.ok((await deps.activity.read()).some((e) => e.type === 'lesson.pending' && e.kind === 'process'));
+  assert.ok((await deps.activity.read()).some((e) => e.type === 'lesson.saved' && e.kind === 'process'));
   assert.equal(JSON.parse(readFileSync(join(state, 'runs', issue.id, 'progress.json'), 'utf8')).phase, 'started', 'a rerun films again');
 });
 
