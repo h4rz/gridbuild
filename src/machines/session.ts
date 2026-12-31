@@ -4,9 +4,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { ConfigError } from '../config.ts';
-import { firstLine, type Exec, type RunResult } from '../exec.ts';
-import { gridbuildDir } from './ssh.ts';
+import { ConfigError, gridbuildHome } from '../config.ts';
+import { atStop, firstLine, type Exec, type RunResult } from '../exec.ts';
 
 /** launchd starts jobs without the PATH of your shell. */
 const KEEP = ['PATH', 'LANG', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'JAVA_HOME', 'DEVELOPER_DIR'];
@@ -20,11 +19,16 @@ export async function inLoginSession(exec: Exec, command: string[], input: strin
   if ((await exec('launchctl', ['print', domain], { timeoutMs: 15_000 })).code !== 0) {
     throw new ConfigError('No one is logged in on its screen, so its Keychain is locked. Log in there, then try again.');
   }
-  mkdirSync(gridbuildDir(), { recursive: true });
-  const dir = mkdtempSync(join(gridbuildDir(), 'session-')); // only this user can open it
+  mkdirSync(gridbuildHome(), { recursive: true });
+  const dir = mkdtempSync(join(gridbuildHome(), 'session-')); // only this user can open it
   const label = `com.gridbuild.${basename(dir)}`;
   const file = (name: string) => join(dir, name);
   const read = (name: string) => { try { return readFileSync(file(name), 'utf8'); } catch { return ''; } };
+  const parent = process.ppid;
+  const end = atStop(async () => {
+    await exec('launchctl', ['bootout', `${domain}/${label}`], { timeoutMs: 30_000, whileStopping: true });
+    rmSync(dir, { recursive: true, force: true });
+  });
   writeFileSync(file('in'), input);
   writeFileSync(file('job.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,13 +47,14 @@ export async function inLoginSession(exec: Exec, command: string[], input: strin
     const deadline = Date.now() + o.timeoutMs;
     for (let polls = 1; !existsSync(file('code')); polls++) {
       if (Date.now() > deadline) return { code: 124, stdout: read('out'), stderr: read('err'), timedOut: true };
+      // Whoever asked over SSH is gone, such as after Ctrl-C there.
+      if (process.ppid !== parent) break;
       // Gone without ending, such as after a logout.
       if (polls % 40 === 0 && (await exec('launchctl', ['print', `${domain}/${label}`], { timeoutMs: 15_000 })).code !== 0 && !existsSync(file('code'))) break;
       await new Promise((r) => setTimeout(r, o.pollMs ?? 250));
     }
     return { code: Number(read('code') || 1), stdout: read('out'), stderr: read('err'), timedOut: false };
   } finally {
-    await exec('launchctl', ['bootout', `${domain}/${label}`], { timeoutMs: 30_000 });
-    rmSync(dir, { recursive: true, force: true });
+    await end();
   }
 }

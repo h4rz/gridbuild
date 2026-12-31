@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, realpath, statfs, writeFile } from 'node:fs/promises';
 import { homedir, hostname, totalmem, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { CONFIG_FILE, ConfigError, loadConfig } from '../config.ts';
+import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig } from '../config.ts';
 import { androidEmulator } from '../devices/android.ts';
 import { iosSimulator } from '../devices/ios.ts';
 import { firstLine, type Exec } from '../exec.ts';
@@ -15,7 +15,7 @@ import { look } from '../setup.ts';
 import { tryBuilds, type Tried } from '../trial.ts';
 import type { DeviceProvider } from '../types.ts';
 import { inLoginSession } from './session.ts';
-import { gridbuildDir, keyFile, plain, quote, sshToMachineInCharge, trust, writeWhole } from './ssh.ts';
+import { keyFile, plain, quote, sshToMachineInCharge, trust, writeWhole } from './ssh.ts';
 
 /** `none`: missing, and that may be fine. */
 export interface Finding {
@@ -99,11 +99,24 @@ const ask = (body: unknown) => JSON.stringify({ v: VERSION, body });
 function unpack(output: string, otherwise: string): unknown {
   const line = output.split('\n').findLast((l) => l.startsWith(MARK));
   if (!line) throw new Error(plain(otherwise));
-  const r = JSON.parse(line.slice(MARK.length)) as { v: number; ok: boolean; value?: unknown; error?: string };
+  let r: { v: number; ok: boolean; value?: unknown; error?: string };
+  // Safe to print from here on, whatever it sent.
+  try { r = JSON.parse(line.slice(MARK.length), (_key, value) => (typeof value === 'string' ? plain(value) : value)); } catch { throw new Error(UNREADABLE); }
   if (r.v !== VERSION) throw new ConfigError(OLD);
-  if (!r.ok) throw new ConfigError(plain(String(r.error)));
+  if (!r.ok) throw new ConfigError(String(r.error));
   return r.value;
 }
+
+const UNREADABLE = 'Its reply makes no sense';
+const text = (v: any) => typeof v === 'string';
+const isKey = (k: any) => text(k?.type) && text(k?.key);
+/** What setup reads from a reply. The rest of these actions reply only that they are done. */
+const SHAPES: Partial<Record<Action, (v: any) => boolean>> = {
+  check: (v) => PARTS.every((p) => ['ok', 'fix', 'none'].includes(v?.[p]?.state) && text(v[p].text) && (v[p].fix === undefined || text(v[p].fix))),
+  keys: (v) => isKey(v?.own) && Array.isArray(v.host) && v.host.every(isKey) && text(v.user),
+  hello: (v) => typeof v?.ok === 'boolean' && (v.why === undefined || text(v.why)),
+  build: (v) => Array.isArray(v) && v.every((t) => ['ios', 'android'].includes(t?.platform) && ['opened', 'failed', 'not tried'].includes(t.result) && text(t.detail)),
+};
 
 const OLD = 'It has another version of Gridbuild. Update both machines.';
 
@@ -137,7 +150,9 @@ type Run = (script: string, o?: { input?: string; timeoutMs?: number }) => Retur
 export function overSsh(run: Run): Here {
   return (async (action: Action, body: unknown, timeoutMs = 120_000) => {
     const r = await run(`${YOUR_SHELL}command -v gridbuild >/dev/null || { echo ${MISSING}; exit 0; }\nexec gridbuild machines here ${quote(action)}`, { input: ask(body), timeoutMs });
-    return unpack(r.stdout, r.timedOut ? 'it took too long to answer' : firstLine(r.stderr) || 'it sent no reply');
+    const value = unpack(r.stdout, r.timedOut ? 'it took too long to answer' : firstLine(r.stderr) || 'it sent no reply');
+    if (SHAPES[action]?.(value) === false) throw new Error(UNREADABLE);
+    return value;
   }) as Here;
 }
 
@@ -220,7 +235,7 @@ const parseKey = (line: string): PublicKey => { const [type, key] = line.trim().
 
 async function keys(d: HereDeps) {
   if (!existsSync(keyFile())) {
-    await mkdir(gridbuildDir(), { recursive: true });
+    await mkdir(gridbuildHome(), { recursive: true });
     const r = await d.exec('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'gridbuild', '-f', keyFile()], { timeoutMs: 30_000 });
     if (r.code !== 0) throw new Error(`ssh-keygen failed: ${firstLine(r.stderr)}`);
   }
@@ -282,7 +297,7 @@ async function build(d: HereDeps, o: { repo: string; config: unknown; dir?: stri
   if (!REPO.test(o.repo)) throw new ConfigError('Not a valid repo name');
   let dir = o.dir;
   if (!dir) {
-    dir = join(gridbuildDir(), 'repos', ...o.repo.split('/'));
+    dir = join(gridbuildHome(), 'repos', ...o.repo.split('/'));
     if (!existsSync(join(dir, '.git'))) {
       const r = await d.exec('gh', ['repo', 'clone', o.repo, dir], { timeoutMs: 20 * 60_000 });
       if (r.code !== 0) throw new Error(`Couldn't get a copy of ${o.repo}: ${firstLine(r.stderr)}`);
@@ -294,7 +309,8 @@ async function build(d: HereDeps, o: { repo: string; config: unknown; dir?: stri
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];
-  return tryBuilds({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {} });
+  const tried = await tryBuilds({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {} });
+  return tried.map((t) => ({ ...t, detail: firstLine(t.detail) }));
 }
 
 /** A name for this machine, from its own. */

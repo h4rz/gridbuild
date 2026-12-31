@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Exec } from '../exec.ts';
+import { SSH } from '../fleet.ts';
 import { ownName } from './here.ts';
 import { lookUp } from './ssh.ts';
 
@@ -33,10 +34,10 @@ export async function findMachines(exec: Exec, sshConfig = join(homedir(), '.ssh
   const { Self: self } = status;
   if (status.BackendState !== 'Running' || !self) return { tailscale: 'off', self: { name: ownName() }, others: [] };
   const systems: Record<string, FoundMachine['system']> = { macOS: 'Mac', linux: 'Linux' };
+  const dns = (p: Peer) => { const name = String(p.DNSName ?? '').replace(/\.$/, ''); return SSH.test(name) ? name : ''; };
   // Only your own: a shared network has other people's machines too.
-  const peers = Object.values(status.Peer ?? {}).filter((p) => p.DNSName && p.UserID === self.UserID && systems[p.OS ?? '']);
+  const peers = Object.values(status.Peer ?? {}).filter((p) => p.UserID === self.UserID && systems[p.OS ?? ''] && dns(p));
   const aliases = peers.length ? await sshNames(exec, sshConfig) : [];
-  const dns = (p: Peer) => (p.DNSName ?? '').replace(/\.$/, '');
   return {
     tailscale: 'on',
     self: { name: ownName(dns(self) || undefined), host: dns(self) || undefined },

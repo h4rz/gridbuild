@@ -6,14 +6,13 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { ConfigError } from '../config.ts';
-import { firstLine, type Exec, type Interactive, type RunResult } from '../exec.ts';
+import { ConfigError, gridbuildHome } from '../config.ts';
+import { atStop, firstLine, type Exec, type Interactive, type RunResult } from '../exec.ts';
 import type { Fleet } from '../fleet.ts';
 
-export const gridbuildDir = () => join(homedir(), '.gridbuild');
-export const knownHostsFile = () => join(gridbuildDir(), 'known_hosts');
+export const knownHostsFile = () => join(gridbuildHome(), 'known_hosts');
 /** The key a helper reaches the machine in charge with. That machine lets it run only `gridbuild machines answer`. */
-export const keyFile = () => join(gridbuildDir(), 'id_ed25519');
+export const keyFile = () => join(gridbuildHome(), 'id_ed25519');
 
 /** Text from another machine or from GitHub, safe to print: one line, and nothing that can move the cursor or change what the terminal shows. */
 export const plain = (text: string) => stripVTControlCharacters(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').trim();
@@ -85,11 +84,20 @@ export async function writeWhole(file: string, text: string, mode = 0o600): Prom
   await rename(`${file}.${process.pid}.tmp`, file);
 }
 
-/** Remembers a host's keys, in place of any it had. */
+/** The saved lines, and those of `keys` that aren't there yet. Throws when a key was saved for this host and another one is given now. */
+export async function newKeys(lookup: string, keys: { type: string; key: string }[]): Promise<{ saved: string[]; added: string[] }> {
+  const saved = (await readFile(knownHostsFile(), 'utf8').catch(() => '')).split('\n').filter(Boolean);
+  const added = keys.map((k) => `${lookup} ${k.type} ${k.key}`).filter((l) => !saved.includes(l));
+  if (keys.some((k) => added.includes(`${lookup} ${k.type} ${k.key}`) && saved.some((l) => l.startsWith(`${lookup} ${k.type} `)))) {
+    throw new KeyChanged(`Stopped: ${lookup} gives another host key than the one saved in ${knownHostsFile()}. If you set that machine up again yourself, delete its lines from that file, then try again.`);
+  }
+  return { saved, added };
+}
+
+/** Remembers a host's keys. Never replaces one. */
 export async function trust(lookup: string, keys: { type: string; key: string }[]): Promise<void> {
-  const file = knownHostsFile();
-  const others = (await readFile(file, 'utf8').catch(() => '')).split('\n').filter((l) => l && l.split(' ')[0] !== lookup);
-  await writeWhole(file, [...others, ...keys.map((k) => `${lookup} ${k.type} ${k.key}`)].join('\n') + '\n');
+  const { saved, added } = await newKeys(lookup, keys);
+  if (added.length) await writeWhole(knownHostsFile(), `${[...saved, ...added].join('\n')}\n`);
 }
 
 /** For every connection: only a known host key, no question about it, and nothing of this machine is shared. */
@@ -113,10 +121,10 @@ export async function connect(exec: Exec, a: Address, o: { terminal?: Interactiv
   const dir = await mkdtemp(join(tmpdir(), 'gb-'));
   const socket = join(dir, 's');
   const open = ['-M', '-N', '-f', '-S', socket, '-o', 'ControlPersist=yes', ...strict(a.knownHosts)];
-  const close = async () => {
-    await exec('ssh', ['-S', socket, '-O', 'exit', '--', a.ssh], { timeoutMs: 10_000 });
+  const close = atStop(async () => {
+    await exec('ssh', ['-S', socket, '-O', 'exit', '--', a.ssh], { timeoutMs: 10_000, whileStopping: true });
     await rm(dir, { recursive: true, force: true });
-  };
+  });
   const r = await exec('ssh', [...open, '-o', 'BatchMode=yes', '--', a.ssh], { timeoutMs: 30_000 });
   if (r.code !== 0) {
     const denied = /Permission denied|Too many authentication failures/i.test(r.stderr);

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { run, type Exec, type RunResult } from '../src/exec.ts';
 import { readFleet, withFleetModels } from '../src/fleet.ts';
 import { parseConfig } from '../src/config.ts';
-import { thisMachine } from '../src/machines/here.ts';
+import { overSsh, thisMachine } from '../src/machines/here.ts';
 import { findMachines } from '../src/machines/find.ts';
 import { quietScreen, type Screen } from '../src/machines/screen.ts';
 import { inLoginSession } from '../src/machines/session.ts';
@@ -123,6 +123,18 @@ test('machines: a new machine is refused until its code was read there, then the
     assert.match(said.join('\n'), /every helper reaches studio/);
     assert.equal(readFileSync(join(net.homes.tower, '.gridbuild/known_hosts'), 'utf8'), `studio ${net.keyLines.studio}\n`);
 
+    // Someone else's keys, in a reply or while the one in charge is away, change nothing.
+    const hostKey = join(net.homes.studio, 'etc/ssh_host_ed25519_key.pub');
+    const [mine, before] = [readFileSync(hostKey, 'utf8'), lines(net, 'studio')];
+    writeFileSync(hostKey, readFileSync(join(net.homes.tower, 'etc/ssh_host_ed25519_key.pub')));
+    await assert.rejects(add([]), /another host key than the one saved/);
+    writeFileSync(hostKey, mine);
+    net.state.off = 'studio';
+    const takeOver = { ...options(net), repoDir, machines: [], answers: readMachineAnswers({ 'in-charge': 'tower', 'no-try-build': true }) };
+    await assert.rejects(addMachines(takeOver), /studio is in charge, but it can't be reached/);
+    net.state.off = '';
+    assert.deepEqual([lines(net, 'studio'), (await fleetOf(net, 'laptop')).inCharge], [before, 'studio']);
+
     await assert.rejects(removeMachine(options(net), 'studio'), /studio is in charge/);
     net.state.off = 'studio';
     assert.equal(await removeMachine(options(net), 'tower'), false);
@@ -131,6 +143,14 @@ test('machines: a new machine is refused until its code was read there, then the
     assert.equal(await removeMachine(options(net), 'tower'), true, 'it can be run again');
     assert.deepEqual(lines(net, 'studio').map((l) => l.split(' ').at(-1)), ['me@phone', `gridbuild-helper:${self}`]);
     assert.deepEqual((await fleetOf(net, 'laptop')).machines.map((m) => m.name), [self, 'studio']);
+
+    // From a helper that didn't build the team: it knows only the one in charge.
+    await add([]);
+    const file = join(net.homes.laptop, '.gridbuild/config.json');
+    const own = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...own, machines: own.machines.map(({ name }: { name: string }) => ({ name })) }));
+    assert.equal(await removeMachine(options(net), 'tower'), true);
+    assert.deepEqual(lines(net, 'studio').map((l) => l.split(' ').at(-1)), ['me@phone', `gridbuild-helper:${self}`]);
   });
 });
 
@@ -188,6 +208,25 @@ test('machines: Gridbuild is installed where it is missing, and the app is tried
   });
 });
 
+test('machines: a reply can\'t change the screen, and one that makes no sense is refused', async () => {
+  const check = (extra: object) => ({ ...Object.fromEntries(['ios', 'android', 'memory', 'disk', 'github', 'claude', 'codex'].map((p) => [p, { state: 'ok', text: 'a\x1b[2Jb\r\nc' }])), ...extra });
+  const answer = (value: object) => overSsh(async () => ok(`gridbuild-here ${JSON.stringify({ v: 1, ok: true, value })}\n`))('check', {});
+  assert.equal((await answer(check({}))).ios.text, 'ab c');
+  await assert.rejects(answer(check({ ios: { state: 'odd', text: 'x' } })), /makes no sense/);
+  await assert.rejects(answer(check({ ios: undefined })), /makes no sense/);
+});
+
+test('stopping undoes what would outlive Gridbuild, and waits for it', async () => {
+  const r = await run(process.execPath, ['--input-type=module', '-e', `import { atStop, run, shutdown } from ${JSON.stringify(src('exec.ts'))};
+atStop(async () => { console.log((await run('sh', ['-c', 'sleep 0.2; echo undone'], { whileStopping: true })).stdout.trim()); });
+const done = atStop(async () => { console.log('once'); });
+await done();
+await shutdown();
+console.log((await run('echo', ['no'])).code);
+process.exit();`]);
+  assert.equal(r.stdout, 'once\nundone\n130\n', r.stderr);
+});
+
 test('machines: addresses, flags, one signed-in coding agent is enough, and text from elsewhere can\'t change the screen', () => {
   assert.deepEqual(parseMachine('me@Studio.local'), { name: 'studio', ssh: 'me@Studio.local' });
   assert.deepEqual(parseMachine('box=ssh://me@10.0.0.2:22'), { name: 'box', ssh: 'ssh://me@10.0.0.2:22' });
@@ -208,7 +247,7 @@ test('machines: addresses, flags, one signed-in coding agent is enough, and text
 
 test('machines: found on Tailscale, only your own computers, under the name your SSH settings have', async () => {
   const peer = (DNSName: string, OS: string, UserID = 1, Online = true) => ({ DNSName: `${DNSName}.tail.ts.net.`, OS, UserID, Online, TailscaleIPs: [] });
-  const status = { BackendState: 'Running', Self: peer('laptop', 'macOS'), Peer: { a: peer('mini-2', 'macOS'), b: peer('phone', 'iOS'), c: peer('colleague', 'macOS', 2), d: peer('box', 'linux', 1, false) } };
+  const status = { BackendState: 'Running', Self: peer('laptop', 'macOS'), Peer: { a: peer('mini-2', 'macOS'), b: peer('phone', 'iOS'), c: peer('colleague', 'macOS', 2), d: peer('box', 'linux', 1, false), e: peer('-oProxyCommand=x', 'linux'), f: peer('a\x1b[2J', 'macOS') } };
   const file = join(tempDir(), 'config');
   writeFileSync(file, 'Host mini *.example\n  User me\nHost github.com\n');
   const exec = fakeExec((cmd, args) => (cmd === 'tailscale' ? { stdout: JSON.stringify(status) } : cmd === 'ssh' ? { stdout: `hostname ${args.at(-1) === 'mini' ? 'mini-2.tail.ts.net' : args.at(-1)}\n` } : undefined));

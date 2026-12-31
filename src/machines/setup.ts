@@ -5,14 +5,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG_FILE, ConfigError } from '../config.ts';
 import { firstLine, type Exec, type Interactive } from '../exec.ts';
-import { NAME, readFleet, REPO, SSH, type Fleet, type Machine } from '../fleet.ts';
+import { fleetFile, NAME, readFleet, REPO, SSH, type Fleet, type Machine } from '../fleet.ts';
 import { resolveRepo } from '../github.ts';
 import { MODELS, type Model } from '../models.ts';
 import type { Tried } from '../trial.ts';
 import { findMachines, type FoundMachine } from './find.ts';
 import { hasGridbuild, install, INSTALL, overSsh, ownName, PARTS, type Checked, type Finding, type Here } from './here.ts';
 import { bold, dim, green, yellow, type Screen } from './screen.ts';
-import { connect, isKnown, KeyChanged, lookUp, plain, shownKey, trust, type Address, type Connection } from './ssh.ts';
+import { connect, isKnown, KeyChanged, lookUp, newKeys, plain, shownKey, trust, type Address, type Connection } from './ssh.ts';
 
 /** The options of `gridbuild machines add`, for `parseArgs`. */
 export const MACHINE_OPTIONS = {
@@ -141,9 +141,12 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
   }
 }
 
+/** Only the machine the team was set up from has every address. The others know the one in charge. */
+const addressOf = (m: Machine, fleet: Fleet) => m.ssh ?? (m.name === fleet.inCharge ? fleet.inChargeAt : undefined);
+
 async function pickMachines(o: AddOptions, fleet: Fleet, found: Awaited<ReturnType<typeof findMachines>>, self: string): Promise<Member[]> {
   const member = (m: Machine): Member => ({ ...m, here: o.here });
-  const already = fleet.machines.filter((m) => m.name !== self && m.ssh);
+  const already = fleet.machines.filter((m) => m.name !== self).map((m) => ({ ...m, ssh: addressOf(m, fleet) })).filter((m) => m.ssh);
   if (o.machines.length || !o.interactive) {
     const named = o.machines.map(parseMachine);
     return [...already.filter((m) => !named.some((n) => n.name === m.name)), ...named].map(member);
@@ -272,7 +275,8 @@ async function checkTeam(o: AddOptions, team: Member[], needed?: 'claude' | 'cod
 }
 
 async function whoIsInCharge(o: AddOptions, team: Member[], fleet: Fleet, away: Machine[]): Promise<Member> {
-  if (away.some((m) => m.name === fleet.inCharge) && !o.answers.inCharge) throw new ConfigError(`${fleet.inCharge} is in charge, but it can't be reached now. Wake it up and try again, or pick another one with --in-charge.`);
+  // Also when another one takes over: the helpers' keys have to come off it.
+  if (away.some((m) => m.name === fleet.inCharge)) throw new ConfigError(`${fleet.inCharge} is in charge, but it can't be reached now. Wake it up and try again. If it is gone for good, delete ${fleetFile()} and add your machines again. Nothing was saved.`);
   const given = team.find((m) => m.name === o.answers.inCharge);
   if (o.answers.inCharge && !given) throw new ConfigError(`${o.answers.inCharge} can't be in charge: it can't be reached now.`);
   if (given || team.length === 1) return given ?? team[0];
@@ -316,6 +320,7 @@ async function whichModel(o: AddOptions, team: Member[], fleet: Fleet): Promise<
 async function joinUp(o: { fleet: Fleet; before: Fleet; team: Member[]; away: Machine[]; inCharge: Member; self: Member; selfHost?: string; write: (line: string) => void }): Promise<string[]> {
   const { fleet, team, inCharge, self } = o;
   const left: string[] = [];
+  const behind: Member[] = [];
   const helpers = team.filter((m) => m !== inCharge);
   let trusted: { lookup: string; keys: { type: string; key: string }[] } | undefined;
   let address = inCharge.address?.full;
@@ -325,6 +330,8 @@ async function joinUp(o: { fleet: Fleet; before: Fleet; team: Member[]; away: Ma
     const host = inCharge.address?.host ?? o.selfHost ?? `${ownName()}.local`;
     address ??= `${own.user}@${host}`;
     trusted = { lookup: inCharge.address && inCharge.address.port !== '22' ? `[${host}]:${inCharge.address.port}` : host, keys: own.host };
+    // This machine checked who it is, so it says so before anything changes if the keys don't match.
+    if (inCharge !== self) await newKeys(trusted.lookup, trusted.keys);
     const allowed = await Promise.all(helpers.map(async (m) => ({ name: m.name, key: (await m.here('keys', {})).own })));
     await inCharge.here('allow', { helpers: allowed });
     if (o.away.length) left.push(`${o.away.map((m) => m.name).join(', ')}: can't be reached now, so ${inCharge.name} doesn't let it in. Run \`gridbuild machines add\` when it is back.`);
@@ -332,13 +339,14 @@ async function joinUp(o: { fleet: Fleet; before: Fleet; team: Member[]; away: Ma
   // Another machine was in charge until now: its helpers' keys go.
   const old = team.find((m) => m.name === o.before.inCharge);
   if (old && old !== inCharge) await old.here('allow', { helpers: [] });
-  else if (o.away.some((m) => m.name === o.before.inCharge)) left.push(`${o.before.inCharge} was in charge and can't be reached now, so the old keys are still there. Run \`gridbuild machines add\` when it is back.`);
   for (const m of team) {
     // The addresses are as you gave them here, so they may mean nothing on another machine.
     const machines = m === self ? fleet.machines : fleet.machines.map(({ name }) => ({ name }));
-    await m.here('save', { fleet: { ...fleet, machines, thisMachine: m.name, inChargeAt: address }, trust: m === inCharge ? undefined : trusted });
+    const saved = m.here('save', { fleet: { ...fleet, machines, thisMachine: m.name, inChargeAt: address }, trust: m === inCharge ? undefined : trusted });
+    if (m === self || m === inCharge) await saved;
+    else await saved.catch((err) => { behind.push(m); left.push(`${m.name} didn't save the team's settings: ${why(err)}`); });
   }
-  for (const m of helpers) {
+  for (const m of helpers.filter((x) => !behind.includes(x))) {
     const r = await m.here('hello', {}).catch((err) => ({ ok: false, why: why(err) }));
     if (!r.ok) left.push(`${m.name} can't reach ${inCharge.name}: ${r.why}. On ${inCharge.name}, check that Remote Login is on, then run \`gridbuild machines add\` again.`);
   }
@@ -413,12 +421,14 @@ export async function removeMachine(o: Pick<AddOptions, 'exec' | 'terminal' | 'i
   if (name === fleet.inCharge) throw new ConfigError(`${name} is in charge. Pick another one first: \`gridbuild machines add --in-charge <name>\`.`);
   const machines = fleet.machines.filter((m) => m.name !== name);
   const others = machines.filter((m) => m.name !== fleet.thisMachine);
+  const unknown = others.filter((m) => !addressOf(m, fleet));
+  if (unknown.length) throw new ConfigError(`This machine has no address for ${unknown.map((m) => m.name).join(', ')}, so run this on the machine you built your team from. Nothing was changed.`);
   const left: string[] = [];
   let kept = false;
   for (const m of others) {
     let connection: Connection | undefined;
     try {
-      connection = await connect(o.exec, await lookUp(o.exec, m.ssh!), { terminal: o.interactive ? o.terminal : undefined });
+      connection = await connect(o.exec, await lookUp(o.exec, addressOf(m, fleet)!), { terminal: o.interactive ? o.terminal : undefined });
       await overSsh(connection.run)('leave', { name });
     } catch (err) {
       kept ||= m.name === fleet.inCharge;
