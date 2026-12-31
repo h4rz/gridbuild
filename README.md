@@ -85,6 +85,8 @@ gridbuild machines remove studio       # take one out
 
 It finds your computers on [Tailscale](https://tailscale.com), or takes any SSH address, and uses the SSH you already have. Then it shows what each machine can do: iOS, Android, memory, disk, and whether GitHub, Claude Code and Codex are signed in. You pick the machine in charge, the repos and the model, and it can build and open your app on each machine.
 
+Run it in your app's folder, and at the end it shows up to five open issues that look like bugs and asks which one to fix first, then whether to keep watching. Nothing starts without your yes. In a public repo it marks issues with text from people who can't write to the repo, because the AI reads that text.
+
 - **It makes sure each machine is really yours.** For one your SSH doesn't know yet, you compare a code on both. If a known machine shows another code, it stops.
 - **The key it adds can't open a shell.** Each helper gets its own key to the machine in charge, and that key can only run Gridbuild's own commands.
 - **Over SSH a Mac's Keychain is locked**, so its checks and builds run in the login session there. Someone has to be logged in on that Mac's screen.
@@ -95,6 +97,8 @@ With no one at the terminal, give the addresses and `--yes`. A new machine also 
 ```sh
 gridbuild machines add studio=me@studio.local --in-charge studio --trust SHA256:... --yes
 ```
+
+`--yes` never starts work. Add `--first-bug 42` to fix an issue right after, and `--watch` to keep going.
 
 ## How it works
 
