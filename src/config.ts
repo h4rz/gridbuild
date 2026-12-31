@@ -120,7 +120,7 @@ export class ConfigError extends Error {}
 
 const SECRET_KEY = /token|secret|password|api[_-]?key/i;
 
-function findSecrets(value: unknown, path: string[] = []): string[] {
+export function findSecrets(value: unknown, path: string[] = []): string[] {
   if (!value || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, v]) => {
     const here = [...path, key];
@@ -129,7 +129,7 @@ function findSecrets(value: unknown, path: string[] = []): string[] {
   });
 }
 
-function obj(value: unknown, name: string): Record<string, any> {
+export function obj(value: unknown, name: string): Record<string, any> {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new ConfigError(`"${name}" must be an object`);
   return value as Record<string, any>;
@@ -147,7 +147,7 @@ function positiveInt(value: unknown, name: string): number | undefined {
   return value;
 }
 
-function positiveNumber(value: unknown, name: string): number | undefined {
+export function positiveNumber(value: unknown, name: string): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw new ConfigError(`"${name}" must be a number of US dollars, more than 0`);
   return value;
@@ -166,7 +166,7 @@ function publicRepo(value: unknown): PublicRepoConfig | undefined {
   };
 }
 
-function strings(value: unknown, name: string): string[] {
+export function strings(value: unknown, name: string): string[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) throw new ConfigError(`"${name}" must be a list of strings`);
   return value;

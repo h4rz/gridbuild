@@ -73,6 +73,29 @@ Then it offers a trial build (`--try-build` or `--no-try-build`). That takes min
 
 A fresh checkout doesn't have the files git ignores. If your Xcode project names an ignored `.xcconfig` file, the command puts an empty one in its place.
 
+### Using more than one machine
+
+Have a Mac mini in a corner, or a second laptop? Put them on one team:
+
+```sh
+gridbuild machines add                 # find your machines, check them, and pick the one in charge
+gridbuild machines                     # your team
+gridbuild machines remove studio       # take one out
+```
+
+It finds your computers on [Tailscale](https://tailscale.com), or takes any SSH address, and uses the SSH you already have. Then it shows what each machine can do: iOS, Android, memory, disk, and whether GitHub, Claude Code and Codex are signed in. You pick the machine in charge, the repos and the model, and it can build and open your app on each machine.
+
+- **It makes sure each machine is really yours.** For one your SSH doesn't know yet, you compare a code on both. If a known machine shows another code, it stops.
+- **The key it adds can't open a shell.** Each helper gets its own key to the machine in charge, and that key can only run Gridbuild's own commands.
+- **Over SSH a Mac's Keychain is locked**, so its checks and builds run in the login session there. Someone has to be logged in on that Mac's screen.
+- **Your choices are in `~/.gridbuild/config.json`.** The model is used in every repo whose `gridbuild.json` uses the same coding agent and names no model.
+
+With no one at the terminal, give the addresses and `--yes`. A new machine also needs `--trust` with the code read on that machine:
+
+```sh
+gridbuild machines add studio=me@studio.local --in-charge studio --trust SHA256:... --yes
+```
+
 ## How it works
 
 You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file that describes the task). Gridbuild then:

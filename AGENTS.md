@@ -6,7 +6,7 @@ This repo is public. Keep every file fit for that: no secrets, private paths, cu
 
 ## What it does
 
-`gridbuild once <issue>`, `check <pull request or branch>`, `watch` (a labelled backlog shared by several machines), `--dry-run`, `doctor`, interactive `init`, `status`, `approve`; iOS Simulator and Android emulator on a Mac, Android-only on Linux; Claude Code or Codex with a model per step; plan approval, stopping when a bug can't be reproduced, public-repo guard rails, spending limits, lessons and redaction.
+`gridbuild once <issue>`, `check <pull request or branch>`, `watch` (a labelled backlog shared by several machines), `--dry-run`, `doctor`, interactive `init`, `machines` (add, list, remove), `status`, `approve`; iOS Simulator and Android emulator on a Mac, Android-only on Linux; Claude Code or Codex with a model per step; plan approval, stopping when a bug can't be reproduced, public-repo guard rails, spending limits, lessons and redaction.
 
 ## Language and layout
 
@@ -21,8 +21,11 @@ TypeScript on Node 24, run directly from a clone (Node strips the types, so ther
 - `src/watch.ts`: `gridbuild watch`: claims the oldest issue with the watch label by creating its branch on GitHub (only one machine can), works it with `once`, labels it `gridbuild-working`, `-failed` or `-blocked`, and updates its own pull requests when someone with write access asks for changes.
 - `src/busy.ts`: whether the machine is busy with its own work (Xcode or Gradle builds, CI jobs, `watch.busy`), so `watch` waits.
 - `src/config.ts`: reads `gridbuild.json` in the target repo; secrets come from environment variables, never the file.
+- `src/fleet.ts`: the only code that reads or writes `~/.gridbuild/config.json`: the machines, which one is in charge, the repos, models and limits for all of them. No secrets.
+- `src/machines/`: `gridbuild machines`. `setup.ts` is the questions, `screen.ts` how they look, and `find.ts` finds machines on Tailscale. `ssh.ts` checks a machine's host key before anything is sent to it, and never accepts a new one on its own: a person compares the code, or passes it with `--trust`. `here.ts` is what each machine does, over SSH or as a plain call, so both run the same code; on the machine in charge it lets a helper's key run only `gridbuild machines answer <name>`. `session.ts` runs a command in a Mac's login session, because over SSH its Keychain is locked and sign-ins look gone.
+- `src/models.ts`: the models offered, best at coding first, and the date the list was checked. The order only, no scores.
 - `src/types.ts`: the plug-point interfaces and the `Task` type.
-- `src/exec.ts`: runs every outside command with a timeout, killing its whole process group. The one exception is `runDetached`, for the usage count, which limits its own time.
+- `src/exec.ts`: runs every outside command with a timeout, killing its whole process group. The one exception is `runDetached`, for the usage count, which limits its own time. What would outlive Gridbuild (an open SSH connection, a launchd job) is undone through `atStop`, also on Ctrl-C.
 - `src/doctor.ts`: `gridbuild doctor`, all checks in parallel, each with a timeout; `--json` prints the same checks for programs, so keep their ids and fields; on Linux it checks Java and the Android build tools, and skips Xcode and iOS.
 - `src/runner.ts`: one task end to end (worktree, before video, plan, fix, tests, after video, PR), resuming from the last finished phase.
 - `src/github.ts`: one GitHub issue for `once` (with its comments, oldest first), other open pull requests for it, notes posted back on it, plan approvals from people with write access, whether everyone who wrote on it has write access, and `checkRepo` (origin is `github.repo` or your fork of it; from a fork, pull requests go upstream as drafts).
@@ -51,7 +54,7 @@ Rules that matter:
 
 - The coding agent runs on the user's own account (`ANTHROPIC_BASE_URL` works for a gateway). Never route code through an account of ours.
 - Never claim that no code leaves the machine: code goes to the AI provider the user already uses.
-- The runner only connects out. Don't add open ports, tunnels or machine-to-machine networking.
+- The runner only connects out. Don't add open ports, tunnels or a server of ours. Machines sharing a job list reach the one in charge over the user's own SSH, and only that way.
 - The coding agent's environment (`agentEnv`, `isolatedEnv` in `src/config.ts`) keeps Gridbuild's credentials out and points `gh`, `gcloud` and git away from the machine's logins. It reduces exposure; it is not a security boundary.
 
 ## Terms

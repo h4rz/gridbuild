@@ -264,7 +264,7 @@ async function readRepo(exec: Exec, repoDir: string): Promise<Repo> {
   return { baseBranch, hasTestScript: !!pkg.scripts?.test };
 }
 
-interface Machine {
+export interface Machine {
   brew: boolean;
   npm: boolean;
   git: boolean;
@@ -277,7 +277,7 @@ interface Machine {
   android: string[];
 }
 
-async function look(exec: Exec, env: NodeJS.ProcessEnv, mac: boolean, devices: DeviceProvider[], wants: { ios: boolean; android: boolean }): Promise<Machine> {
+export async function look(exec: Exec, env: NodeJS.ProcessEnv, mac: boolean, devices: DeviceProvider[], wants: { ios: boolean; android: boolean }): Promise<Machine> {
   const ok = async (cmd: string, args = ['--version']) => (await exec(cmd, args, { timeoutMs: 15_000 })).code === 0;
   const claudeSignedIn = async () => {
     if (env.ANTHROPIC_API_KEY) return true;
