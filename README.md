@@ -38,17 +38,17 @@ Set up Gridbuild in this repo. Follow https://gridbuild.h4rz.dev/agent-guide.txt
 It asks for your choices, then passes them on with flags, so nothing waits for a terminal:
 
 ```sh
-gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device
+gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device --try-build
 gridbuild doctor --json         # each check: its id, status (ok, problem, warn or skip), what was found and the fix
 ```
 
-If an answer is missing, `init` changes nothing and says which flag to add. An app that isn't built with Expo also needs `--ios-run` and `--android-run`. `gridbuild --help` lists every flag.
+If an answer is missing, `init` changes nothing and says which flag to add, and which apps it found when there is more than one. `gridbuild --help` lists every flag.
 
 ### Set it up yourself
 
 ```sh
 cd ~/code/your-app
-gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, writes gridbuild.json
+gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, finds your app and builds it once, writes gridbuild.json
 gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, device tools, settings the app is missing, and who can merge
 gridbuild once 42 --dry-run     # works issue #42 but writes the pull request to a local folder
 gridbuild once 42               # the same, and opens a real pull request
@@ -59,6 +59,20 @@ gridbuild status                # tasks, what waits for approval, pull requests,
 gridbuild approve <task id>     # lets a big task's plan go ahead
 gridbuild lessons               # lessons written while filming, waiting for you; then `lessons approve [n...]` or `lessons drop [n...]`
 ```
+
+### Finding and building your app
+
+`gridbuild init` finds your app wherever it is in the repo and works out how to build it, so you don't write any settings by hand:
+
+- **Swift:** your Xcode project or workspace, and the scheme that runs each app. It installs CocoaPods when you use it.
+- **Kotlin and Java:** it asks Gradle which apps and variants there are. That runs your project's own build files, so it asks you first. With no one at the terminal it needs `--try-build` or `--yes` for that, or your own command with `--android-run`.
+- **Expo and React Native:** at the root or in a folder.
+
+It asks which app only when there is more than one (`--ios-app` and `--android-app` answer that). If it can't find your app, or your app builds another way, give your own command with `--ios-run` or `--android-run`.
+
+Then it offers a trial build (`--try-build` or `--no-try-build`). That takes minutes and starts a simulator or emulator. It builds your base branch in a fresh checkout, as a real task does, installs the app and waits until it is open. Only then does it say the build works. If the build fails, you see the error and what to change, and `gridbuild.json` isn't written. With a `gridbuild.json` already there, `gridbuild init --try-build` tries its commands and leaves the file alone.
+
+A fresh checkout doesn't have the files git ignores. If your Xcode project names an ignored `.xcconfig` file, the command puts an empty one in its place.
 
 ## How it works
 

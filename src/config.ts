@@ -376,7 +376,6 @@ export async function loadConfig(repoDir: string, exec: Exec = run): Promise<Con
 export function starterConfig(opts: {
   baseBranch: string;
   hasTestScript: boolean;
-  expo: boolean;
   /** False on Linux (iOS needs a Mac), or when you film Android only. */
   ios?: boolean;
   /** False when you film iOS only. */
@@ -387,12 +386,11 @@ export function starterConfig(opts: {
   retries?: number;
   test?: string;
   deepLink?: string;
-  /** Run commands to use instead of the ones for Expo. */
+  /** Build, install and open the app. A platform without one is left out. */
   iosRun?: string;
   androidRun?: string;
 }): object {
-  const iosRun = opts.iosRun ?? (opts.expo ? 'npx expo run:ios --configuration Release --no-bundler --device "$GRIDBUILD_DEVICE_ID"' : undefined);
-  const androidRun = opts.androidRun ?? (opts.expo ? 'npx expo run:android --variant release --no-bundler' : undefined);
+  const { iosRun, androidRun } = opts;
   const config: Record<string, unknown> = {
     baseBranch: opts.baseBranch,
     test: opts.test ?? (opts.hasTestScript ? 'npm test' : ''),

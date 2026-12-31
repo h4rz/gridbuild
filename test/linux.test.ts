@@ -190,8 +190,8 @@ test('linux: doctor checks adb, the emulator, an AVD, /dev/kvm, Java and build t
 });
 
 test('linux: `init` leaves iOS out of the starter config', () => {
-  const mac = starterConfig({ baseBranch: 'main', hasTestScript: true, expo: true }) as { proof: Record<string, unknown> };
+  const mac = starterConfig({ baseBranch: 'main', hasTestScript: true, iosRun: 'make ios', androidRun: 'make android' }) as { proof: Record<string, unknown> };
   assert.deepEqual(Object.keys(mac.proof).filter((k) => k === 'ios' || k === 'android'), ['ios', 'android']);
-  const linux = starterConfig({ baseBranch: 'main', hasTestScript: true, expo: true, ios: false }) as { proof: Record<string, unknown> };
+  const linux = starterConfig({ baseBranch: 'main', hasTestScript: true, iosRun: 'make ios', androidRun: 'make android', ios: false }) as { proof: Record<string, unknown> };
   assert.deepEqual(Object.keys(linux.proof).filter((k) => k === 'ios' || k === 'android'), ['android']);
 });

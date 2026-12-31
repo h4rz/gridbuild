@@ -168,6 +168,8 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       const found = await running(opts.avd);
       const serial = found ?? (await boot());
       changed = { serial, started: !found };
+      // An app someone left open must not pass for the one `run` opens.
+      await adbRun(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_HOME']);
       if (opts.appearance) {
         // "Night mode: yes" or "Night mode: no".
         const was = /:\s*(\w+)/.exec(await adbRun(['-s', serial, 'shell', 'cmd', 'uimode', 'night']))?.[1];

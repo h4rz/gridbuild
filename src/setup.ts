@@ -1,18 +1,20 @@
 // `gridbuild init`: sets up this machine and the repo. It looks first and changes nothing, asks
 // which coding agent to use (only that one is installed, signed in and used for every step),
 // lets you tick what to install, shows each command before running it, signs you in, and
-// writes gridbuild.json. Xcode and Android Studio need you, so it says what to do instead.
+// finds the app, tries its build, and writes gridbuild.json. Xcode and Android Studio need you, so it says what to do instead.
 // Every answer can be a flag, so a coding agent can run it with no one at the terminal.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
-import { CONFIG_FILE, ConfigError, loadConfig, starterConfig } from './config.ts';
+import { CONFIG_FILE, ConfigError, loadConfig, parseConfig, repoIdentity, starterConfig } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { findDeviceTools, type DeviceTools } from './devices/tools.ts';
 import type { Exec, Interactive } from './exec.ts';
+import { appFinder, type AppFinder, type Found } from './find-app.ts';
 import { IOS_NEEDS_MAC, isMac } from './platform.ts';
 import { saveAnswer, telemetryEnabled } from './telemetry.ts';
+import { tryBuilds } from './trial.ts';
 import type { DeviceProvider } from './types.ts';
 
 export type Provider = 'claude' | 'codex';
@@ -35,6 +37,8 @@ const INSTALLABLE = ['gh', 'claude', 'codex', 'agent-device', 'argent', 'ios-sim
 export const ANSWER_OPTIONS = {
   agent: { type: 'string' },
   platforms: { type: 'string' },
+  'ios-app': { type: 'string' },
+  'android-app': { type: 'string' },
   'ios-run': { type: 'string' },
   'android-run': { type: 'string' },
   test: { type: 'string' },
@@ -42,6 +46,8 @@ export const ANSWER_OPTIONS = {
   'deep-link': { type: 'string' },
   retries: { type: 'string' },
   install: { type: 'string' },
+  'try-build': { type: 'boolean' },
+  'no-try-build': { type: 'boolean' },
   telemetry: { type: 'boolean' },
 } as const;
 
@@ -49,6 +55,9 @@ export const ANSWER_OPTIONS = {
 export interface Answers {
   provider?: Provider;
   platforms?: ('ios' | 'android')[];
+  /** Which of the apps found in the repo, by the name `init` gives it. */
+  iosApp?: string;
+  androidApp?: string;
   iosRun?: string;
   androidRun?: string;
   test?: string;
@@ -57,6 +66,8 @@ export interface Answers {
   retries?: number;
   /** Ids of what to install. Empty for nothing. */
   install?: string[];
+  /** Build, install and open the app now, to see that it works. */
+  tryBuild?: boolean;
 }
 
 /** Reads the answers from the flags, and refuses one that makes no sense before anything is changed. */
@@ -78,14 +89,19 @@ export function readAnswers(v: { [K in keyof typeof ANSWER_OPTIONS]?: string | b
   const platforms = list('platforms', ['ios', 'android']);
   if (platforms?.includes('ios') && !mac) throw new ConfigError(`--platforms can't include ios on this machine: ${IOS_NEEDS_MAC}`);
   const run = { ios: text('ios-run'), android: text('android-run') };
+  const app = { ios: text('ios-app'), android: text('android-app') };
   for (const p of ['ios', 'android'] as const) {
-    if (run[p] && !platforms?.includes(p)) throw new ConfigError(`--${p}-run needs --platforms to include ${p}`);
+    for (const [name, value] of [['run', run[p]], ['app', app[p]]]) if (value && !platforms?.includes(p)) throw new ConfigError(`--${p}-${name} needs --platforms to include ${p}`);
+    if (run[p] && app[p]) throw new ConfigError(`--${p}-app picks an app Gridbuild found, and --${p}-run is your own command: give one of them`);
   }
+  if (v['try-build'] && v['no-try-build']) throw new ConfigError('--try-build and --no-try-build: give one of them');
   const retries = text('retries');
   if (retries && !/^\d+$/.test(retries)) throw new ConfigError(`--retries must be a whole number, 0 or more, not "${retries}"`);
   return {
     provider: provider as Provider | undefined,
     platforms,
+    iosApp: app.ios,
+    androidApp: app.android,
     iosRun: run.ios,
     androidRun: run.android,
     test: text('test'),
@@ -93,30 +109,52 @@ export function readAnswers(v: { [K in keyof typeof ANSWER_OPTIONS]?: string | b
     deepLink: text('deep-link'),
     retries: retries === undefined ? undefined : Number(retries),
     install: v.install === 'none' ? [] : list('install', INSTALLABLE),
+    tryBuild: v['try-build'] ? true : v['no-try-build'] ? false : undefined,
   };
 }
 
-/** The flags that are still needed when no one is there to ask, one line each. Installs and changes nothing. */
-export async function missingAnswers(exec: Exec, repoDir: string, a: Answers): Promise<string[]> {
+/** Why setup needs a yes before it looks for Android apps. */
+const GRADLE_RUNS_CODE = "to list the Android apps, Gradle has to run this project's own build files";
+
+/** The flags that are still needed when no one is there to ask, one line each. Installs and changes nothing, and runs the project's code only with `--try-build`. */
+export async function missingAnswers(finder: AppFinder, repoDir: string, a: Answers): Promise<string[]> {
   if (existsSync(join(repoDir, CONFIG_FILE))) return [];
-  const { expo } = await readRepo(exec, repoDir);
   const platforms = a.platforms ?? [];
   const missing: string[] = [];
   if (!a.provider) missing.push('--agent claude|codex: the coding agent the AI engineer runs on, on your own account');
   if (!platforms.length) missing.push('--platforms ios,android: the devices to film on (one or both)');
-  if (!expo) {
-    for (const [p, run] of [['ios', a.iosRun], ['android', a.androidRun]] as const) {
-      if (platforms.includes(p) && !run) missing.push(`--${p}-run '<command>': builds, installs and opens the app on the device, then exits`);
+  // With no platform picked yet, the apps for every platform the repo has: all the questions in one go.
+  for (const [p, run, app] of [['ios', a.iosRun, a.iosApp], ['android', a.androidRun, a.androidApp]] as const) {
+    if (run || !(platforms.length ? platforms.includes(p) : finder.has[p] && (p !== 'ios' || isMac()))) continue;
+    if (p === 'android' && finder.needsGradle && !a.tryBuild) {
+      missing.push(`--android-run '<command>' or --try-build: ${GRADLE_RUNS_CODE}. --try-build allows that, and your own command doesn't need it`);
+      continue;
     }
+    const found = await finder.find(p, a.tryBuild);
+    if (app) pickApp(p, found, app);
+    else if (found.apps.length > 1) missing.push(`--${p}-app <name>: which app to build. Found, likeliest first: ${found.apps.map((x) => `"${x.name}"`).join(', ')}`);
+    else if (!found.apps.length && platforms.length) missing.push(`--${p}-run '<command>': builds, installs and opens the app on the device, then exits. ${noApp(p, found)}`);
   }
+  if (a.tryBuild === undefined) missing.push('--try-build or --no-try-build: whether to build the app now and see it open. It takes minutes and starts a simulator or emulator');
   return missing;
 }
+
+/** The app named with a flag. A name that isn't there stops `init`, with the names that are. */
+function pickApp(p: 'ios' | 'android', found: Found, name: string): Found['apps'][number] {
+  const app = found.apps.find((x) => x.name === name);
+  if (!app) throw new ConfigError(`--${p}-app: no app "${name}". ${found.apps.length ? `Found: ${found.apps.map((x) => `"${x.name}"`).join(', ')}` : noApp(p, found)}`);
+  return app;
+}
+
+const noApp = (p: 'ios' | 'android', found: Found) => `No ${p === 'ios' ? 'iOS' : 'Android'} app was found in this repo${found.problem ? `: ${found.problem}` : ''}.`;
 
 /** The questions `init` asks. `terminalAsk` asks them; `defaultAsk` takes every default, for `--yes`. */
 export interface Ask {
   choose(question: string, options: string[], picked: number): Promise<number>;
   checklist(items: Item[]): Promise<boolean[]>;
   confirm(question: string, yes: boolean): Promise<boolean>;
+  /** Something to type in; empty to skip it. */
+  text(question: string): Promise<string>;
   /** Lets go of the terminal before an installer or sign-in takes it. */
   pause?(): void;
 }
@@ -125,6 +163,7 @@ export const defaultAsk: Ask = {
   choose: async (_q, _options, picked) => picked,
   checklist: async (items) => items.map((i) => i.ticked),
   confirm: async (_q, yes) => yes,
+  text: async () => '',
 };
 
 export function terminalAsk(write: (line: string) => void): Ask {
@@ -134,12 +173,14 @@ export function terminalAsk(write: (line: string) => void): Ask {
   let ended = false;
   let pausing = false;
   const queue: string[] = [];
-  let waiting: ((line: string) => void) | undefined;
+  let waiting: { answer: (line: string) => void; stop: (err: Error) => void } | undefined;
+  // Enter takes the default. A closed terminal is no answer at all, least of all a yes.
+  const noAnswer = () => new ConfigError('The terminal closed before you answered, so init stopped.');
   const deliver = (line: string) => {
     if (!waiting) return void queue.push(line);
     const w = waiting;
     waiting = undefined;
-    w(line);
+    w.answer(line);
   };
   const open = () => {
     if (rl || ended) return;
@@ -150,7 +191,7 @@ export function terminalAsk(write: (line: string) => void): Ask {
       rl = undefined;
       if (!pausing) {
         ended = true;
-        if (waiting) deliver('');
+        waiting?.stop(noAnswer());
       }
       pausing = false;
     });
@@ -161,9 +202,9 @@ export function terminalAsk(write: (line: string) => void): Ask {
     if (queue.length) return Promise.resolve(queue.shift()!);
     if (ended) {
       process.stdout.write('\n');
-      return Promise.resolve('');
+      return Promise.reject(noAnswer());
     }
-    return new Promise<string>((resolve) => { waiting = resolve; });
+    return new Promise<string>((answer, stop) => { waiting = { answer, stop }; });
   };
   return {
     async choose(q, options, picked) {
@@ -192,6 +233,7 @@ export function terminalAsk(write: (line: string) => void): Ask {
       const a = (await question(`${q} [${yes ? 'Y/n' : 'y/N'}] `)).toLowerCase();
       return a ? a.startsWith('y') : yes;
     },
+    text: question,
     pause() {
       if (!rl) return;
       pausing = true;
@@ -208,41 +250,18 @@ const AGENTS: Record<Provider, { name: string; signIn: string[] }> = {
 interface Repo {
   baseBranch: string;
   hasTestScript: boolean;
-  expo: boolean;
-  reactNative: boolean;
-  ios: boolean;
-  android: boolean;
 }
 
-/** What the repo is: its base branch, test script, and which platforms it has. */
-export async function readRepo(exec: Exec, repoDir: string): Promise<Repo> {
+/** The repo's base branch, and whether it has a test script. */
+async function readRepo(exec: Exec, repoDir: string): Promise<Repo> {
   const git = async (args: string[]) => {
     const r = await exec('git', args, { cwd: repoDir, timeoutMs: 15_000 });
     return r.code === 0 ? r.stdout.trim() : '';
   };
   const baseBranch = (await git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).replace(/^origin\//, '') || (await git(['branch', '--show-current'])) || 'main';
-  let pkg: { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> } = {};
+  let pkg: { scripts?: Record<string, string> } = {};
   try { pkg = JSON.parse(readFileSync(join(repoDir, 'package.json'), 'utf8')); } catch { /* not a JS project */ }
-  const deps = { ...pkg.devDependencies, ...pkg.dependencies };
-  const expo = !!deps.expo;
-  const reactNative = expo || !!deps['react-native'];
-  return {
-    baseBranch,
-    hasTestScript: !!pkg.scripts?.test,
-    expo,
-    reactNative,
-    ios: expo || existsSync(join(repoDir, 'ios')),
-    android: expo || existsSync(join(repoDir, 'android')),
-  };
-}
-
-/** Writes a starter gridbuild.json. Returns false when one is already there: it is never overwritten. */
-function writeStarter(repoDir: string, repo: Repo, opts: Partial<Parameters<typeof starterConfig>[0]>): boolean {
-  const file = join(repoDir, CONFIG_FILE);
-  if (existsSync(file)) return false;
-  const config = starterConfig({ baseBranch: repo.baseBranch, hasTestScript: repo.hasTestScript, expo: repo.expo, ...opts });
-  writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
-  return true;
+  return { baseBranch, hasTestScript: !!pkg.scripts?.test };
 }
 
 interface Machine {
@@ -335,18 +354,22 @@ export interface SetupOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   devices?: DeviceProvider[];
+  /** Pass the one `missingAnswers` used, so Gradle is asked once. */
+  finder?: AppFinder;
 }
 
-export async function setup(o: SetupOptions): Promise<void> {
+/** False when a trial build was asked for and the app wasn't seen open. */
+export async function setup(o: SetupOptions): Promise<boolean> {
   const { exec, ask, write } = o;
   const a = o.answers ?? {};
   const platform = o.platform ?? process.platform;
   const mac = isMac(platform);
   const repo = await readRepo(exec, o.repoDir);
+  const finder = o.finder ?? await appFinder({ exec, repoDir: o.repoDir, write, platform });
   const existing = existsSync(join(o.repoDir, CONFIG_FILE)) ? await loadConfig(o.repoDir, exec) : undefined;
-  const { install: _, ...forConfig } = a;
+  const { install: _, tryBuild: __, ...forConfig } = a;
   if (existing && Object.values(forConfig).some((v) => v !== undefined)) {
-    throw new ConfigError(`${CONFIG_FILE} is already there, and init never changes it. Edit it instead. With it there, init takes only --install, --telemetry and --no-telemetry.`);
+    throw new ConfigError(`${CONFIG_FILE} is already there, and init never changes it. Edit it instead. With it there, init takes only --install, --try-build, --telemetry and --no-telemetry.`);
   }
   write('Gridbuild setup. Nothing is installed or changed until you say so.\n');
 
@@ -365,14 +388,38 @@ export async function setup(o: SetupOptions): Promise<void> {
   }
 
   // Which platforms to film.
-  let ios = mac && (a.platforms?.includes('ios') ?? (existing ? !!existing.proof.ios || !existing.proof.android : repo.ios || !repo.android));
-  let android = a.platforms?.includes('android') ?? (existing ? !!existing.proof.android || !existing.proof.ios : repo.android || !repo.ios);
+  let ios = mac && (a.platforms?.includes('ios') ?? (existing ? !!existing.proof.ios || !existing.proof.android : finder.has.ios || !finder.has.android));
+  let android = a.platforms?.includes('android') ?? (existing ? !!existing.proof.android || !existing.proof.ios : finder.has.android || !finder.has.ios);
   if (!mac) write('\nThis machine films Android only: iOS needs a Mac.');
   else if (!existing && !a.platforms) {
     const options = ['iOS and Android', 'iOS only', 'Android only'];
     const choice = await ask.choose('\nWhich devices should it film on?', options, ios && android ? 0 : ios ? 1 : 2);
     ios = choice !== 2;
     android = choice !== 1;
+  }
+
+  // Which app, and how to build it.
+  const run = { ios: a.iosRun, android: a.androidRun };
+  const todo: string[] = [];
+  for (const p of ['ios', 'android'] as const) {
+    if (existing || run[p] || !(p === 'ios' ? ios : android)) continue;
+    const mayRunGradle = p === 'android' && finder.needsGradle
+      && (a.tryBuild || await ask.confirm(`\nLet Gradle run now? ${GRADLE_RUNS_CODE[0].toUpperCase()}${GRADLE_RUNS_CODE.slice(1)}. It builds nothing, but can download the packages they need.`, true));
+    ask.pause?.(); // so Ctrl-C stops Gradle too
+    const found = await finder.find(p, mayRunGradle);
+    const wanted = p === 'ios' ? a.iosApp : a.androidApp;
+    const name = p === 'ios' ? 'iOS' : 'Android';
+    const app = wanted ? pickApp(p, found, wanted)
+      : found.apps.length > 1 ? found.apps[await ask.choose(`\nWhich ${name} app should it build?`, found.apps.map((x) => x.name), 0)]
+      : found.apps[0];
+    if (app) {
+      run[p] = app.run;
+      write(`\n${name} app: ${app.name}`);
+      continue;
+    }
+    write(`\n${noApp(p, found)}`);
+    run[p] = (await ask.text(`The command that builds, installs and opens it on the device, then exits (Enter to skip ${name}): `)) || undefined;
+    if (!run[p]) todo.push(`Set "proof.${p}.run" in ${CONFIG_FILE}, or ${p} is not filmed.`);
   }
 
   // How hard to try when the fix doesn't work on the device.
@@ -382,9 +429,9 @@ export async function setup(o: SetupOptions): Promise<void> {
     retries = counts[await ask.choose('\nWhen the after video shows the fix not working, how many times should the AI engineer try again? Each try costs another fix and video.', ['3 times (recommended)', '2 times', 'Once', "Don't try again"], 0)];
   }
 
-  const devices = o.devices ?? [iosSimulator({ exec, platform }), androidEmulator({ exec, platform })];
+  const devices = o.devices ?? [iosSimulator({ exec, platform, device: existing?.proof.ios?.device }), androidEmulator({ exec, platform, avd: existing?.proof.android?.device })];
   let m = await look(exec, o.env ?? process.env, mac, devices, { ios, android });
-  const { items, manual } = offers(m, { mac, provider, ios, reactNative: repo.reactNative });
+  const { items, manual } = offers(m, { mac, provider, ios, reactNative: finder.reactNative });
 
   let picked: Item[] = [];
   if (items.length) {
@@ -404,7 +451,6 @@ export async function setup(o: SetupOptions): Promise<void> {
   }
 
   // Sign-ins need a person at the terminal.
-  const todo: string[] = [];
   if (!o.interactive) {
     for (const i of items.filter((x) => x.ticked && !picked.includes(x))) todo.push(`${i.name} is not installed (${i.why}). To install it: \`${i.show}\`, or \`gridbuild init --install ${i.id}\``);
     for (const id of a.install ?? []) if (!items.some((i) => i.id === id)) write(`\n${id}: nothing to install. It is already here, or this machine or repo can't use it.`);
@@ -424,23 +470,56 @@ export async function setup(o: SetupOptions): Promise<void> {
     todo.push(`${AGENTS[provider].name} isn't on your PATH yet: open a new terminal and run \`gridbuild init\` again.`);
   }
 
-  const run = { ios: a.iosRun, android: a.androidRun };
-  if (!existing && !repo.expo) {
-    for (const p of ['ios', 'android'] as const) if ((p === 'ios' ? ios : android) && !run[p]) todo.push(`Set "proof.${p}.run" in ${CONFIG_FILE}, or ${p} is not filmed.`);
-  }
-  const wrote = writeStarter(o.repoDir, repo, {
-    ios, android, provider, retries, iosRun: run.ios, androidRun: run.android, test: a.test, deepLink: a.deepLink, ...(a.baseBranch ? { baseBranch: a.baseBranch } : {}),
+  const starter = starterConfig({
+    hasTestScript: repo.hasTestScript, baseBranch: a.baseBranch ?? repo.baseBranch,
+    ios, android, provider, retries, iosRun: run.ios, androidRun: run.android, test: a.test, deepLink: a.deepLink,
   });
-  write(wrote ? `\nWrote ${CONFIG_FILE} (coding agent: ${AGENTS[provider].name}).` : `\nKept your ${CONFIG_FILE}.`);
+  const config = existing ?? parseConfig(starter, o.repoDir, await repoIdentity(o.repoDir, exec));
 
-  const left = [...todo, ...manual];
-  if (left.length) write(`\nStill to do:\n${left.map((l) => `  - ${l}`).join('\n')}`);
+  const listLeft = () => {
+    const left = [...todo, ...manual];
+    if (left.length) write(`\nStill to do:\n${left.map((l) => `  - ${l}`).join('\n')}`);
+  };
+
+  // Before the file is written, so it only ever holds a command that failed when you ask for that.
+  let proven = true;
+  const toTry = devices.filter((d) => config.proof[d.platform] && !d.unsupported);
+  if (toTry.length) {
+    const question = `\nBuild the app now, to see that it opens? It starts ${toTry.map((d) => `the ${d.name}`).join(' and ')} and can take many minutes.`;
+    if (a.tryBuild ?? (!existing && await ask.confirm(question, true))) {
+      ask.pause?.();
+      const tried = await tryBuilds({ config, exec, devices: toTry, write });
+      proven = tried.every((t) => t.result === 'opened');
+      if (tried.some((t) => t.result === 'failed')) {
+        write(existing
+          ? `\nKept your ${CONFIG_FILE}. Change its "run" command, then run \`gridbuild init --try-build\` again.`
+          : `\n${CONFIG_FILE} was not written. Fix the build and run init again, or add --no-try-build to write it as it is.`);
+        listLeft();
+        return false;
+      }
+      for (const t of tried) if (t.result === 'not tried') todo.push(`The ${t.platform === 'ios' ? 'iOS' : 'Android'} build was not tried. Once that is fixed: \`gridbuild init --try-build\``);
+    } else if (!existing) {
+      todo.push('Nobody has seen the build work yet. To try it: `gridbuild init --try-build`');
+    }
+  } else if (a.tryBuild) {
+    proven = false;
+    todo.push('There was no build to try.');
+  }
+  let kept = !!existing;
+  try {
+    if (!existing) writeFileSync(join(o.repoDir, CONFIG_FILE), JSON.stringify(starter, null, 2) + '\n', { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    kept = true; // someone made one during the trial build
+  }
+  write(kept ? `\nKept your ${CONFIG_FILE}.` : `\nWrote ${CONFIG_FILE} (coding agent: ${AGENTS[provider].name}).`);
+
+  listLeft();
   write(`
 Next:
-  1. Check "test" and the proof.ios / proof.android "run" commands in ${CONFIG_FILE}. Each run
-     command builds, installs and opens the app on the device, then exits. $GRIDBUILD_DEVICE_ID
-     holds the simulator or emulator id. Set "deepLink" to open the right screen.
+  1. Check "test" in ${CONFIG_FILE}. Set "deepLink" to open the right screen.
   2. Try one task without touching GitHub: \`gridbuild once <issue number> --dry-run\`.`);
+  return proven;
 }
 
 /** Saves a --telemetry or --no-telemetry given to init for this machine, and says whether usage counts are on. */

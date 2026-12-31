@@ -73,6 +73,33 @@ export async function deviceEnv(config: Config, device: DeviceProvider, deviceId
   return { GRIDBUILD_DEVICE_ID: deviceId, ...Object.fromEntries(build) };
 }
 
+/** The `run` command failed: the app didn't build, install or start. */
+export class BuildFailed extends Error {
+  output: string;
+  constructor(message: string, output: string) {
+    super(message);
+    this.output = output;
+  }
+}
+
+/** Runs the platform's `run` command in a checkout. `check` then waits until the app is open and stays open. */
+export async function buildAndOpen(
+  ctx: Pick<ProofContext, 'config' | 'exec'>,
+  o: { device: DeviceProvider; deviceId: string; run: string; worktree: string; outDir: string; step: string },
+): Promise<{ check(): ReturnType<typeof waitForApp> }> {
+  const since = Date.now();
+  const build = await shell(ctx.exec, o.run, {
+    cwd: o.worktree,
+    timeoutMs: ctx.config.proof.buildMinutes * 60_000,
+    ...commandEnv(ctx, await deviceEnv(ctx.config, o.device, o.deviceId, o.worktree)),
+  });
+  await writePrivate(join(o.outDir, `build-${o.step}.log`), build.stdout + build.stderr);
+  if (build.code !== 0) {
+    throw new BuildFailed(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${o.step}.log`, build.stdout + build.stderr);
+  }
+  return { check: () => waitForApp(o.device, o.deviceId, since) };
+}
+
 /**
  * Records one phase (before or after the fix) on every device. Problems become "not checked" notes.
  * Discards uncommitted changes in `worktree` afterwards: pass a throwaway worktree, or one with no uncommitted work.
@@ -113,20 +140,13 @@ export async function recordPhase(
       const pinned = await startDeviceSession(ctx.exec, tools, { stateDir: ctx.config.stateDir, name: deviceSession(basename(ctx.config.stateDir), o.task.id, step), platform: device.platform, deviceId });
       session = pinned.session;
       if (pinned.problem) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: pinned.problem });
-      const since = Date.now();
-      const build = await shell(ctx.exec, setup.run, {
-        cwd: o.worktree,
-        timeoutMs: ctx.config.proof.buildMinutes * 60_000,
-        ...commandEnv(ctx, await deviceEnv(ctx.config, device, deviceId, o.worktree)),
-      });
-      await writePrivate(join(o.outDir, `build-${step}.log`), build.stdout + build.stderr);
-      if (build.code !== 0) {
+      const opened = await buildAndOpen(ctx, { device, deviceId, run: setup.run, worktree: o.worktree, outDir: o.outDir, step }).catch((err) => {
+        if (!(err instanceof BuildFailed)) throw err;
         buildFailed.push(device.platform);
-        throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
-      }
+        throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}${err.message}`);
+      });
       built.push(device.platform);
-
-      const { app, problem } = await waitForApp(device, deviceId, since);
+      const { app, problem } = await opened.check();
       if (problem) await ctx.activity.log('app.closed', { task: o.task.id, step, problem });
       const file = join(o.outDir, videoName(device.platform, o.phase, o.label));
       const env = tools.agentDevice ? devicesEnv([{ platform: device.platform, session }]) : undefined;
