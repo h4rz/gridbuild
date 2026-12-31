@@ -29,6 +29,7 @@ export interface Address {
   lookup: string;
   host: string;
   port: string;
+  user: string;
   knownHosts: string[];
 }
 
@@ -39,7 +40,7 @@ export async function lookUp(exec: Exec, ssh: string): Promise<Address> {
   const [host, port, user, alias] = [get('hostname'), get('port') || '22', get('user'), get('hostkeyalias')];
   const files = `${get('userknownhostsfile')} ${get('globalknownhostsfile')}`.split(/\s+/).filter((f) => f && f !== 'none').map((f) => f.replace(/^~(?=\/)/, homedir()));
   return {
-    ssh, host, port,
+    ssh, host, port, user,
     full: port === '22' ? `${user}@${host}` : `ssh://${user}@${host}:${port}`,
     lookup: alias || (port === '22' ? host : `[${host}]:${port}`),
     knownHosts: [...files, knownHostsFile()],

@@ -279,13 +279,12 @@ async function checkTeam(o: AddOptions, team: Member[], needed?: 'claude' | 'cod
 async function whoIsInCharge(o: AddOptions, team: Member[], fleet: Fleet, away: Machine[]): Promise<Member> {
   // Also when another one takes over: the helpers' keys have to come off it.
   if (away.some((m) => m.name === fleet.inCharge)) throw new ConfigError(`${fleet.inCharge} is in charge, but it can't be reached now. Wake it up and try again. If it is gone for good, delete ${fleetFile()} and add your machines again. Nothing was saved.`);
-  // Under a new address it must be the same machine: the keys to take off are on that one.
+  // Its address may lead somewhere else by now, and the keys to take off are on that machine, in that account.
   const lead = team.find((m) => m.name === fleet.inCharge);
-  const before = fleet.machines.find((m) => m.name === fleet.inCharge);
-  const was = before && addressOf(before, fleet);
-  if (lead?.ssh && was && lead.ssh !== was) {
-    const known = await knownKeys(o.exec, await lookUp(o.exec, was));
-    if (!(await lead.here('keys', {})).host.some((k) => known.includes(`${k.type} ${k.key}`))) throw new ConfigError(`${lead.name} is in charge at ${was}, and ${lead.ssh} is another machine. Give the new one another name. Nothing was saved.`);
+  if (lead?.address && fleet.inChargeAt && lead.address.full !== fleet.inChargeAt) {
+    const was = await lookUp(o.exec, fleet.inChargeAt);
+    const [known, now] = [await knownKeys(o.exec, was), await lead.here('keys', {})];
+    if (now.user !== was.user || !now.host.some((k) => known.includes(`${k.type} ${k.key}`))) throw new ConfigError(`${lead.name} is in charge at ${fleet.inChargeAt}, and ${lead.address.full} is another machine or account. Give a new machine another name. Nothing was saved.`);
   }
   const given = team.find((m) => m.name === o.answers.inCharge);
   if (o.answers.inCharge && !given) throw new ConfigError(`${o.answers.inCharge} can't be in charge: it can't be reached now.`);

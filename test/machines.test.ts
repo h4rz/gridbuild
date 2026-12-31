@@ -52,7 +52,8 @@ console.log(await answerHere(thisMachine({ exec: run, hostKeysDir: ${JSON.string
     script(join(home, 'bin/claude'), `echo '{"loggedIn": true}'`);
     for (const missing of ['codex', 'xcodebuild', 'xcrun', 'adb', 'npm', 'brew', 'agent-device', 'argent']) script(join(home, 'bin', missing), 'exit 127');
     // With Gridbuild's key: what sshd does with the line for that key in authorized_keys, and nothing else.
-    script(join(home, 'bin/ssh'), `for a; do case "$a" in *@*) to=$a;; esac; done
+    script(join(home, 'bin/ssh'), `if [ "$1" = -G ]; then printf 'user me\\nhostname %s\\nport 22\\nuserknownhostsfile %s\\n' "\${3#*@}" "$HOME/.ssh/known_hosts"; exit; fi
+for a; do case "$a" in *@*) to=$a;; esac; done
 to="${root}/\${to#*@}"
 key=$(cut -d' ' -f2 "$HOME/.gridbuild/id_ed25519.pub")
 line=$(grep -F "$key" "$to/.ssh/authorized_keys") || { echo 'Permission denied (publickey).' >&2; exit 255; }
@@ -134,6 +135,11 @@ test('machines: a new machine is refused until its code was read there, then the
     renameSync(join(net.homes.laptop, '.ssh/known_hosts'), saved);
     writeFileSync(hostKey, mine);
     await assert.rejects(addMachines({ ...options(net), repoDir, machines: ['studio=me@tower', 'tower2=me@studio'], answers: readMachineAnswers({ 'no-try-build': true }) }), /me@tower is another machine/);
+    writeFileSync(join(net.homes.tower, '.ssh/known_hosts'), `studio ${net.keyLines.tower}\n`);
+    writeFileSync(join(net.homes.tower, '.gridbuild/known_hosts'), '');
+    assert.equal(await add([]), false);
+    assert.match(said.join('\n'), /tower didn't save the team's settings: Stopped: studio gives another host key/);
+    writeFileSync(join(net.homes.tower, '.ssh/known_hosts'), '');
     net.state.off = 'studio';
     const takeOver = { ...options(net), repoDir, machines: [], answers: readMachineAnswers({ 'in-charge': 'tower', 'no-try-build': true }) };
     await assert.rejects(addMachines(takeOver), /studio is in charge, but it can't be reached/);
