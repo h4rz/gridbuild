@@ -61,7 +61,10 @@ function reportLines(xml: string): string[] {
     const checks = problems.length > 0 && problems.every(({ type, text }) => {
       // An unexpected error inside a check, such as assertDoesNotThrow, is the cause of the failed check.
       const others = [...text.matchAll(/^\s*(?:Caused by|Suppressed): ([\w.$]+)/gm)].map((m) => m[1]);
-      return [type || (/^[\w.$]+/.exec(text)?.[0] ?? ''), ...others].every((t) => CHECK_FAILED.test(t));
+      const own = type || (/^[\w.$]+/.exec(text)?.[0] ?? '');
+      // JUnit 5's assertAll wraps what went wrong in one error, and lists it.
+      const wraps = own === 'org.opentest4j.MultipleFailuresError' && others.length > 0;
+      return (wraps ? others : [own, ...others]).every((t) => CHECK_FAILED.test(t));
     });
     const word = /<flaky(?:Failure|Error)\b/.test(inside) ? 'FLAKY' : /<(?:failure|error)\b/.test(inside) ? (checks ? 'FAILED' : 'ERROR') : /<skipped\b/.test(inside) ? 'SKIPPED' : 'PASSED';
     lines.push(`${word} ${attribute(tag, 'classname')} > ${attribute(tag, 'name').replace(/\s+/g, ' ')}`);

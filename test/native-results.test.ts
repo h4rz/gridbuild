@@ -129,6 +129,8 @@ test('native results: Gradle, from its report files', async () => {
     testcase('crashes', problem('java.lang.IllegalStateException')),
     testcase('noThrow()', problem('org.opentest4j.AssertionFailedError', 'org.opentest4j.AssertionFailedError: Unexpected exception thrown\nCaused by: java.lang.IllegalStateException: boom')),
     testcase('rerun', problem('java.lang.AssertionError') + '<rerunFailure message="why" type="java.lang.IllegalStateException"><stackTrace>why</stackTrace></rerunFailure>'),
+    ...['org.opentest4j.AssertionFailedError', 'java.lang.IllegalStateException'].map((last, i) => testcase(`all${i}`, problem('org.opentest4j.MultipleFailuresError',
+      `org.opentest4j.MultipleFailuresError: Multiple Failures (2 failures)\n\tSuppressed: org.opentest4j.AssertionFailedError: why\n\tSuppressed: ${last}: why`))),
     testcase('empty', '<failure/>'),
     testcase('off', '<skipped/>'),
     testcase('flaky', '<flakyFailure message="why" type="java.lang.AssertionError"><stackTrace>why</stackTrace></flakyFailure>'),
@@ -137,11 +139,11 @@ test('native results: Gradle, from its report files', async () => {
   const { text } = await gradle(worktree, 'mkdir -p app/build/test-results/test && cp new.xml app/build/test-results/test/TEST-app.CartTest.xml');
   const out = await saved(text);
   for (const name of ['passes', 'passes()', 'CartTest.passes', 'app.CartTest > passes()', 'OtherTest > adds']) assert.equal(await namedResult(out, name), 'pass', name);
-  for (const name of ['keeps two & "three"', 'CartTest.adds', 'truth', 'device', 'Nested > inner()', 'CartTest > Nested > inner()']) {
+  for (const name of ['keeps two & "three"', 'CartTest.adds', 'truth', 'device', 'all0', 'Nested > inner()', 'CartTest > Nested > inner()']) {
     assert.equal(await namedResult(out, name), 'fail', name);
     assert.equal(failedAssertion(text, name), true, name);
   }
-  for (const name of ['crashes', 'noThrow()', 'rerun', 'empty']) assert.equal(failedAssertion(text, name), false, name);
+  for (const name of ['crashes', 'noThrow()', 'rerun', 'all1', 'empty']) assert.equal(failedAssertion(text, name), false, name);
   for (const name of ['off', 'flaky', 'adds', 'printed', 'three"', 'missing']) assert.equal(await namedResult(out, name), undefined, name);
   // Another tool's test doesn't fail a check because one in Gradle did.
   assert.equal(failedAssertion(`not ok 1 - loads\n  error: 'offline'\n${text}`, 'loads'), false);
