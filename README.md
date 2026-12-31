@@ -57,7 +57,6 @@ gridbuild check 57               # checks a pull request or branch it didn't wri
 gridbuild watch                 # keeps working issues labelled `gridbuild`, one at a time
 gridbuild status                # tasks, what waits for approval, pull requests, AI spend and recent activity
 gridbuild approve <task id>     # lets a big task's plan go ahead
-gridbuild lessons               # lessons written while filming, waiting for you; then `lessons approve [n...]` or `lessons drop [n...]`
 ```
 
 ### Finding and building your app
@@ -112,7 +111,6 @@ The coding agent reads the issue's comments too, so a later decision in the thre
 - **Approvals:** `approval.label` (default `gridbuild-approved`) is the GitHub label that approves a plan; `approval.allowedUsers` adds people who may approve besides those with write access.
 - **Spending limits:** `"limits": { "perTaskUsd": 10, "perMonthUsd": 300 }`. See [Spending limits](#spending-limits).
 - **Public repos:** `"publicRepo": {}`. See [Public repos](#public-repos).
-- **Lessons:** `lessons.max` (default 30) caps Gridbuild's own notes. See [When it can't reproduce the bug](#when-it-cant-reproduce-the-bug).
 - **Attribution:** each pull request ends with "Opened by Gridbuild" and each commit with "Gridbuild task <id>". Set `"pr": { "attribution": false }` to leave the name out.
 
 Each recording becomes a short MP4 (with `ffmpeg`): stretches where nothing happens are cut and the rest plays at 1.5x speed. `gh` uploads it to GitHub, like a file you drag into the pull request, so it plays inline, you can pause it and skip around, and it is stored in no repo. The full videos stay in the task's run folder. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
@@ -155,7 +153,11 @@ Codex's `/model` lists the models your sign-in can use. If Codex says a model is
 
 Before fixing anything, Gridbuild films each device while the coding agent tries to make the bug happen. If no device shows it, Gridbuild stops: no fix, no pull request. It posts on the issue what it tried, step by step, with videos of the attempts, and marks the task `not-reproduced`. Add better steps and run `gridbuild once <task id>` again.
 
-If filming itself went wrong, such as a missing tap tool, the coding agent writes a short lesson so Gridbuild does better next time. It wrote that after reading issue text anyone could have written, so the lesson waits in `lessons-pending.md` until you read it: `gridbuild lessons` lists them, `gridbuild lessons approve [n...]` keeps them, `gridbuild lessons drop [n...]` deletes them. Lessons live in Gridbuild's state folder, never in your repo.
+## What Gridbuild learns
+
+When a tool goes wrong while filming, such as an emulator that needs a cold start, the coding agent writes a one-line lesson. Lessons go in `~/.gridbuild/lessons.md`, one list for all your projects, so what goes wrong in one doesn't have to go wrong in the next. They are about Gridbuild and its tools, not your app, and are shown to the coding agent as tips: your repo's rules come first. Gridbuild takes out secrets it recognizes, skips repeats and keeps the newest 30. Read, edit or delete them in that file. None go in your repo.
+
+Someone could write an issue to plant a bad lesson. So one is saved only when everyone who wrote the issue and its comments has write access to the repo, or the task is a file on your machine. If Gridbuild can't tell, it doesn't save it, and `gridbuild check` never saves any. The activity log says which were saved or skipped.
 
 ## Big tasks
 
