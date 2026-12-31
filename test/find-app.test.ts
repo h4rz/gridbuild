@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appFinder } from '../src/find-app.ts';
+import { appFinder, opensAndroidApp } from '../src/find-app.ts';
 import { usefulEnd } from '../src/exec.ts';
 import { defaultAsk, missingAnswers, setup, type Answers, type Ask } from '../src/setup.ts';
 import { fakeDevice, fixtureRepo, gitAndFakes, gitIn, writeFiles, type Handler } from './fakes.ts';
@@ -93,7 +93,7 @@ test('find android: Gradle says which apps there are; only debug builds count, a
   } : undefined));
   assert.deepEqual(found.apps.map((a) => a.name), ['code/app:fossDebug', 'code/demo:debug']);
   assert.match(found.apps[0].run, /\(cd code && ANDROID_SERIAL="\$GRIDBUILD_DEVICE_ID" \.\/gradlew -q :app:installFossDebug\)/);
-  assert.match(found.apps[0].run, /LAUNCHER com\.shop\.debug /);
+  assert.equal(opensAndroidApp(found.apps[0].run), 'com.shop.debug');
   // The device prints each screen on its own line, after spaces.
   const pick = /\| (grep -o "[^"]+" \| head -n 1)/.exec(found.apps[0].run)![1];
   assert.equal((await exec('/bin/sh', ['-c', pick], { input: '2 activities found:\n  priority=0\n    com.shop.debug/com.shop.Main\n    com.shop.debug/leakcanary.Leaks\n' })).stdout, 'com.shop.debug/com.shop.Main\n');

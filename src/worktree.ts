@@ -11,6 +11,11 @@ export interface Worktree {
   branch: string;
 }
 
+/** For setup: git never runs the project's own hooks, which would see this machine's logins. */
+export function withoutHooks(exec: Exec): Exec {
+  return (cmd, args, opts) => exec(cmd, cmd === 'git' ? ['-c', 'core.hooksPath=/dev/null', ...args] : args, opts);
+}
+
 export function branchFor(taskId: string): string {
   return `gridbuild/${taskId}`;
 }
@@ -18,7 +23,7 @@ export function branchFor(taskId: string): string {
 export async function git(exec: Exec, cwd: string, args: string[], timeoutMs = 60_000): Promise<string> {
   const r = await exec('git', args, { cwd, timeoutMs });
   if (r.code !== 0) {
-    throw new Error(`git ${args[0] === '-c' ? args[2] : args[0]} failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`);
+    throw new Error(`git ${args[0]} failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`);
   }
   return r.stdout.trim();
 }
@@ -64,10 +69,10 @@ export async function baseCommit(exec: Exec, repoDir: string, baseBranch: string
   return git(exec, repoDir, ['rev-parse', '--verify', `${ref}^{commit}`]);
 }
 
-/** A throwaway worktree at `commit` with no branch, for building the app from nothing. `noHooks` when the project's git hooks mustn't run: they would see this machine's logins. */
-export async function createDetachedWorktree(exec: Exec, opts: { repoDir: string; path: string; commit: string; noHooks?: boolean }): Promise<void> {
+/** A throwaway worktree at `commit` with no branch, for building the app from nothing. */
+export async function createDetachedWorktree(exec: Exec, opts: { repoDir: string; path: string; commit: string }): Promise<void> {
   await removeDetachedWorktree(exec, opts.repoDir, opts.path);
-  await git(exec, opts.repoDir, [...(opts.noHooks ? ['-c', 'core.hooksPath=/dev/null'] : []), 'worktree', 'add', '--detach', opts.path, opts.commit], 120_000);
+  await git(exec, opts.repoDir, ['worktree', 'add', '--detach', opts.path, opts.commit], 120_000);
 }
 
 export async function removeDetachedWorktree(exec: Exec, repoDir: string, path: string): Promise<void> {

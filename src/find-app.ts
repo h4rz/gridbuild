@@ -8,7 +8,7 @@ import { agentEnv } from './config.ts';
 import { androidSdkDir } from './devices/android.ts';
 import { usefulEnd, type Exec } from './exec.ts';
 import { installPackages } from './packages.ts';
-import { createDetachedWorktree, removeDetachedWorktree } from './worktree.ts';
+import { createDetachedWorktree, removeDetachedWorktree, withoutHooks } from './worktree.ts';
 
 type Platform = 'ios' | 'android';
 
@@ -17,8 +17,6 @@ export interface FoundApp {
   name: string;
   /** Builds, installs and opens it, from the repo's root. */
   run: string;
-  /** What the device calls it, when that is known before a build. */
-  id?: string;
 }
 
 export interface Found {
@@ -46,12 +44,16 @@ const EXPO_RUN: Record<Platform, string> = {
   android: 'npx expo run:android --variant release --no-bundler',
 };
 
+/** The Android app a command from here opens, so another one on the screen can't pass for it. Unknown for other commands. */
+export const opensAndroidApp = (run: string) => /android\.intent\.category\.LAUNCHER ([\w.]+) /.exec(run)?.[1];
+
 /** For a shell command: quoted only when it needs to be. */
 const quote = (text: string) => (/^[\w./:@%+=-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
 const inside = (file: string, dir: string) => dir === '.' || file === dir || file.startsWith(`${dir}/`);
 
 export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line: string) => void; platform?: NodeJS.Platform }): Promise<AppFinder> {
-  const { exec, repoDir } = o;
+  const { repoDir } = o;
+  const exec = withoutHooks(o.exec);
   const listed = await exec('git', ['ls-files', '-z'], { cwd: repoDir, timeoutMs: 60_000 });
   const files = listed.code === 0 ? listed.stdout.split('\0').filter((f) => f && !NOT_OURS.test(f)) : [];
   const tracked = new Set(files);
@@ -198,7 +200,6 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
         apps.push({
           name: `${dir === '.' ? '' : `${dir}/`}${v.module.slice(1)}:${v.variant}`,
           likely: basename(v.module.replaceAll(':', '/')) === 'app',
-          id: v.id,
           run: [
             'export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"',
             `(${dir === '.' ? '' : `cd ${quote(dir)} && `}ANDROID_SERIAL="$GRIDBUILD_DEVICE_ID" ./gradlew -q ${quote(task)})`,
@@ -209,7 +210,7 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
       }
     }
     apps.sort((a, b) => Number(b.likely) - Number(a.likely));
-    return { apps: apps.map(({ name, run, id }) => ({ name, run, id })), problem: problems.join('\n') || undefined };
+    return { apps: apps.map(({ name, run }) => ({ name, run })), problem: problems.join('\n') || undefined };
   }
 
   /** Only Gradle knows a project's variants: they can come from plugins and other files. It builds nothing, and runs in a checkout of its own because it leaves files behind. */
@@ -217,7 +218,7 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
     const tmp = await mkdtemp(join(tmpdir(), 'gridbuild-gradle-'));
     const checkout = join(tmp, 'app');
     try {
-      try { await createDetachedWorktree(exec, { repoDir, path: checkout, commit: 'HEAD', noHooks: true }); } catch (err) { return { variants: [], problem: (err as Error).message }; }
+      try { await createDetachedWorktree(exec, { repoDir, path: checkout, commit: 'HEAD' }); } catch (err) { return { variants: [], problem: (err as Error).message }; }
       // A React Native project's Gradle files come partly from its packages.
       const installed = [...manifests.keys()].filter((at) => inside(dir, at) && existsSync(join(repoDir, at, 'node_modules')));
       for (const at of installed) await symlink(join(repoDir, at, 'node_modules'), join(checkout, at, 'node_modules')).catch(() => {});

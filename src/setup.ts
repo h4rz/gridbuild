@@ -400,7 +400,6 @@ export async function setup(o: SetupOptions): Promise<boolean> {
 
   // Which app, and how to build it.
   const run = { ios: a.iosRun, android: a.androidRun };
-  const ids: { ios?: string; android?: string } = {};
   const todo: string[] = [];
   for (const p of ['ios', 'android'] as const) {
     if (existing || run[p] || !(p === 'ios' ? ios : android)) continue;
@@ -415,7 +414,6 @@ export async function setup(o: SetupOptions): Promise<boolean> {
       : found.apps[0];
     if (app) {
       run[p] = app.run;
-      ids[p] = app.id;
       write(`\n${name} app: ${app.name}`);
       continue;
     }
@@ -490,7 +488,7 @@ export async function setup(o: SetupOptions): Promise<boolean> {
     const question = `\nBuild the app now, to see that it opens? It starts ${toTry.map((d) => `the ${d.name}`).join(' and ')} and can take many minutes.`;
     if (a.tryBuild ?? (!existing && await ask.confirm(question, true))) {
       ask.pause?.();
-      const tried = await tryBuilds({ config, exec, devices: toTry, ids, write });
+      const tried = await tryBuilds({ config, exec, devices: toTry, write });
       proven = tried.every((t) => t.result === 'opened');
       if (tried.some((t) => t.result === 'failed')) {
         write(existing

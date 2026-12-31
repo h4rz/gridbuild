@@ -5,13 +5,14 @@ import { basename, join } from 'node:path';
 import { fileActivity } from './activity.ts';
 import type { Config } from './config.ts';
 import { usefulEnd, type Exec } from './exec.ts';
+import { opensAndroidApp } from './find-app.ts';
 import { checkRepo } from './github.ts';
 import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
 import { lockStateDir } from './queue.ts';
 import { redact } from './redact.ts';
 import type { DeviceProvider } from './types.ts';
-import { baseCommit, createDetachedWorktree, discardChanges, removeDetachedWorktree } from './worktree.ts';
+import { baseCommit, createDetachedWorktree, discardChanges, removeDetachedWorktree, withoutHooks } from './worktree.ts';
 
 const TASK = 'setup';
 
@@ -22,9 +23,10 @@ export interface Tried {
   detail: string;
 }
 
-/** Tries `proof.<platform>.run` on each device, one device at a time. `ids`: the app that has to open, when known. */
-export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; ids?: { ios?: string; android?: string }; write: (line: string) => void }): Promise<Tried[]> {
-  const { config, exec, write } = o;
+/** Tries `proof.<platform>.run` on each device, one device at a time. */
+export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void }): Promise<Tried[]> {
+  const { config, write } = o;
+  const exec = withoutHooks(o.exec);
   const devices = o.devices.filter((d) => config.proof[d.platform]);
   const none = (detail: string): Tried[] => {
     write(`\nThe build was not tried: ${detail}`);
@@ -47,7 +49,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
           if (fork) throw err; // the local branch is the fork's, not what a task builds
           return baseCommit(exec, config.repoDir, config.baseBranch, false);
         });
-      await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit, noHooks: true });
+      await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
     } catch (err) {
       return none(`a fresh checkout of ${config.baseBranch} couldn't be made: ${(err as Error).message}`);
     }
@@ -79,7 +81,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
       try { deviceId = await device.prepare(); } catch (err) { return { platform, result: 'not tried', detail: (err as Error).message }; }
       const built = await buildAndOpen({ config, exec }, { device, deviceId, run, worktree, outDir, step: platform });
       const { app, problem } = await built.check();
-      const id = o.ids?.[platform];
+      const id = opensAndroidApp(run);
       if (app && id && app !== id) return { platform, result: 'failed', detail: `The command finished, but ${app} is open, not ${id}. Leave the device alone while it builds, then try again.\nCommand: ${run}` };
       if (app) return { platform, result: 'opened', detail: `It built, installed and opened ${app} in ${Math.max(1, Math.round((Date.now() - started) / 60_000))} min.` };
       return { platform, result: 'failed', detail: `${problem ? `${problem[0].toUpperCase()}${problem.slice(1)}` : 'The command finished, but this device can\'t tell which app is open'}.\nCommand: ${run}` };
