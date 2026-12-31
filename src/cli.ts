@@ -28,6 +28,10 @@ import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
 import { runOnce, type RunnerDeps } from './runner.ts';
 import { watch } from './watch.ts';
+import { readFleet, withFleetModels } from './fleet.ts';
+import { answerHelper, answerHere, thisMachine } from './machines/here.ts';
+import { quietScreen, terminalScreen } from './machines/screen.ts';
+import { addMachines, listMachines, MACHINE_OPTIONS, readMachineAnswers, removeMachine } from './machines/setup.ts';
 import { ANSWER_OPTIONS, defaultAsk, missingAnswers, readAnswers, settleUsageCounts, setup, terminalAsk, type Answers } from './setup.ts';
 import { sendUsage, telemetryEnabled, type UsageEvent } from './telemetry.ts';
 import type { ActivityEvent, Agent } from './types.ts';
@@ -40,6 +44,10 @@ Commands:
   init           Set up this machine and the repo: pick Claude Code or Codex, install what
                  you tick, sign in, find your app, build and open it once to see that it
                  works, and write gridbuild.json (--yes takes every default)
+  machines       List the machines in your team
+  machines add [address...]  Build your team: find your other machines, check what each can do,
+                 pick the one in charge, the repos and the model, and open your app on each
+  machines remove <name>     Take one out
   doctor         Check git, gh, the coding agent (Claude Code or Codex), the iOS Simulator,
                  the Android Emulator, the device tools, and who can merge to the base branch
                  (--json: for programs)
@@ -69,6 +77,14 @@ Options for check:
   --test-file <path>   A file that test needs on the old code (repeat for more; default: every
                        test file the change adds or edits)
   --allow-fork         Check a pull request from a fork. This runs its code on this machine
+
+Answers for machines add, which with --yes asks nothing:
+  --in-charge <name>       The machine that keeps the job list. Pick one that stays on
+  --repos <list>           The repos to work on: owner/name, separated by commas
+  --model <name>           opus, sonnet, fable, gpt-6.3-astra or gpt-6.2-sol
+  --trust <code>           For a machine this one hasn't seen before: the SHA256:... code that
+                           \`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\` prints on it
+  --try-build, --no-try-build  Build and open this folder's app on each machine, or don't
 
 Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --agent <name>           claude or codex
@@ -193,6 +209,58 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
   return ready ? 0 : 1;
 }
 
+/** `gridbuild machines`: list, add and remove, and what the machines say to each other (`here`, `answer`). */
+async function machines(repoDir: string, [action, ...args]: string[], yes: boolean, values: Parameters<typeof readMachineAnswers>[0]): Promise<number> {
+  const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !yes;
+  const here = thisMachine({ exec: run });
+  const o = { exec: run, terminal: runInTerminal, interactive, here, write: out };
+  switch (action) {
+    case undefined:
+    case 'list':
+      out(listMachines(await readFleet()));
+      return 0;
+    case 'add': {
+      const answers = readMachineAnswers(values);
+      if (!interactive && (!yes || !args.length)) {
+        err(`No one is at the terminal to ask, so \`machines add\` needs:
+  <name=address>...: each machine's SSH address, like studio=me@studio.local
+  --yes: install Gridbuild on the machines that don't have it, let their own Gridbuild keys in on the machine in charge, and take the default for each of these you leave out:
+    --in-charge <name>          (one that stays on)
+    --repos <owner/name,...>    (this folder's)
+    --model <name>              (the best one you are signed in to)
+    --no-try-build              (builds your app on each machine)
+  --trust <code>: for a machine this one hasn't seen before. It has no default: read the code on that machine itself.
+
+Nothing was changed.`);
+        return 2;
+      }
+      const screen = interactive ? terminalScreen(out) : quietScreen(defaultAsk, out);
+      return (await addMachines({ ...o, screen, machines: args, answers, repoDir })) ? 0 : 1;
+    }
+    case 'remove':
+      if (args.length !== 1) {
+        err('Which machine? For example: gridbuild machines remove studio');
+        return 2;
+      }
+      return (await removeMachine(o, args[0])) ? 0 : 1;
+    case 'here': {
+      let input = '';
+      for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
+      out(await answerHere(here, args[0] ?? '', input));
+      return 0;
+    }
+    case 'answer':
+      out(await answerHelper(args[0] ?? ''));
+      return 0;
+    default:
+      err(`Unknown machines command "${action}". Use \`gridbuild machines\`, \`gridbuild machines add\` or \`gridbuild machines remove <name>\`.`);
+      return 2;
+  }
+}
+
+/** The repo's settings for `once`, `check` and `watch`, with the model picked for all machines when it names none. */
+const jobConfig = async (repoDir: string) => withFleetModels(await loadConfig(repoDir), await readFleet());
+
 /** `gridbuild approve <task id>`: applied now, or by the next `gridbuild once` if one is running. */
 async function approveTask(config: Config, id: string): Promise<number> {
   const queue = fileQueue(config.stateDir);
@@ -282,7 +350,7 @@ const CHECK_OPTIONS = {
   'allow-fork': { type: 'boolean' },
 } as const;
 
-const COMMANDS = ['init', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'help'];
+const COMMANDS = ['init', 'machines', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'help'];
 
 /** What this run reports to anonymous usage counts; `main` fills it in. */
 export type Usage = Partial<UsageEvent> & { off?: boolean };
@@ -299,7 +367,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { ...ANSWER_OPTIONS, ...CHECK_OPTIONS, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { ...ANSWER_OPTIONS, ...MACHINE_OPTIONS, ...CHECK_OPTIONS, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
     if (argv.includes('check')) return checkFailed((e as Error).message);
@@ -315,7 +383,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     out(HELP);
     return 0;
   }
-  const goesWith = (name: string) => (name === 'json' ? ['doctor', 'check'] : name in CHECK_OPTIONS ? ['check'] : name in ANSWER_OPTIONS ? ['init'] : undefined);
+  const goesWith = (name: string) => (name === 'json' ? ['doctor', 'check'] : name in CHECK_OPTIONS ? ['check'] : /^(no-)?try-build$/.test(name) ? ['init', 'machines'] : name in MACHINE_OPTIONS ? ['machines'] : name in ANSWER_OPTIONS ? ['init'] : undefined);
   const misplaced = Object.keys(values).find((name) => goesWith(name)?.includes(command) === false);
   if (misplaced && COMMANDS.includes(command)) {
     const why = `--${misplaced} only works with ${goesWith(misplaced)!.map((c) => `\`gridbuild ${c}\``).join(' and ')}.`;
@@ -334,6 +402,10 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           return 2;
         }
         return await init(repoDir, !!values.yes, readAnswers(values), usage.off ? false : values.telemetry);
+      case 'machines':
+        // What another machine sent, not a person: nothing to count.
+        if (['here', 'answer'].includes(rest[0])) usage.command = undefined;
+        return await machines(repoDir, rest, !!values.yes, values);
       case 'doctor': {
         if (!values.json) out(`Gridbuild doctor (${repoDir})\n`);
         const results = await doctor({ repoDir });
@@ -353,7 +425,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           err('Which task? For example: gridbuild once 42');
           return 2;
         }
-        return await work(await loadConfig(repoDir), dryRun, async (deps) => {
+        return await work(await jobConfig(repoDir), dryRun, async (deps) => {
           usage.provider = deps.config.agent.provider;
           const pr = await runOnce(deps, rest[0]);
           usage.pr = !!pr;
@@ -373,7 +445,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         }
         try {
           // As a dry run: nothing here may reach GitHub.
-          const report = await work(await loadConfig(repoDir), true, async (deps) => {
+          const report = await work(await jobConfig(repoDir), true, async (deps) => {
             usage.provider = deps.config.agent.provider;
             const target = await findTarget(deps.exec, deps.config, rest[0], values['allow-fork']);
             return checkChange(deps, target, { testName: name, testFiles: values['test-file'] });
@@ -386,7 +458,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         }
       }
       case 'watch':
-        return await work(await loadConfig(repoDir), dryRun, async (deps) => {
+        return await work(await jobConfig(repoDir), dryRun, async (deps) => {
           usage.provider = deps.config.agent.provider;
           out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
           await watch(deps, { once: !!values.once });

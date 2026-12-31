@@ -10,7 +10,7 @@ test('fleet: empty without a file, and read back as written', async () => {
   const file = join(tempDir(), 'new', 'config.json');
   assert.deepEqual((await readFleet(file)).machines, []);
   const fleet: Fleet = {
-    machines: [{ name: 'laptop' }, { name: 'studio', ssh: 'me@studio.example.ts.net' }], inCharge: 'studio', repos: ['octo/shop'],
+    machines: [{ name: 'laptop' }, { name: 'studio', ssh: 'ssh://me@studio.example.ts.net:2222' }], thisMachine: 'laptop', inCharge: 'studio', inChargeAt: 'me@studio.example.ts.net', repos: ['octo/shop'], agent: 'claude',
     models: { plan: 'big', write: 'fast' }, limits: { perTaskUsd: 5, perMonthUsd: 100 },
   };
   await writeFleet(fleet, file);
@@ -24,8 +24,8 @@ test('fleet: refuses what is unsafe or unclear, and then writes nothing', async 
     [{ machines: [{ name: 'studio', ssh: 'studio; reboot' }] }, /"machines\[0\]\.ssh" must be a host/],
     [{ machines: [{ name: '../studio', ssh: 'studio' }] }, /"machines\[0\]\.name" must be letters/],
     [{ machines: [studio, { name: 'Studio', ssh: 'other' }] }, /two machines are named "Studio"/],
-    [{ machines: [{ name: 'a' }, { name: 'b' }] }, /only one machine, this one/],
     [{ machines: [studio], inCharge: 'laptop' }, /"inCharge" must be the name of one of the machines/],
+    [{ machines: [{ name: 'studio', ssh: 'ssh://-oProxyCommand=evil' }] }, /"machines\[0\]\.ssh" must be a host/],
     [{ repos: ['shop'] }, /"repos" takes "owner\/name"/],
     [{ machines: [studio], githubToken: 'x' }, /must not hold secrets \(githubToken\)/],
   ] as [object, RegExp][]) assert.throws(() => parseFleet(raw), why);
