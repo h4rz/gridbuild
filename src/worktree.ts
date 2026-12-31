@@ -176,6 +176,11 @@ export async function head(exec: Exec, dir: string): Promise<string> {
   return git(exec, dir, ['rev-parse', 'HEAD']);
 }
 
+/** The commit a push of `branch` would publish, whatever is checked out. */
+export async function branchHead(exec: Exec, dir: string, branch: string): Promise<string> {
+  return git(exec, dir, ['rev-parse', '--verify', `refs/heads/${branch}`]);
+}
+
 /** Commits the code changes. */
 export async function commitCode(exec: Exec, dir: string, message: string): Promise<boolean> {
   await git(exec, dir, ['add', '-A']);

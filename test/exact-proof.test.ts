@@ -1,6 +1,7 @@
 // The videos and test results in a pull request belong to the exact commit it publishes, also after a stop and a resume.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
@@ -130,11 +131,18 @@ test('exact proof: a commit that appears after the tests and videos is never pus
   };
   assert.equal(await t.once(), undefined);
   assert.deepEqual(t.pushed, []);
-  assert.match((await t.item()).error ?? '', /changed after it was tested and filmed.*gridbuild once github-3/);
+  assert.match((await t.item()).error ?? '', /is not at the commit that was tested and filmed.*gridbuild once github-3/);
   // The next run gives the new commit its own proof.
   assert.ok(await t.once(), (await t.item()).error);
   assert.deepEqual(t.filmed, ['Hello 1', 'Sneaked in']);
   assert.deepEqual(t.pushed, ['Sneaked in']);
+});
+
+test('exact proof: a fix committed on another branch is never published as the task\'s own', async () => {
+  const t = await setup({ fix: (_n, job) => { execFileSync('git', ['checkout', '-q', '-b', 'elsewhere'], { cwd: job.cwd }); } });
+  assert.equal(await t.once(), undefined);
+  assert.deepEqual(t.pushed, []);
+  assert.match((await t.item()).error ?? '', /is not at the commit that was tested/);
 });
 
 test('exact proof: a resume with no new commits redoes nothing', async () => {
