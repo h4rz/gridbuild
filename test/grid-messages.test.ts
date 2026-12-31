@@ -22,7 +22,7 @@ function setup() {
       const out = answer(jobs, name, opts.input ?? '');
       return line.state === 'lost-reply' ? { code: 255, stderr: 'Connection reset\n' } : { stdout: `Welcome to desk!\n${out}` };
     });
-    return { exec, grid: sshGrid(exec, { host: 'desk', command: 'gridbuild serve laptop' }) };
+    return { exec, grid: sshGrid(exec, { host: 'desk', args: ['-T'] }) };
   };
   return { jobs, line, connect };
 }
@@ -42,7 +42,7 @@ test('a job goes from the list to a finished fix over SSH', async () => {
   assert.equal(await grid('ready', { ...claim, spent: free, fix }), true);
   assert.equal(jobs.status().jobs[0].state, 'publishing');
   // What people and the AI wrote goes in on stdin, never on the command line.
-  for (const c of exec.calls) assert.deepEqual(c.args.slice(-3), ['--', 'desk', 'gridbuild serve laptop']);
+  for (const c of exec.calls) assert.deepEqual(c.args.slice(-3), ['--', 'desk', 'grid']);
 });
 
 test('any machine can assign, unassign, stop and see the list; a refusal says why', async () => {
@@ -117,7 +117,7 @@ test('renewing keeps the newest fix, and stops for good when the versions differ
   kept.stop();
   assert.deepEqual(jobs.status().jobs[0].fix, newer);
 
-  const updated = sshGrid(fakeExec(() => ({ stdout: 'gridbuild-reply {"v":2,"ok":true,"value":true}\n' })), { host: 'desk', command: 'x' });
+  const updated = sshGrid(fakeExec(() => ({ stdout: 'gridbuild-reply {"v":2,"ok":true,"value":true}\n' })), { host: 'desk', args: [] });
   const old = keepClaim(updated, work, () => free, 5);
   await until(() => old.lost.aborted);
 });

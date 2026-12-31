@@ -9,8 +9,9 @@ import { firstLine, shell, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
 import { redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
-import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Task } from '../types.ts';
+import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Source, Task } from '../types.ts';
 import { discardChanges } from '../worktree.ts';
+import { clearReports, readReports } from './native-results.ts';
 import { checkVideo, recordWhenAsked, RecordingFailed, waitForApp } from './recording.ts';
 
 /** Extra time a filming run gets past `proof.seconds`, so one that runs a little long still reports what it saw. */
@@ -50,6 +51,8 @@ export interface ProofContext {
   activity: Activity;
   /** Gridbuild's lessons, so the AI engineer driving the app knows its device tips too. */
   lessons?: Lessons;
+  /** Where tasks come from, to ask who wrote one before a lesson from it is saved. */
+  sources?: Source[];
   /** agent-device and Argent, when installed; found once at start. */
   deviceTools?: DeviceTools;
 }
@@ -71,6 +74,33 @@ export async function deviceEnv(config: Config, device: DeviceProvider, deviceId
   const own = agentEnv(config.agent.env);
   const build = Object.entries((await device.buildEnv?.(deviceId, worktree)) ?? {}).filter(([name]) => !(name in own));
   return { GRIDBUILD_DEVICE_ID: deviceId, ...Object.fromEntries(build) };
+}
+
+/** The `run` command failed: the app didn't build, install or start. */
+export class BuildFailed extends Error {
+  output: string;
+  constructor(message: string, output: string) {
+    super(message);
+    this.output = output;
+  }
+}
+
+/** Runs the platform's `run` command in a checkout. `check` then waits until the app is open and stays open. */
+export async function buildAndOpen(
+  ctx: Pick<ProofContext, 'config' | 'exec'>,
+  o: { device: DeviceProvider; deviceId: string; run: string; worktree: string; outDir: string; step: string },
+): Promise<{ check(): ReturnType<typeof waitForApp> }> {
+  const since = Date.now();
+  const build = await shell(ctx.exec, o.run, {
+    cwd: o.worktree,
+    timeoutMs: ctx.config.proof.buildMinutes * 60_000,
+    ...commandEnv(ctx, await deviceEnv(ctx.config, o.device, o.deviceId, o.worktree)),
+  });
+  await writePrivate(join(o.outDir, `build-${o.step}.log`), build.stdout + build.stderr);
+  if (build.code !== 0) {
+    throw new BuildFailed(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${o.step}.log`, build.stdout + build.stderr);
+  }
+  return { check: () => waitForApp(o.device, o.deviceId, since) };
 }
 
 /**
@@ -113,20 +143,13 @@ export async function recordPhase(
       const pinned = await startDeviceSession(ctx.exec, tools, { stateDir: ctx.config.stateDir, name: deviceSession(basename(ctx.config.stateDir), o.task.id, step), platform: device.platform, deviceId });
       session = pinned.session;
       if (pinned.problem) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: pinned.problem });
-      const since = Date.now();
-      const build = await shell(ctx.exec, setup.run, {
-        cwd: o.worktree,
-        timeoutMs: ctx.config.proof.buildMinutes * 60_000,
-        ...commandEnv(ctx, await deviceEnv(ctx.config, device, deviceId, o.worktree)),
-      });
-      await writePrivate(join(o.outDir, `build-${step}.log`), build.stdout + build.stderr);
-      if (build.code !== 0) {
+      const opened = await buildAndOpen(ctx, { device, deviceId, run: setup.run, worktree: o.worktree, outDir: o.outDir, step }).catch((err) => {
+        if (!(err instanceof BuildFailed)) throw err;
         buildFailed.push(device.platform);
-        throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${step}.log`);
-      }
+        throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}${err.message}`);
+      });
       built.push(device.platform);
-
-      const { app, problem } = await waitForApp(device, deviceId, since);
+      const { app, problem } = await opened.check();
       if (problem) await ctx.activity.log('app.closed', { task: o.task.id, step, problem });
       const file = join(o.outDir, videoName(device.platform, o.phase, o.label));
       const env = tools.agentDevice ? devicesEnv([{ platform: device.platform, session }]) : undefined;
@@ -181,6 +204,7 @@ export async function filmOnce(
   await rm(o.file, { force: true });
   const recording = await recordWhenAsked(device, deviceId, o.file);
   let recorded: boolean;
+  let lesson: string | undefined;
   try {
     const prompt = drivePrompt({
       task: o.task,
@@ -212,14 +236,19 @@ export async function filmOnce(
       tried.reason = text(answer.reason) ?? note ?? 'the problem still happened';
     }
     if (Array.isArray(answer.steps)) tried.steps = answer.steps.filter((x): x is string => typeof x === 'string' && !!x.trim());
-    await saveProcessLesson(ctx, o.task.id, step, text(answer.processLesson));
+    lesson = text(answer.processLesson);
     shown = !result.ok
       ? { ok: false, why: result.error ?? 'the AI engineer stopped' }
       : tried.reproduced === false ? { ok: false, why: `it could not reproduce the problem: ${tried.reason}` }
       : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
       : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
   } finally {
-    recorded = await recording.finish();
+    try {
+      recorded = await recording.finish();
+    } finally {
+      // Also when the recording failed: that is often what the lesson is about.
+      await saveProcessLesson(ctx, o.task, step, lesson);
+    }
   }
   if (recorded) {
     await checkVideo(ctx.exec, o.file);
@@ -231,24 +260,33 @@ export async function filmOnce(
 }
 
 /**
- * A problem with filming itself, never saved to the repo. The AI engineer wrote it after reading
- * untrusted task text, so it waits in lessons-pending.md until a person runs `gridbuild lessons approve`.
+ * Saves a lesson the AI engineer wrote while filming, for every project's jobs. It wrote it after reading the
+ * task, so a stranger's text could plant a bad one: it is saved only from a task file on this machine, or an
+ * issue where everyone who wrote has write access. Anything else, `gridbuild check` included, saves nothing.
  */
-async function saveProcessLesson(ctx: ProofContext, task: string, step: string, rule: string | undefined): Promise<void> {
-  if (!rule || !ctx.lessons?.addPending) return;
-  const clean = redact(rule);
-  if (await ctx.lessons.addPending(clean, `${task} ${step}`)) await ctx.activity.log('lesson.pending', { task, step, kind: 'process', rules: [clean] });
+async function saveProcessLesson(ctx: ProofContext, task: Task, step: string, rule: string | undefined): Promise<void> {
+  if (!rule || !ctx.lessons) return;
+  const event = { task: task.id, step, kind: 'process', rules: [redact(rule)] };
+  try {
+    const trusted = task.source === 'file' || (await ctx.sources?.find((s) => s.name === task.source)?.onlyWriters?.(task));
+    if (!trusted) await ctx.activity.log('lesson.skipped', { ...event, reason: 'not sure that everyone who wrote the task has write access to the repo' });
+    else if (await ctx.lessons.addProcess(rule)) await ctx.activity.log('lesson.saved', event);
+  } catch (err) {
+    // A lesson is never worth failing the task for.
+    await ctx.activity.log('lesson.skipped', { ...event, reason: (err as Error).message });
+  }
 }
 
 /** Runs the repo's test command and keeps the full output next to the videos. */
 export async function runTests(ctx: ProofContext, o: { worktree: string; outDir: string; name?: string; timeoutMs?: number; cleanup?: boolean }): Promise<TestResult | undefined> {
   const command = ctx.config.test;
   if (!command) return undefined;
+  const fresh = await clearReports(ctx.exec, o.worktree);
   const r = await shell(ctx.exec, command, { cwd: o.worktree, timeoutMs: Math.min(ctx.config.testMinutes * 60_000, o.timeoutMs ?? Infinity), ...commandEnv(ctx) });
   const output = (r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd();
   const file = join(o.outDir, o.name ?? 'tests.txt');
   await mkdir(o.outDir, { recursive: true });
-  await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n`);
+  await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${fresh ? await readReports(ctx.exec, o.worktree) : ''}`);
   // Files the tests leave behind (snapshots, reports) must not end up in a later commit.
   if (o.cleanup !== false) await discardChanges(ctx.exec, o.worktree);
   return { command, passed: r.code === 0, code: r.code, timedOut: r.timedOut, tail: output.split('\n').slice(-40).join('\n'), file };

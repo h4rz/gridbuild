@@ -11,6 +11,11 @@ export interface Worktree {
   branch: string;
 }
 
+/** For setup: git never runs the project's own hooks, which would see this machine's logins. */
+export function withoutHooks(exec: Exec): Exec {
+  return (cmd, args, opts) => exec(cmd, cmd === 'git' ? ['-c', 'core.hooksPath=/dev/null', ...args] : args, opts);
+}
+
 export function branchFor(taskId: string): string {
   return `gridbuild/${taskId}`;
 }

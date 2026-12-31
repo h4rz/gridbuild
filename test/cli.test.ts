@@ -15,8 +15,8 @@ const cli = (args: string[], cwd?: string) => run(process.execPath, [CLI, ...arg
 test('cli: --help, unknown commands and a missing config', async () => {
   const help = await cli(['--help']);
   assert.equal(help.code, 0);
-  for (const c of ['init', 'doctor', 'once <task>', 'approve <id>', 'status', 'lessons', '--dry-run']) assert.ok(help.stdout.includes(c), c);
-  for (const gone of ['run', 'serve']) assert.equal((await cli([gone])).code, 2, gone);
+  for (const c of ['init', 'doctor', 'once <task>', 'approve <id>', 'status', '--dry-run']) assert.ok(help.stdout.includes(c), c);
+  for (const gone of ['run', 'serve', 'lessons']) assert.equal((await cli([gone])).code, 2, gone);
   assert.equal((await cli(['launch'])).code, 2);
   const dir = tempDir();
   const once = await cli(['once', '42', '--repo', dir]);
@@ -24,30 +24,9 @@ test('cli: --help, unknown commands and a missing config', async () => {
   assert.match(once.stderr, /No gridbuild\.json in .* Run `gridbuild init`/);
 });
 
-test('cli: lessons lists the pending ones, approve and drop take numbers, and status points to them', async () => {
-  const repo = await fixtureRepo({ 'a.txt': 'a' });
-  const state = tempDir();
-  writeFileSync(join(repo, 'gridbuild.json'), JSON.stringify({ stateDir: state }));
-  const { fileLessons } = await import('../src/lessons.ts');
-  const l = fileLessons(state);
-  await l.addPending('One.', 'a');
-  await l.addPending('Two.', 'b');
-  const status = await cli(['status', '--repo', repo]);
-  assert.match(status.stdout, /2 lessons from filming waiting for review: run `gridbuild lessons`/);
-  const list = await cli(['lessons', '--repo', repo]);
-  assert.equal(list.code, 0, list.stderr);
-  assert.match(list.stdout, /  1\. One\. \(from a, [\d-]+\)\n  2\. Two\./);
-  const approved = await cli(['lessons', 'approve', '2', '--repo', repo]);
-  assert.match(approved.stdout, /Approved 1 lesson:\n  - Two\./);
-  assert.match(readFileSync(join(state, 'lessons.md'), 'utf8'), /- Two\./);
-  assert.match((await cli(['lessons', 'drop', '--repo', repo])).stdout, /Dropped 1 lesson:\n  - One\./);
-  assert.match((await cli(['lessons', '--repo', repo])).stdout, /No lessons waiting for review/);
-  assert.equal((await cli(['lessons', 'approve', '9', '--repo', repo])).code, 1);
-});
-
 test('cli: init with flags writes the config for an Expo app, then status reads no tasks', async () => {
   const repo = await fixtureRepo({ 'package.json': JSON.stringify({ scripts: { test: 'jest' }, dependencies: { expo: '^54.0.0' } }) });
-  const init = await cli(['init', '--agent', 'claude', '--platforms', isMac() ? 'ios,android' : 'android'], repo);
+  const init = await cli(['init', '--agent', 'claude', '--platforms', isMac() ? 'ios,android' : 'android', '--no-try-build'], repo);
   assert.equal(init.code, 0, init.stderr);
   const config = JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8'));
   assert.equal(config.baseBranch, 'main');
@@ -109,6 +88,7 @@ test('cli: init with no one at the terminal says which answers are missing and c
     [['--platforms', 'web'], /--platforms takes ios, android/],
     [['--platforms', 'android', '--ios-run', 'x'], /--ios-run needs --platforms to include ios/],
     [['--yes', '--android-run', 'x'], /--android-run needs --platforms to include android/],
+    [['--platforms', 'android', '--android-run', 'x', '--android-app', 'y'], /give one of them/],
     [['--retries', 'two'], /--retries must be a whole number/],
     [['--install', 'xcode'], /--install takes gh, claude/],
   ] as [string[], RegExp][]) {

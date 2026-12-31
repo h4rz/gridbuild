@@ -38,17 +38,17 @@ Set up Gridbuild in this repo. Follow https://gridbuild.h4rz.dev/agent-guide.txt
 It asks for your choices, then passes them on with flags, so nothing waits for a terminal:
 
 ```sh
-gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device
+gridbuild init --agent claude --platforms ios,android --test "npm test" --install agent-device --try-build
 gridbuild doctor --json         # each check: its id, status (ok, problem, warn or skip), what was found and the fix
 ```
 
-If an answer is missing, `init` changes nothing and says which flag to add. An app that isn't built with Expo also needs `--ios-run` and `--android-run`. `gridbuild --help` lists every flag.
+If an answer is missing, `init` changes nothing and says which flag to add, and which apps it found when there is more than one. `gridbuild --help` lists every flag.
 
 ### Set it up yourself
 
 ```sh
 cd ~/code/your-app
-gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, writes gridbuild.json
+gridbuild init                  # asks Claude Code or Codex, iOS or Android, installs what you tick, signs you in, finds your app and builds it once, writes gridbuild.json
 gridbuild doctor                # checks git, gh, the coding agent, Xcode and Android tools, device tools, settings the app is missing, and who can merge
 gridbuild once 42 --dry-run     # works issue #42 but writes the pull request to a local folder
 gridbuild once 42               # the same, and opens a real pull request
@@ -57,7 +57,43 @@ gridbuild check 57               # checks a pull request or branch it didn't wri
 gridbuild watch                 # keeps working issues labelled `gridbuild`, one at a time
 gridbuild status                # tasks, what waits for approval, pull requests, AI spend and recent activity
 gridbuild approve <task id>     # lets a big task's plan go ahead
-gridbuild lessons               # lessons written while filming, waiting for you; then `lessons approve [n...]` or `lessons drop [n...]`
+```
+
+### Finding and building your app
+
+`gridbuild init` finds your app wherever it is in the repo and works out how to build it, so you don't write any settings by hand:
+
+- **Swift:** your Xcode project or workspace, and the scheme that runs each app. It installs CocoaPods when you use it.
+- **Kotlin and Java:** it asks Gradle which apps and variants there are. That runs your project's own build files, so it asks you first. With no one at the terminal it needs `--try-build` or `--yes` for that, or your own command with `--android-run`.
+- **Expo and React Native:** at the root or in a folder.
+
+It asks which app only when there is more than one (`--ios-app` and `--android-app` answer that). If it can't find your app, or your app builds another way, give your own command with `--ios-run` or `--android-run`.
+
+Then it offers a trial build (`--try-build` or `--no-try-build`). That takes minutes and starts a simulator or emulator. It builds your base branch in a fresh checkout, as a real task does, installs the app and waits until it is open. Only then does it say the build works. If the build fails, you see the error and what to change, and `gridbuild.json` isn't written. With a `gridbuild.json` already there, `gridbuild init --try-build` tries its commands and leaves the file alone.
+
+A fresh checkout doesn't have the files git ignores. If your Xcode project names an ignored `.xcconfig` file, the command puts an empty one in its place.
+
+### Using more than one machine
+
+Have a Mac mini in a corner, or a second laptop? Put them on one team:
+
+```sh
+gridbuild machines add                 # find your machines, check them, and pick the one in charge
+gridbuild machines                     # your team
+gridbuild machines remove studio       # take one out
+```
+
+It finds your computers on [Tailscale](https://tailscale.com), or takes any SSH address, and uses the SSH you already have. Then it shows what each machine can do: iOS, Android, memory, disk, and whether GitHub, Claude Code and Codex are signed in. You pick the machine in charge, the repos and the model, and it can build and open your app on each machine.
+
+- **It makes sure each machine is really yours.** For one your SSH doesn't know yet, you compare a code on both. If a known machine shows another code, it stops.
+- **The key it adds can't open a shell.** Each helper gets its own key to the machine in charge, and that key can only run Gridbuild's own commands.
+- **Over SSH a Mac's Keychain is locked**, so its checks and builds run in the login session there. Someone has to be logged in on that Mac's screen.
+- **Your choices are in `~/.gridbuild/config.json`.** The model is used in every repo whose `gridbuild.json` uses the same coding agent and names no model.
+
+With no one at the terminal, give the addresses and `--yes`. A new machine also needs `--trust` with the code read on that machine:
+
+```sh
+gridbuild machines add studio=me@studio.local --in-charge studio --trust SHA256:... --yes
 ```
 
 ## How it works
@@ -98,7 +134,6 @@ The coding agent reads the issue's comments too, so a later decision in the thre
 - **Approvals:** `approval.label` (default `gridbuild-approved`) is the GitHub label that approves a plan; `approval.allowedUsers` adds people who may approve besides those with write access.
 - **Spending limits:** `"limits": { "perTaskUsd": 10, "perMonthUsd": 300 }`. See [Spending limits](#spending-limits).
 - **Public repos:** `"publicRepo": {}`. See [Public repos](#public-repos).
-- **Lessons:** `lessons.max` (default 30) caps Gridbuild's own notes. See [When it can't reproduce the bug](#when-it-cant-reproduce-the-bug).
 - **Attribution:** each pull request ends with "Opened by Gridbuild" and each commit with "Gridbuild task <id>". Set `"pr": { "attribution": false }` to leave the name out.
 
 Each recording becomes a short MP4 (with `ffmpeg`): stretches where nothing happens are cut and the rest plays at 1.5x speed. `gh` uploads it to GitHub, like a file you drag into the pull request, so it plays inline, you can pause it and skip around, and it is stored in no repo. The full videos stay in the task's run folder. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
@@ -141,7 +176,11 @@ Codex's `/model` lists the models your sign-in can use. If Codex says a model is
 
 Before fixing anything, Gridbuild films each device while the coding agent tries to make the bug happen. If no device shows it, Gridbuild stops: no fix, no pull request. It posts on the issue what it tried, step by step, with videos of the attempts, and marks the task `not-reproduced`. Add better steps and run `gridbuild once <task id>` again.
 
-If filming itself went wrong, such as a missing tap tool, the coding agent writes a short lesson so Gridbuild does better next time. It wrote that after reading issue text anyone could have written, so the lesson waits in `lessons-pending.md` until you read it: `gridbuild lessons` lists them, `gridbuild lessons approve [n...]` keeps them, `gridbuild lessons drop [n...]` deletes them. Lessons live in Gridbuild's state folder, never in your repo.
+## What Gridbuild learns
+
+When a tool goes wrong while filming, such as an emulator that needs a cold start, the coding agent writes a one-line lesson. Lessons go in `~/.gridbuild/lessons.md`, one list for all your projects, so what goes wrong in one doesn't have to go wrong in the next. They are about Gridbuild and its tools, not your app, and are shown to the coding agent as tips: your repo's rules come first. Gridbuild takes out secrets it recognizes, skips repeats and keeps the newest 30. Read, edit or delete them in that file. None go in your repo.
+
+Someone could write an issue to plant a bad lesson. So one is saved only when everyone who wrote the issue and its comments has write access to the repo, or the task is a file on your machine. If Gridbuild can't tell, it doesn't save it, and `gridbuild check` never saves any. The activity log says which were saved or skipped.
 
 ## Big tasks
 
@@ -164,7 +203,20 @@ Codex reports tokens, not dollars, so its runs count as unknown cost and the lim
 
 Gridbuild asks for a test that reproduces the bug and stays in the pull request. It runs your configured test command on the fix, then temporarily restores the other changed files to their original versions in the same checkout. This keeps the reported tests and any installed dependencies in place for the base run. The Checks table shows what happened to the same named test on both versions.
 
-Use a reporter that prints individual test names, such as TAP (`node --test --test-reporter=tap`) or Jest with `--verbose`. A skipped test or setup error can show as NOT CHECKED. The base run's full output is saved locally as `regression-base.txt`.
+The old code has to fail because a check in the test failed. A test that is skipped, crashes, stops with another error or doesn't build there shows as NOT CHECKED. The base run's full output is saved locally as `regression-base.txt`.
+
+Gridbuild has to be able to read the result of that one test:
+
+| Tests | What your test command needs |
+|---|---|
+| Node | `--test-reporter=tap` |
+| Jest, Vitest | `--verbose`, or `--reporter=verbose` for Vitest |
+| XCTest, Swift Testing | `xcodebuild test` with its normal output: no `-quiet` or `xcbeautify`, and add `-parallel-testing-enabled NO`, because Xcode doesn't print why a test failed when it runs them in parallel |
+| Gradle (JUnit 4 or 5) | Nothing. Gridbuild reads the reports Gradle writes, for tests on your machine and on a device. It deletes the reports of earlier runs in its own checkout first, so an old result never counts |
+
+If two native tests have the same name, put the class in front: `CartTests/testKeepsItem` or `CartTest.keeps the second item`.
+
+Native tests often sit in the same project as the app, so a new test may not build on the old code. That is NOT CHECKED too. If the change adds a test file to an Xcode project that lists its files one by one, the old project doesn't know the new file.
 
 ## Checking a change it didn't write
 
@@ -186,7 +238,7 @@ gridbuild check 57 --json                               # for a program or a cod
 | The check couldn't run | 2 | A wrong option, missing setup, or a pull request from a fork |
 
 - **Videos are "FILMED", never PASS.** They are there for you to watch. Without `--test-name`, the result is never PASS.
-- **The named test.** Give its name as your test command prints it (see [Regression tests](#regression-tests) for the reporters that work). To run it on the old code, Gridbuild puts every test file the change adds or edits there. If that picks the wrong ones, or it can't tell which file holds the test, name them with `--test-file <path>`. A test that doesn't build on the old code, or stops there with an error instead of a failed assertion, proves nothing: that is NOT CHECKED. A PASS says the test tells the old code from the new, so still read what it tests.
+- **The named test.** Give its name as your test command prints it (see [Regression tests](#regression-tests) for what works). To run it on the old code, Gridbuild puts every test file the change adds or edits there. If that picks the wrong ones, or it can't tell which file holds the test, name them with `--test-file <path>`. A test that doesn't build on the old code, or stops there with an error instead of a failed assertion, proves nothing: that is NOT CHECKED. A PASS says the test tells the old code from the new, so still read what it tests.
 - **Forks.** A pull request from a fork is a stranger's code, and checking it runs that code on your machine as you. Gridbuild stops and says so. Read the change, then add `--allow-fork` if you trust it.
 - **JSON.** `--json` prints one object with `version`, `result`, `reason`, `pullRequest`, `branch`, `before`, `after`, `checks`, `videos`, `test`, `costUsd` and `folder`, with secrets removed. If the check couldn't run, it has only `version`, `result` (`"ERROR"`) and `reason`. Progress goes to stderr. The same result, the videos and the full test output stay in the state folder (`folder` in the JSON) until you check that change again.
 

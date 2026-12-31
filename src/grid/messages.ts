@@ -129,16 +129,15 @@ export function localGrid(jobs: JobList, name: string): Grid {
 }
 
 /**
- * Another machine, over SSH. `command` is what to run there. A key limited to one command ignores
- * it and runs that one.
+ * Another machine, over SSH. `to` is from `sshToMachineInCharge`: Gridbuild's own key, a checked host
+ * key, and nothing of this machine shared. That key runs one command there, whatever is asked for.
  */
-export function sshGrid(exec: Exec, o: { host: string; command: string }): Grid {
-  // No password questions, and nothing of this machine is shared: no agent, X11 or port forwarding.
-  const args = ['-T', '-a', '-x', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ClearAllForwardings=yes', '--', o.host, o.command];
+export function sshGrid(exec: Exec, to: { host: string; args: string[] }): Grid {
+  const args = [...to.args, '--', to.host, 'grid'];
   return (async (type: Type, body: unknown) => {
     const r = await exec('ssh', args, { input: pack(type, body), timeoutMs: 30_000 });
     const why = r.timedOut ? 'it took too long to answer' : firstLine(r.stderr) || (r.code ? `ssh stopped with code ${r.code}` : 'it sent no reply');
-    return unpack(r.stdout, `Can't reach the machine in charge (${o.host}): ${why}`);
+    return unpack(r.stdout, `Can't reach the machine in charge (${to.host}): ${why}`);
   }) as Grid;
 }
 

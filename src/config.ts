@@ -6,7 +6,6 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { run, type Exec } from './exec.ts';
 import type { Fork } from './github.ts';
-import { DEFAULT_MAX_LESSONS } from './lessons.ts';
 
 export const CONFIG_FILE = 'gridbuild.json';
 
@@ -84,10 +83,6 @@ export interface Config {
     /** Estimated lines changed above which the plan is posted on the issue and waits for approval. */
     threshold: number;
   };
-  lessons: {
-    /** Most lessons about Gridbuild's own process kept in its lessons.md; the oldest are dropped. */
-    max: number;
-  };
   proof: {
     seconds: number;
     buildMinutes: number;
@@ -125,7 +120,7 @@ export class ConfigError extends Error {}
 
 const SECRET_KEY = /token|secret|password|api[_-]?key/i;
 
-function findSecrets(value: unknown, path: string[] = []): string[] {
+export function findSecrets(value: unknown, path: string[] = []): string[] {
   if (!value || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, v]) => {
     const here = [...path, key];
@@ -134,7 +129,7 @@ function findSecrets(value: unknown, path: string[] = []): string[] {
   });
 }
 
-function obj(value: unknown, name: string): Record<string, any> {
+export function obj(value: unknown, name: string): Record<string, any> {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new ConfigError(`"${name}" must be an object`);
   return value as Record<string, any>;
@@ -152,7 +147,7 @@ function positiveInt(value: unknown, name: string): number | undefined {
   return value;
 }
 
-function positiveNumber(value: unknown, name: string): number | undefined {
+export function positiveNumber(value: unknown, name: string): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw new ConfigError(`"${name}" must be a number of US dollars, more than 0`);
   return value;
@@ -171,7 +166,7 @@ function publicRepo(value: unknown): PublicRepoConfig | undefined {
   };
 }
 
-function strings(value: unknown, name: string): string[] {
+export function strings(value: unknown, name: string): string[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) throw new ConfigError(`"${name}" must be a list of strings`);
   return value;
@@ -238,10 +233,13 @@ export async function repoIdentity(repoDir: string, exec: Exec = run): Promise<s
   try { return realpathSync(repoDir); } catch { return resolve(repoDir); }
 }
 
+/** Gridbuild's own folder on this machine: its lessons, and a state folder per project. */
+export const gridbuildHome = () => join(homedir(), '.gridbuild');
+
 export function defaultStateDir(identity: string): string {
   const name = (basename(identity) || 'repo').replace(/[^A-Za-z0-9._-]+/g, '-');
   const hash = createHash('sha256').update(identity).digest('hex').slice(0, 8);
-  return join(homedir(), '.gridbuild', `${name}-${hash}`);
+  return join(gridbuildHome(), `${name}-${hash}`);
 }
 
 function platform(value: unknown, name: string): PlatformProof | undefined {
@@ -335,7 +333,6 @@ export function parseConfig(raw: unknown, repoDir: string, identity = repoDir): 
       check: bool(obj(c.plan, 'plan').check, 'plan.check') ?? true,
       threshold: positiveInt(c.plan?.threshold, 'plan.threshold') ?? 200,
     },
-    lessons: { max: positiveInt(obj(c.lessons, 'lessons').max, 'lessons.max') ?? DEFAULT_MAX_LESSONS },
     proof: {
       seconds: p.seconds ?? 90,
       buildMinutes: p.buildMinutes ?? 20,
@@ -376,7 +373,6 @@ export async function loadConfig(repoDir: string, exec: Exec = run): Promise<Con
 export function starterConfig(opts: {
   baseBranch: string;
   hasTestScript: boolean;
-  expo: boolean;
   /** False on Linux (iOS needs a Mac), or when you film Android only. */
   ios?: boolean;
   /** False when you film iOS only. */
@@ -387,12 +383,11 @@ export function starterConfig(opts: {
   retries?: number;
   test?: string;
   deepLink?: string;
-  /** Run commands to use instead of the ones for Expo. */
+  /** Build, install and open the app. A platform without one is left out. */
   iosRun?: string;
   androidRun?: string;
 }): object {
-  const iosRun = opts.iosRun ?? (opts.expo ? 'npx expo run:ios --configuration Release --no-bundler --device "$GRIDBUILD_DEVICE_ID"' : undefined);
-  const androidRun = opts.androidRun ?? (opts.expo ? 'npx expo run:android --variant release --no-bundler' : undefined);
+  const { iosRun, androidRun } = opts;
   const config: Record<string, unknown> = {
     baseBranch: opts.baseBranch,
     test: opts.test ?? (opts.hasTestScript ? 'npm test' : ''),
