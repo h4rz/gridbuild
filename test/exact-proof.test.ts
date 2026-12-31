@@ -146,6 +146,9 @@ for (const [what, o] of Object.entries({
   assert.equal(await t.once(), undefined);
   assert.deepEqual(t.pushed, []);
   assert.match((await t.item()).error ?? '', /is not at the commit that was tested/);
+  // Putting the branch right doesn't bring the old proof back.
+  assert.equal(t.progress().phase, 'fixed');
+  assert.equal(t.progress().after, undefined);
 });
 
 test('exact proof: a resume with no new commits redoes nothing', async () => {

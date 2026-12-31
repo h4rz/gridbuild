@@ -169,7 +169,9 @@ export async function startJob(o: JobOptions): Promise<Job> {
       if (o.signal?.aborted) return;
       try {
         // Before the next job can pick one of these devices.
-        for (const device of o.devices) await device.release?.();
+        for (const device of o.devices) {
+          await device.release?.().catch((err: Error) => process.stderr.write(`Couldn't shut down ${device.name}, so it may still be running: ${err.message}\n`));
+        }
       } finally {
         await awake?.stop('SIGTERM');
         lock.release();

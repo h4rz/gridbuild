@@ -594,7 +594,12 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
 
     // Again after a stop too: git refuses when someone added commits on GitHub since, which nobody here tested or filmed.
     if (!finished('pr-opened')) {
-      if (!(await isAt(exec, wt.path, wt.branch, p.fix))) throw new Error(`${wt.branch} is not at the commit that was tested and filmed (${p.fix?.slice(0, 12)}), so it was not published. Run \`gridbuild once ${task.id}\` again to test and film the new commits.`);
+      if (!(await isAt(exec, wt.path, wt.branch, p.fix))) {
+        // Nobody can tell which commit the proof shows, so it must not come back once the branch is put right.
+        if (p.fix) newFix(p, p.fix, p.summary);
+        await persist();
+        throw new Error(`${wt.branch} is not at the commit that was tested and filmed (${p.fix?.slice(0, 12)}), so it was not published. Run \`gridbuild once ${task.id}\` again to test and film it again.`);
+      }
       await d.host.push({ branch: wt.branch, worktree: wt.path });
       await save('pushed');
       await activity.log('branch.pushed', { task: task.id, branch: wt.branch, dryRun: d.dryRun || undefined });

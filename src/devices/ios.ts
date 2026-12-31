@@ -147,7 +147,11 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       if (!c) return;
       for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', c.udid, setting, was], { timeoutMs: 30_000 });
       // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
-      if (await c.booted) await exec('xcrun', ['simctl', 'shutdown', c.udid], { timeoutMs: 60_000 });
+      if (!(await c.booted)) return;
+      const shutdown = () => simctl(['shutdown', c.udid], 60_000).catch((err: Error) => {
+        if (!/current state: Shutdown/.test(err.message)) throw err;
+      });
+      await shutdown().catch(shutdown);
     }),
 
     /**

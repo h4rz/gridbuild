@@ -95,7 +95,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
       const hint = await whatToChange(output, platform);
       return { platform, result: 'failed', detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
     } finally {
-      await device.release?.();
+      await device.release?.().catch((err: Error) => write(`Couldn't shut down ${device.name}, so it may still be running: ${err.message}`));
     }
   }
 

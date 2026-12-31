@@ -96,6 +96,13 @@ test('ios: a simulator it booted is shut down at the end, however many steps use
   const second = slow.release!().then(() => assert.deepEqual(shutdowns(), ['AAA'], 'the end of the job waits for the shutdown Ctrl-C started'));
   boots();
   await Promise.all([preparing, second]);
+  // A shutdown that fails is tried again, then reported.
+  states.AAA = 'Shutdown';
+  exec.calls.length = 0;
+  const hung = iosSimulator({ platform: 'darwin', device: 'iPhone 17', exec: async (cmd, args, o) => { const r = await exec(cmd, args, o); return args[1] === 'shutdown' ? { ...r, code: 124, timedOut: true } : r; } });
+  await hung.prepare();
+  await assert.rejects(hung.release!(), /shutdown` failed \(timed out\)/);
+  assert.deepEqual(shutdowns(), ['AAA', 'AAA']);
   exec.calls.length = 0;
   await running.release!();
   assert.deepEqual(shutdowns(), [], 'shut down once, and never a simulator someone else booted');
