@@ -226,6 +226,10 @@ async function machines(repoDir: string, [action, ...args]: string[], yes: boole
       return 0;
     case 'add': {
       const answers = readMachineAnswers(values);
+      if (dryRun && answers.watch) {
+        err('`gridbuild watch` claims issues on GitHub, so it has no dry run. Leave out --watch or --dry-run. Nothing was changed.');
+        return 2;
+      }
       if (!interactive && (!yes || !args.length)) {
         err(`No one is at the terminal to ask, so \`machines add\` needs:
   <name=address>...: each machine's SSH address, like studio=me@studio.local
@@ -248,7 +252,7 @@ Nothing was changed.`);
       const code = await firstBug({
         exec: run, screen, interactive, write: out, firstBug: answers.firstBug, watch: answers.watch,
         repo: (await readFleet()).repos.some((r) => r.toLowerCase() === repo?.toLowerCase()) ? repo : undefined,
-        allowedUsers: config?.approval.allowedUsers, canWatch: origin?.toLowerCase() === repo?.toLowerCase(),
+        watchLabel: !dryRun && origin?.toLowerCase() === repo?.toLowerCase() ? config?.watch.label : undefined,
         once: (issue) => fixOne(repoDir, dryRun, issue, usage), keepWatching: () => keepWatching(repoDir, dryRun, usage),
       });
       return code || (ready ? 0 : 1);

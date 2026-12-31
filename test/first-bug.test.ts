@@ -40,7 +40,7 @@ async function end(o: Partial<FirstBugOptions>, person?: { pick: number; yes: Re
   let rows: Row[] = [];
   const screen = { ...quietScreen(defaultAsk, write), ...(person && { one: async (r: Row[]) => { rows = r; return person.pick; }, confirm: async (q: string, yes: boolean) => { assert.equal(yes, false, 'Enter alone starts nothing'); return person.yes.test(q); } }) };
   const code = await firstBug({
-    exec: github([issue(3, 'Blank screen')]), screen, interactive: !!person, repo: 'octo/shop', canWatch: true, write,
+    exec: github([issue(3, 'Blank screen')]), screen, interactive: !!person, repo: 'octo/shop', watchLabel: 'fix-me', write,
     once: async (n) => { started.push(`once ${n}`); return 0; }, keepWatching: async () => { started.push('watch'); return 0; }, ...o,
   });
   return { code, started, rows, said: said.join('\n') };
@@ -52,14 +52,18 @@ test('first bug: nothing starts without a clear yes or a flag that names it', as
   assert.deepEqual((await end({ firstBug: '3', watch: true })).started, ['once 3', 'watch']);
   assert.deepEqual((await end({}, { pick: 0, yes: /Fix #3/ })).started, ['once 3']);
   assert.deepEqual((await end({}, { pick: 0, yes: /never/ })).started, []);
-  assert.deepEqual((await end({}, { pick: 1, yes: /Keep watching/ })).started, ['watch'], 'none for now');
-  assert.deepEqual((await end({ firstBug: 'none', canWatch: false }, { pick: 0, yes: /./ })).started, [], 'a fork can\'t be watched');
+  assert.deepEqual((await end({}, { pick: 1, yes: /Keep watching.*"fix-me"/ })).started, ['watch'], 'none for now');
+  assert.deepEqual((await end({ firstBug: 'none', watchLabel: undefined }, { pick: 0, yes: /./ })).started, [], 'a fork can\'t be watched');
 
   const stopped: string[] = [];
   assert.equal((await end({ firstBug: '3', watch: true, once: async () => 130, keepWatching: async () => { stopped.push('watch'); return 0; } })).code, 130);
   assert.deepEqual(stopped, [], 'Ctrl-C ends it');
 
-  const none = await end({ exec: github([]) }, { pick: 0, yes: /never/ });
+  const long = await end({ exec: github([issue(3, `Blank screen ${'x'.repeat(200)}`, { by: 'a'.repeat(39) })]) }, { pick: 1, yes: /never/ });
+  assert.ok(`› ${long.rows[0].text}  ${long.rows[0].note}`.length < 80 && long.rows[0].note!.startsWith('from outside'));
+
+  const none = await end({ exec: github([]) }, { pick: 0, yes: /./ });
+  assert.deepEqual(none.started, []);
   assert.match(none.said, /No open issue in octo\/shop looks like a bug[\s\S]*gridbuild watch/);
   assert.match((await end({ exec: fakeExec(() => ({ code: 1 })) }, { pick: 0, yes: /never/ })).said, /Couldn't read the issues[\s\S]*gridbuild watch/);
   assert.equal((await end({ repo: undefined, firstBug: '3' })).code, 1);
