@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settleUsageCounts, setup, type Ask, type Item } from '../src/setup.ts';
+import { run } from '../src/exec.ts';
 import { telemetryEnabled } from '../src/telemetry.ts';
 import { fakeDevice, fakeExec, tempDir } from './fakes.ts';
 
@@ -127,6 +128,15 @@ test('init: on Linux, --platforms android is kept in a repo that has only an ios
     answers: { provider: 'claude', platforms: ['android'], androidRun: 'make android', install: [] },
   });
   assert.deepEqual(JSON.parse(readFileSync(join(repo, 'gridbuild.json'), 'utf8')).proof.android, { run: 'make android' });
+});
+
+test('init: Enter takes the default, and a terminal that closes is never a yes', async () => {
+  const ask = (input: string) => run(process.execPath, ['--input-type=module', '-e',
+    `import { terminalAsk } from ${JSON.stringify(new URL('../src/setup.ts', import.meta.url).href)};
+     const ask = terminalAsk(() => {});
+     for (const q of ['one', 'two']) await ask.confirm(q, true).then((a) => console.log(q, a), (e) => console.log(q, e.message));
+     process.exit();`], { input, timeoutMs: 20_000 });
+  assert.match((await ask('\n')).stdout, /one true[\s\S]*two The terminal closed before you answered/);
 });
 
 test('init: usage counts stay on without a flag, and --no-telemetry keeps them off on this machine', () => {

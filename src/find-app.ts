@@ -7,6 +7,7 @@ import { basename, dirname, join, normalize } from 'node:path';
 import { agentEnv } from './config.ts';
 import { androidSdkDir } from './devices/android.ts';
 import { usefulEnd, type Exec } from './exec.ts';
+import { installPackages } from './packages.ts';
 import { createDetachedWorktree, removeDetachedWorktree } from './worktree.ts';
 
 type Platform = 'ios' | 'android';
@@ -16,6 +17,8 @@ export interface FoundApp {
   name: string;
   /** Builds, installs and opens it, from the repo's root. */
   run: string;
+  /** What the device calls it, when that is known before a build. */
+  id?: string;
 }
 
 export interface Found {
@@ -195,6 +198,7 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
         apps.push({
           name: `${dir === '.' ? '' : `${dir}/`}${v.module.slice(1)}:${v.variant}`,
           likely: basename(v.module.replaceAll(':', '/')) === 'app',
+          id: v.id,
           run: [
             'export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"',
             `(${dir === '.' ? '' : `cd ${quote(dir)} && `}ANDROID_SERIAL="$GRIDBUILD_DEVICE_ID" ./gradlew -q ${quote(task)})`,
@@ -205,7 +209,7 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
       }
     }
     apps.sort((a, b) => Number(b.likely) - Number(a.likely));
-    return { apps: apps.map(({ name, run }) => ({ name, run })), problem: problems.join('\n') || undefined };
+    return { apps: apps.map(({ name, run, id }) => ({ name, run, id })), problem: problems.join('\n') || undefined };
   }
 
   /** Only Gradle knows a project's variants: they can come from plugins and other files. It builds nothing, and runs in a checkout of its own because it leaves files behind. */
@@ -213,12 +217,14 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
     const tmp = await mkdtemp(join(tmpdir(), 'gridbuild-gradle-'));
     const checkout = join(tmp, 'app');
     try {
-      try { await createDetachedWorktree(exec, { repoDir, path: checkout, commit: 'HEAD' }); } catch (err) { return { variants: [], problem: (err as Error).message }; }
+      try { await createDetachedWorktree(exec, { repoDir, path: checkout, commit: 'HEAD', noHooks: true }); } catch (err) { return { variants: [], problem: (err as Error).message }; }
       // A React Native project's Gradle files come partly from its packages.
-      for (const at of manifests.keys()) {
-        const packages = join(repoDir, at, 'node_modules');
-        if (inside(dir, at) && existsSync(packages)) await symlink(packages, join(checkout, at, 'node_modules')).catch(() => {});
-      }
+      const installed = [...manifests.keys()].filter((at) => inside(dir, at) && existsSync(join(repoDir, at, 'node_modules')));
+      for (const at of installed) await symlink(join(repoDir, at, 'node_modules'), join(checkout, at, 'node_modules')).catch(() => {});
+      // Never through one of those links: that would change the packages in the repo itself.
+      const noPackages = isReactNative(dir) && !installed.length
+        ? await installPackages({ config: { stateDir: tmp, agent: { env: [] }, proof: { buildMinutes: 15 } }, exec, activity: { log: async () => {} } }, { task: 'setup', dir: checkout })
+        : undefined;
       const script = join(tmp, 'apps.gradle');
       await writeFile(script, `allprojects { p ->
   p.pluginManager.withPlugin('com.android.application') {
@@ -233,8 +239,9 @@ export async function appFinder(o: { exec: Exec; repoDir: string; write?: (line:
       const r = await exec('./gradlew', ['-q', '-I', script, '-Dorg.gradle.configuration-cache=false', '-Dorg.gradle.unsafe.configuration-cache=false', '-Dorg.gradle.configureondemand=false', 'help'], {
         cwd: join(checkout, dir), timeoutMs: 15 * 60_000, env: { ...agentEnv([], process.env, tmp), ...(sdk ? { ANDROID_HOME: sdk } : {}) }, cleanEnv: true,
       });
-      const variants = [...r.stdout.matchAll(/^GRIDBUILD-APP (\S+) (\S+) (true|false) (\S+)$/gm)].map(([, module, variant, debuggable, id]) => ({ module, variant, debuggable: debuggable === 'true', id }));
-      return { variants, problem: variants.length ? undefined : r.code === 0 ? undefined : r.timedOut ? 'it took more than 15 minutes' : usefulEnd(r.stdout + r.stderr) };
+      const variants = [...r.stdout.matchAll(/^GRIDBUILD-APP (\S+) (\S+) (true|false) ([\w.]+)$/gm)].map(([, module, variant, debuggable, id]) => ({ module, variant, debuggable: debuggable === 'true', id }));
+      const why = r.code === 0 ? '' : r.timedOut ? 'it took more than 15 minutes' : usefulEnd(r.stdout + r.stderr);
+      return { variants, problem: variants.length ? undefined : [noPackages?.replace('; see packages.log', ''), why].filter(Boolean).join('\n') || undefined };
     } finally {
       await removeDetachedWorktree(exec, repoDir, checkout).catch(() => {});
       await rm(tmp, { recursive: true, force: true });

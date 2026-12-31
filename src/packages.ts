@@ -39,7 +39,7 @@ const STAMP = '.gridbuild-installed';
  * Call it on a checkout with no uncommitted work. Returns what went wrong, if anything.
  */
 export async function installPackages(
-  d: { config: Config; exec: Exec; activity: Activity },
+  d: { config: Pick<Config, 'stateDir'> & { agent: Pick<Config['agent'], 'env'>; proof: Pick<Config['proof'], 'buildMinutes'> }; exec: Exec; activity: Activity },
   o: { task: string; dir: string },
 ): Promise<string | undefined> {
   const listed = await d.exec('git', ['ls-files', '-s', '-z', '--', ...[...LOCKFILES.map(([f]) => f), ...SETTINGS].map((f) => `:(glob)**/${f}`)], { cwd: o.dir, timeoutMs: 60_000 });

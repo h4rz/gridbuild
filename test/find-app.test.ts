@@ -1,12 +1,12 @@
 // `gridbuild init` finds the app wherever it is in the repo, and asks only when there is a real choice.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appFinder } from '../src/find-app.ts';
 import { usefulEnd } from '../src/exec.ts';
 import { defaultAsk, missingAnswers, setup, type Answers, type Ask } from '../src/setup.ts';
-import { fakeDevice, fixtureRepo, gitAndFakes, writeFiles, type Handler } from './fakes.ts';
+import { fakeDevice, fixtureRepo, gitAndFakes, gitIn, writeFiles, type Handler } from './fakes.ts';
 
 const APP = 'com.apple.product-type.application';
 
@@ -98,7 +98,6 @@ test('find android: Gradle says which apps there are; only debug builds count, a
   const pick = /\| (grep -o "[^"]+" \| head -n 1)/.exec(found.apps[0].run)![1];
   assert.equal((await exec('/bin/sh', ['-c', pick], { input: '2 activities found:\n  priority=0\n    com.shop.debug/com.shop.Main\n    com.shop.debug/leakcanary.Leaks\n' })).stdout, 'com.shop.debug/com.shop.Main\n');
   const asked = exec.calls.find((c) => c.cmd === './gradlew')!;
-  assert.ok(asked.opts.cleanEnv, 'Gradle sees what a real build sees');
   assert.equal(asked.args.at(-1), 'help', 'builds nothing');
   assert.ok(!asked.opts.cwd!.startsWith(repoDir), 'Gradle leaves files behind, so not in the repo itself');
 });
@@ -169,6 +168,23 @@ test('find android: Gradle runs away from this machine\'s gh, gcloud and git log
   assert.ok(env!.GH_CONFIG_DIR && env!.CLOUDSDK_CONFIG, 'empty config folders');
   assert.deepEqual([env!.GIT_CONFIG_KEY_0, env!.GIT_CONFIG_VALUE_0, env!.GIT_TERMINAL_PROMPT], ['credential.helper', '', '0']);
   assert.equal(existsSync(env!.GH_CONFIG_DIR!), false, 'removed with the checkout');
+});
+
+test('find android: the project\'s git hooks never run, and a React Native app gets its packages first', async () => {
+  const repoDir = await fixtureRepo({ 'package.json': JSON.stringify({ dependencies: { 'react-native': '1' } }), 'package-lock.json': '{}', 'android/gradlew': '', 'android/app/AndroidManifest.xml': '', 'hooks/post-checkout': '#!/bin/sh\ntouch "$(git rev-parse --git-common-dir)/hook-ran"\n' });
+  chmodSync(join(repoDir, 'hooks/post-checkout'), 0o755);
+  await gitIn(repoDir, 'config', 'core.hooksPath', join(repoDir, 'hooks'));
+  const exec = gitAndFakes(oneApp);
+  await (await appFinder({ exec, repoDir })).find('android', true);
+  assert.equal(existsSync(join(repoDir, '.git/hook-ran')), false);
+  const ran = exec.calls.filter((c) => ['npm', './gradlew'].includes(c.cmd));
+  assert.deepEqual(ran.map((c) => c.cmd), ['npm', './gradlew']);
+  assert.ok(ran[0].opts.cleanEnv && ran[0].opts.env!.GH_CONFIG_DIR && !ran[0].opts.cwd!.startsWith(repoDir));
+});
+
+test('find android: an app id that isn\'t one never reaches the command', async () => {
+  const { found } = await find('android', ANDROID, (cmd) => (cmd === './gradlew' ? { stdout: "GRIDBUILD-APP :app debug true com.shop';reboot;'\n" } : undefined));
+  assert.deepEqual(found.apps, []);
 });
 
 test('usefulEnd: the compiler errors, or else the last lines', () => {

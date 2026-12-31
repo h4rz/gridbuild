@@ -173,12 +173,14 @@ export function terminalAsk(write: (line: string) => void): Ask {
   let ended = false;
   let pausing = false;
   const queue: string[] = [];
-  let waiting: ((line: string) => void) | undefined;
+  let waiting: { answer: (line: string) => void; stop: (err: Error) => void } | undefined;
+  // Enter takes the default. A closed terminal is no answer at all, least of all a yes.
+  const noAnswer = () => new ConfigError('The terminal closed before you answered, so init stopped.');
   const deliver = (line: string) => {
     if (!waiting) return void queue.push(line);
     const w = waiting;
     waiting = undefined;
-    w(line);
+    w.answer(line);
   };
   const open = () => {
     if (rl || ended) return;
@@ -189,7 +191,7 @@ export function terminalAsk(write: (line: string) => void): Ask {
       rl = undefined;
       if (!pausing) {
         ended = true;
-        if (waiting) deliver('');
+        waiting?.stop(noAnswer());
       }
       pausing = false;
     });
@@ -200,9 +202,9 @@ export function terminalAsk(write: (line: string) => void): Ask {
     if (queue.length) return Promise.resolve(queue.shift()!);
     if (ended) {
       process.stdout.write('\n');
-      return Promise.resolve('');
+      return Promise.reject(noAnswer());
     }
-    return new Promise<string>((resolve) => { waiting = resolve; });
+    return new Promise<string>((answer, stop) => { waiting = { answer, stop }; });
   };
   return {
     async choose(q, options, picked) {
@@ -398,11 +400,12 @@ export async function setup(o: SetupOptions): Promise<boolean> {
 
   // Which app, and how to build it.
   const run = { ios: a.iosRun, android: a.androidRun };
+  const ids: { ios?: string; android?: string } = {};
   const todo: string[] = [];
   for (const p of ['ios', 'android'] as const) {
     if (existing || run[p] || !(p === 'ios' ? ios : android)) continue;
     const mayRunGradle = p === 'android' && finder.needsGradle
-      && (a.tryBuild || await ask.confirm(`\nLet Gradle run now? ${GRADLE_RUNS_CODE[0].toUpperCase()}${GRADLE_RUNS_CODE.slice(1)}. It builds nothing, but can download what they need.`, true));
+      && (a.tryBuild || await ask.confirm(`\nLet Gradle run now? ${GRADLE_RUNS_CODE[0].toUpperCase()}${GRADLE_RUNS_CODE.slice(1)}. It builds nothing, but can download the packages they need.`, true));
     ask.pause?.(); // so Ctrl-C stops Gradle too
     const found = await finder.find(p, mayRunGradle);
     const wanted = p === 'ios' ? a.iosApp : a.androidApp;
@@ -412,6 +415,7 @@ export async function setup(o: SetupOptions): Promise<boolean> {
       : found.apps[0];
     if (app) {
       run[p] = app.run;
+      ids[p] = app.id;
       write(`\n${name} app: ${app.name}`);
       continue;
     }
@@ -486,7 +490,7 @@ export async function setup(o: SetupOptions): Promise<boolean> {
     const question = `\nBuild the app now, to see that it opens? It starts ${toTry.map((d) => `the ${d.name}`).join(' and ')} and can take many minutes.`;
     if (a.tryBuild ?? (!existing && await ask.confirm(question, true))) {
       ask.pause?.();
-      const tried = await tryBuilds({ config, exec, devices: toTry, write });
+      const tried = await tryBuilds({ config, exec, devices: toTry, ids, write });
       proven = tried.every((t) => t.result === 'opened');
       if (tried.some((t) => t.result === 'failed')) {
         write(existing

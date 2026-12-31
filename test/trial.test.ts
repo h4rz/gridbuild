@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { run } from '../src/exec.ts';
+import { appFinder } from '../src/find-app.ts';
 import { defaultAsk, setup, type Answers } from '../src/setup.ts';
 import { defaultStateDir, repoIdentity } from '../src/config.ts';
 import { fakeDevice, fixtureRepo, gitAndFakes, tempDir } from './fakes.ts';
@@ -58,6 +59,27 @@ test('trial: a command that succeeds is not enough: the app has to be seen open'
   assert.equal(r.ready, false);
   assert.equal(r.config, undefined);
   assert.doesNotMatch(r.said, /works/);
+});
+
+test('trial: another app open on the device does not pass for the one that was built', async () => {
+  const repoDir = await fixtureRepo({ gradlew: '', 'app/AndroidManifest.xml': '' });
+  const home = process.env.HOME;
+  process.env.HOME = tempDir();
+  try {
+    const lines: string[] = [];
+    const exec = gitAndFakes((cmd) => ({ stdout: cmd === './gradlew' ? 'GRIDBUILD-APP :app debug true com.shop\n' : '1.0.0' }));
+    const finder = await appFinder({ exec, repoDir });
+    const [app] = (await finder.find('android', true)).apps;
+    app.run = 'true';
+    const ready = await setup({
+      repoDir, exec, finder, terminal: async () => 0, ask: defaultAsk, interactive: false, write: (l) => lines.push(l), platform: 'linux', env: {},
+      devices: [{ ...fakeDevice('android'), frontApp: async () => 'com.android.settings' }], answers: { provider: 'claude', platforms: ['android'], install: [], tryBuild: true },
+    });
+    assert.equal(ready, false);
+    assert.match(lines.join('\n'), /com\.android\.settings is open, not com\.shop/);
+  } finally {
+    process.env.HOME = home;
+  }
 });
 
 test('trial: with no device the settings are written, but nothing is called working', async () => {
