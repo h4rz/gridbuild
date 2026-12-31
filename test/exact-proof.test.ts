@@ -138,8 +138,11 @@ test('exact proof: a commit that appears after the tests and videos is never pus
   assert.deepEqual(t.pushed, ['Sneaked in']);
 });
 
-test('exact proof: a fix committed on another branch is never published as the task\'s own', async () => {
-  const t = await setup({ fix: (_n, job) => { execFileSync('git', ['checkout', '-q', '-b', 'elsewhere'], { cwd: job.cwd }); } });
+for (const [what, o] of Object.entries({
+  'a fix committed on another branch': { fix: (_n: number, job: AgentJob) => { execFileSync('git', ['checkout', '-q', '-b', 'elsewhere'], { cwd: job.cwd }); } },
+  'a fix that was not checked out while it was filmed': { test: 'git checkout -q --detach HEAD~1' },
+})) test(`exact proof: ${what} is never published`, async () => {
+  const t = await setup(o);
   assert.equal(await t.once(), undefined);
   assert.deepEqual(t.pushed, []);
   assert.match((await t.item()).error ?? '', /is not at the commit that was tested/);

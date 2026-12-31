@@ -176,9 +176,9 @@ export async function head(exec: Exec, dir: string): Promise<string> {
   return git(exec, dir, ['rev-parse', 'HEAD']);
 }
 
-/** The commit a push of `branch` would publish, whatever is checked out. */
-export async function branchHead(exec: Exec, dir: string, branch: string): Promise<string> {
-  return git(exec, dir, ['rev-parse', '--verify', `refs/heads/${branch}`]);
+/** Whether `commit` is both what is checked out in `dir`, so what was tested and filmed there, and what a push of `branch` publishes. */
+export async function isAt(exec: Exec, dir: string, branch: string, commit: string | undefined): Promise<boolean> {
+  return (await head(exec, dir)) === commit && (await git(exec, dir, ['rev-parse', '--verify', `refs/heads/${branch}`])) === commit;
 }
 
 /** Commits the code changes. */

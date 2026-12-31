@@ -22,7 +22,7 @@ import { installPackages } from './packages.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
-import { baseCommit, branchHead, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
+import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
 
 export interface RunnerDeps {
   config: Config;
@@ -594,7 +594,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
 
     // Again after a stop too: git refuses when someone added commits on GitHub since, which nobody here tested or filmed.
     if (!finished('pr-opened')) {
-      if ((await branchHead(exec, wt.path, wt.branch)) !== p.fix) throw new Error(`${wt.branch} is not at the commit that was tested and filmed (${p.fix?.slice(0, 12)}), so it was not published. Run \`gridbuild once ${task.id}\` again to test and film the new commits.`);
+      if (!(await isAt(exec, wt.path, wt.branch, p.fix))) throw new Error(`${wt.branch} is not at the commit that was tested and filmed (${p.fix?.slice(0, 12)}), so it was not published. Run \`gridbuild once ${task.id}\` again to test and film the new commits.`);
       await d.host.push({ branch: wt.branch, worktree: wt.path });
       await save('pushed');
       await activity.log('branch.pushed', { task: task.id, branch: wt.branch, dryRun: d.dryRun || undefined });
