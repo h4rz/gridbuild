@@ -14,7 +14,7 @@ import { needsActions } from '../src/needs/needs.ts';
 import { PAGE } from '../src/needs/page.ts';
 import { serveNeeds } from '../src/needs/server.ts';
 import { fileActivity } from '../src/activity.ts';
-import { fileQueue } from '../src/queue.ts';
+import { fileQueue, lockStateDir } from '../src/queue.ts';
 import { writeState } from '../src/state-file.ts';
 import { fakeExec, tempDir } from './fakes.ts';
 import { pretendMac } from './pretend-mac.ts';
@@ -186,6 +186,18 @@ test('needs you: an app that can\'t be tried here says why, and its job may go o
   await t.queue.claim('github-42', true);
   await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
   assert.match((await t.actions.skip({ id: (await t.list()).needs[0].id }) as { next: string }).next, /gridbuild once 42 --dry-run/);
+});
+
+test('needs you: a task from a file goes on only when you run it, and the page says so', async () => {
+  const t = await project();
+  await t.queue.add({ id: 'file-blank', source: 'file', ref: '/blank.md', title: 'x', body: '' });
+  await t.queue.claim('file-blank');
+  await t.queue.awaitKey('file-blank', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
+  const { id } = (await t.list()).needs.find((n) => n.at?.task === 'file-blank')!;
+  const lock = lockStateDir(t.stateDir);
+  const { next } = (await t.actions.skip({ id })) as { next: string };
+  lock.release();
+  assert.match(next, /gridbuild once file-blank`, once the Gridbuild that runs now has stopped/);
 });
 
 test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {

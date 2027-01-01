@@ -75,6 +75,8 @@ export function needsActions(o: NeedsOptions): Actions {
     if (!item || item.state === 'done' || item.state === 'claimed') return undefined;
     const again = `gridbuild once ${item.task.source === 'github' ? item.task.ref : task}`;
     if (item.dryRun) return `It was a dry run, so go on with \`${again} --dry-run\`.`;
+    // `watch` goes on with issues only.
+    if (item.task.source !== 'github') return `Go on with \`${again}\`${workedBy(stateDir) !== undefined ? ', once the Gridbuild that runs now has stopped' : ''}.`;
     return workedBy(stateDir) !== undefined ? undefined : `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.`;
   };
   const soon = <T>(p: Promise<T>, otherwise: T) => Promise.race([p, new Promise<T>((done) => { setTimeout(() => done(otherwise), 1500).unref(); })]);

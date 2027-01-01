@@ -16,8 +16,7 @@ import { keyMessage, resumeJobs, type Need } from './needs/jobs.ts';
 import { needsActions } from './needs/needs.ts';
 import { serveNeeds } from './needs/server.ts';
 import { isMac } from './platform.ts';
-import { makeReady } from './trial.ts';
-import { missingAppSettings } from './doctor.ts';
+import { makeReady, missingFromJobs } from './trial.ts';
 import { approve, isWaiting, requestApproval } from './approval.ts';
 import { checkChange, checkErrorJson, checkExitCode, checkJson, findTarget, formatCheck } from './check.ts';
 import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig, type Config } from './config.ts';
@@ -366,7 +365,7 @@ async function secret(repoDir: string, [action = 'list', ...names]: string[], o:
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !o.yes;
   if (!interactive && !o.file) { err('No one is at the terminal to paste a key. Give a settings file: --keys-file <file>. Nothing was changed.'); return 2; }
   const config = names.length ? undefined : await loadConfig(repoDir);
-  const wanted = config ? (await missingAppSettings(run, repoDir, config)).filter((n) => KEY_NAME.test(n) && !savedKeys(repo).includes(n)) : names;
+  const wanted = config ? (await missingFromJobs(run, config)).filter((n) => KEY_NAME.test(n) && !savedKeys(repo).includes(n)) : names;
   if (!wanted.length) { out('This app\'s builds miss no key Gridbuild can tell of. To add or change one, name it: gridbuild secret add EXPO_PUBLIC_MAPS_KEY'); return 0; }
   const left = await sendAppKeys({
     screen: interactive ? terminalScreen(out) : quietScreen(defaultAsk, out), interactive, write: out, repo, file: o.file, dir: process.cwd(),
