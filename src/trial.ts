@@ -5,12 +5,13 @@ import { basename, join } from 'node:path';
 import { fileActivity } from './activity.ts';
 import { isReady, keysRepo, notTried, readiness, readKeys, startedTrying, tried as triedWith, type JobKeys } from './app-keys.ts';
 import type { Config } from './config.ts';
+import { missingAppSettings } from './doctor.ts';
 import { firstLine, usefulEnd, type Exec } from './exec.ts';
 import { opensAndroidApp } from './find-app.ts';
 import { checkRepo } from './github.ts';
 import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
-import { dropKeyed, hasKeys, keyedCheckout } from './proof/keyed.ts';
+import { dropKeyed, hasKeys, keyedCheckout, keyItNames } from './proof/keyed.ts';
 import { lockStateDir } from './queue.ts';
 import { redact } from './redact.ts';
 import type { Activity, DeviceProvider } from './types.ts';
@@ -23,6 +24,8 @@ export interface Tried {
   /** `opened`: seen open on the device. `not tried`: something other than the app stopped it, such as no device. */
   result: 'opened' | 'failed' | 'not tried';
   detail: string;
+  /** The key its build stopped for. */
+  needs?: string;
 }
 
 /** Tries `proof.<platform>.run` on each device, one device at a time. */
@@ -98,7 +101,8 @@ export async function tryBuilds(o: {
       const e = err as Error;
       const output = e instanceof BuildFailed ? e.output : '';
       const hint = await whatToChange(output, platform);
-      return { platform, result: 'failed', detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
+      const needs = keyItNames(o.keys, output).key?.name;
+      return { platform, result: 'failed', ...(needs ? { needs } : {}), detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
     } finally {
       await device.release?.();
     }
@@ -131,7 +135,8 @@ const TRY_AGAIN_MS = 6 * 3600_000;
 export async function makeReady(o: { config: Config; exec: Exec; devices: DeviceProvider[]; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean }): Promise<string | undefined> {
   const repo = await keysRepo(o.exec, o.config.repoDir);
   if (!repo || isReady(repo)) return undefined;
-  return (await openWithKeys({ ...o, repo })).why;
+  const { why } = await openWithKeys({ ...o, repo });
+  return why ?? (isReady(repo) ? undefined : `the keys of ${repo} changed while it was opened here, so it has to open again`);
 }
 
 /** The same, telling how each device went. */
@@ -145,11 +150,11 @@ export async function openWithKeys(o: { config: Config; exec: Exec; devices: Dev
   await startedTrying(repo);
   await o.activity?.log('app.opening', { repo, note: 'once with its keys, before its first job. This can take minutes' });
   try {
-    const all = await tryBuilds({ ...o, write: o.write ?? (() => {}), keys: { repo, repoDir: o.config.repoDir, values, names: [], skipped: [] } });
+    const all = await tryBuilds({ ...o, write: o.write ?? (() => {}), keys: { repo, repoDir: o.config.repoDir, values, names: await missingAppSettings(o.exec, o.config.repoDir, o.config), skipped: [] } });
     const failed = all.find((t) => t.result === 'failed');
     if (failed) {
       const why = firstLine(failed.detail);
-      await triedWith(repo, began, why);
+      await triedWith(repo, began, why, all.find((t) => t.needs)?.needs);
       return { why: `${repo} didn't open here with its keys: ${why}`, tried: all };
     }
     if (all.some((t) => t.result === 'opened')) { await triedWith(repo, began); await o.activity?.log('app.opened', { repo }); return { tried: all }; }

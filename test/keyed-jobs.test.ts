@@ -16,6 +16,7 @@ import { requestSkip } from '../src/needs/jobs.ts';
 import { keyedEnv } from '../src/proof/keyed.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
+import { makeReady } from '../src/trial.ts';
 import type { AgentJob, Source, Task } from '../src/types.ts';
 import { pretendMac } from './pretend-mac.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
@@ -32,7 +33,7 @@ type Act = (job: AgentJob, step: 'fix' | 'film') => Promise<object | void> | obj
 
 async function setup(act: Act, o: { writers?: boolean; run?: string; source?: string } = {}) {
   process.env.HOME = tempDir('gridbuild-home-');
-  const repo = await fixtureRepo({ 'app.ts': `start(process.env.${KEY});\n`, '.gitignore': 'out/\n' });
+  const repo = await fixtureRepo({ 'app.ts': o.source ?? `start(process.env.${KEY});\n`, '.gitignore': 'out/\n' });
   await gitIn(repo, 'remote', 'add', 'origin', `https://github.com/${REPO}.git`);
   await gitIn(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   const state = tempDir();
@@ -222,4 +223,35 @@ test('keys: the xcodebuild of a build with keys never finds itself, whatever com
   const r = await run('/bin/sh', ['-c', 'xcodebuild -version'], { env: { ...env, PATH: `${app}/node_modules/.bin:${env.PATH}` }, timeoutMs: 60_000 });
   assert.equal(r.timedOut, false);
   assert.match(readFileSync(join(script, 'xcodebuild'), 'utf8'), /exec \/usr\/bin\/xcodebuild -derivedDataPath/);
+});
+
+test('keys: an app that needs two is asked for each, and can go on without the second', async () => {
+  const second = 'EXPO_PUBLIC_MAPS_KEY';
+  const need = (n: string) => `if test -z "$${n}"; then echo "Set ${n}"; exit 1; fi`;
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' }); }, { run: `${need(KEY)}; ${need(second)}`, source: `start(process.env.${KEY}, process.env.${second});\n` });
+  const waitsFor = async () => (await t.deps.queue.list())[0].needsKey?.name;
+  await runOnce(t.deps, '42');
+  assert.equal(await waitsFor(), KEY);
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await assert.rejects(runOnce(t.deps, '42'));
+  assert.equal(await waitsFor(), second);
+  await requestSkip(t.state, 'github-42');
+  await runOnce(t.deps, '42');
+  assert.deepEqual(savedKeys(REPO), [KEY], 'the one that is fine stays');
+  assert.match(t.opened[0].body, /NOT CHECKED/);
+  assert.match(t.opened[0].body, /a key for this screen was missing/);
+});
+
+test('keys: one changed while the app was opening isn\'t taken for one that works', async () => {
+  const t = await setup(() => undefined);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  let changed = false;
+  const ios = { ...t.deps.devices[0], frontApp: async () => {
+    if (!changed) { changed = true; await new Promise((r) => setTimeout(r, 5)); await keepKeys(t.deps.exec, REPO, { [KEY]: 'made-up-new-key' }); }
+    return 'com.shop';
+  } };
+  assert.match((await makeReady({ ...t.deps, devices: [ios] }))!, /changed while it was opened/);
+  assert.equal(isReady(REPO), false);
+  assert.equal(await makeReady({ ...t.deps, devices: [ios] }), undefined);
 });

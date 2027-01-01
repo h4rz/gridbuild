@@ -1,6 +1,7 @@
 // Builds that need the app's keys. Gridbuild does them itself, in a folder the AI engineer's processes can't open
 // (see agent/fence.ts), and hands back what the build printed without the keys. The AI engineer's own worktree
 // never gets a build with keys in it. Packages are installed and tests run without the keys.
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join, sep } from 'node:path';
@@ -35,7 +36,8 @@ export function canAsk(keys: JobKeys, name: string): { ok: boolean; why: string 
   return keys.skipped.includes(name) ? { ok: false, why: 'a key for this screen was missing' } : { ok: true, why: '' };
 }
 
-const folder = (config: Config, task: string) => join(keyedDir(), basename(config.stateDir), task);
+/** By the whole path: two projects can each have a state folder with the same name. */
+const folder = (config: Config, task: string) => join(keyedDir(), `${basename(config.stateDir)}-${createHash('sha256').update(config.stateDir).digest('hex').slice(0, 8)}`, task);
 
 /** The task's closed checkout, at `commit`. It is kept between builds, so each one only redoes what changed. */
 export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec'>, task: string, commit: string, fresh = false): Promise<string> {
@@ -204,8 +206,10 @@ export async function refuseKeyInCommits(exec: Exec, worktree: string, base: str
   if (hideKeys(r.stdout) !== r.stdout) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }
 
-/** For a build that stopped: the key it says is missing, when a person can still add it. */
-export function keyItNames(keys: JobKeys | undefined, output: string): KeyNeeded | undefined {
-  const name = keys?.names.find((n) => !keys.values[n] && canAsk(keys, n).ok && new RegExp(`\\b${n}\\b`).test(output));
-  return name ? { repo: keys!.repo, repoDir: keys!.repoDir, name, why: 'The app didn\'t build without it.', wrong: false } : undefined;
+/** For a build that stopped: the key it says is missing when a person can still add it, or else why it goes on without. */
+export function keyItNames(keys: JobKeys | undefined, output: string): { key?: KeyNeeded; why?: string } {
+  const named = keys?.names.filter((n) => !keys.values[n] && new RegExp(`\\b${n}\\b`).test(output)) ?? [];
+  const name = named.find((n) => canAsk(keys!, n).ok);
+  if (name) return { key: { repo: keys!.repo, repoDir: keys!.repoDir, name, why: 'The app didn\'t build without it.', wrong: false } };
+  return named.length ? { why: canAsk(keys!, named[0]).why } : {};
 }

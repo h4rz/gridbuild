@@ -17,7 +17,7 @@ button[disabled]{opacity:.55;cursor:default}
 .row b,.row span{display:block}.row i{font-style:normal;color:var(--brand);font-weight:600;font-size:14px}.row:hover i{text-decoration:underline}
 .main{background:var(--brand);color:var(--on);font-weight:600;padding:11px;width:100%}.side{color:var(--dim);font-size:14px;width:100%}
 .end{margin-top:auto;display:grid;gap:10px;padding-top:8px}
-label{display:grid;gap:8px}input{font:inherit;width:100%;height:46px;border:1.5px solid var(--brand);border-radius:10px;padding:0 12px;background:transparent;color:inherit}.bad input{border-color:var(--bad)}
+fieldset{margin:0;border:0;min-width:0}legend{float:left;width:100%;padding:0}legend+*{clear:both}.pick{display:flex;align-items:center;gap:10px;min-height:44px}input[type=checkbox]{margin:0;width:20px;height:20px;flex:none;accent-color:var(--brand)}input:not([type=checkbox]){font:inherit;width:100%;height:46px;border:1.5px solid var(--brand);border-radius:10px;padding:0 12px;background:transparent;color:inherit}.bad input{border-color:var(--bad)}
 .box{background:color-mix(in srgb,var(--fg) 8%,transparent);border-radius:10px;padding:12px 14px;font-size:14px}
 pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 system-ui,sans-serif;max-height:50vh;overflow:auto}
 ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid-template-columns:24px 1fr}li .dim{display:block}
@@ -76,31 +76,30 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
     if (n.key.saved) return live(n, goesTo);
     return n.key.wrong ? wrong(n, goesTo, n.key.why) : key(n, goesTo);
   };
-  const names = (all) => all.length < 2 ? all[0] : all.slice(0, -1).join(', ') + ' and ' + all.at(-1);
-
   const form = (n, goesTo, label) => {
     const said = h('p', { class: 'no', role: 'alert' });
     const input = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': n.key.name, placeholder: 'Paste it here', required: true });
     const save = h('button', { class: 'main' }, label);
     const field = h('div', {}, input);
+    const [self, ...others] = goesTo[n.id] || ['this Mac'];
+    const picks = others.map((name) => h('input', { type: 'checkbox', value: name }));
+    const where = h('fieldset', { class: 'box' }, h('legend', { class: 'dim' }, 'Goes to'), h('p', {}, self), picks.map((p) => h('label', { class: 'pick' }, p, 'Also to ' + p.value)), h('p', {}, h('b', {}, 'Stored '), 'encrypted, hidden from logs'));
     return h('form', { class: 'end', onsubmit: (e) => {
       e.preventDefault();
       const value = input.value;
       if (!value.trim()) return;
       save.disabled = true; save.textContent = 'Saving…'; said.textContent = '';
-      ask('save', { id: n.id, value }).then(() => { input.value = ''; live(n, goesTo); }, (err) => { if (!err) return; input.value = ''; save.disabled = false; save.textContent = label; field.className = 'bad'; said.textContent = err.message; input.focus(); });
-    } }, field, said, save, go('Skip this', () => skip(n, goesTo), 'side'));
+      ask('save', { id: n.id, value, machines: picks.filter((p) => p.checked).map((p) => p.value) }).then(() => { input.value = ''; live(n, goesTo); }, (err) => { if (!err) return; input.value = ''; save.disabled = false; save.textContent = label; field.className = 'bad'; said.textContent = err.message; input.focus(); });
+    } }, where, h('p', { class: 'dim' }, 'Use a test key. The app\\'s code can read it.'), field, said, save, go('Skip this', () => skip(n, goesTo), 'side'));
   };
   const key = (n, goesTo) => {
-    show(n.where + ' needs a key', h('code', {}, n.key.name), h('p', { class: 'dim' }, n.key.why + ' ' + n.job + ' waits for it.'),
-      h('p', { class: 'box' }, h('b', {}, 'Goes to '), names(goesTo[n.id] || ['this Mac']), h('br'), h('b', {}, 'Stored '), 'encrypted, hidden from logs'),
-      h('p', { class: 'dim' }, 'Use a test key. The app\\'s code can read it.'), form(n, goesTo, 'Save and check'));
-    main.querySelector('input').focus();
+    show(n.where + ' needs a key', h('code', {}, n.key.name), h('p', { class: 'dim' }, n.key.why + ' ' + n.job + ' waits for it.'), form(n, goesTo, 'Save and check'));
+    main.querySelector('input[type=password]').focus();
   };
   const wrong = (n, goesTo, why) => {
     show('That key didn\\'t work', h('code', {}, n.key.name), h('p', {}, h('span', { class: 'no', 'aria-hidden': 'true' }, '✕ '), why),
       h('p', { class: 'dim' }, 'Check that you copied the whole key, and that it belongs to this app.'), form(n, goesTo, 'Try again'));
-    main.querySelector('input').focus();
+    main.querySelector('input[type=password]').focus();
   };
   const skip = (n, goesTo) => {
     show(n.job + ' will go on without it', h('p', {}, 'Gridbuild will finish the job, and the pull request will say:'),
@@ -118,6 +117,8 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
       const on = screen;
       const r = await ask('job', { id: n.id });
       if (on !== screen) return;
+      // It needs another key too, or the same one again.
+      if (r.need && r.need.id !== n.id) { const all = await ask('list'); const next = all.needs.find((x) => x.id === r.need.id); if (next) return openNeed(next, all.goesTo); }
       if (r.wrong) return wrong(r.need || n, goesTo, r.wrong);
       const marks = { ok: ['ok', '✓'], no: ['no', '✕'], wait: ['wait', '•'] };
       rows.replaceChildren(...r.steps.map((s) => h('li', {}, h('span', { class: marks[s.state][0], 'aria-hidden': 'true' }, marks[s.state][1]), h('span', {}, s.text, s.note && h('span', { class: 'dim' }, s.note)))));

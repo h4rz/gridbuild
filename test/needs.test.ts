@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { keepKeys, readiness, savedKeys, tried } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
+import { writeFleet } from '../src/fleet.ts';
 import { dueAlerts, openLink, showAlert } from '../src/needs/alert.ts';
 import { endedSignIn, jobNeeds, resumeJobs, type Need } from '../src/needs/jobs.ts';
 import { needsActions } from '../src/needs/needs.ts';
@@ -129,6 +130,19 @@ test('needs you: paste, save, a live check, and a clear word when the key is wro
   assert.equal((await job()).wrong, 'It says "Invalid API key".');
   const files = ['queue.json', 'activity.jsonl'].map((f) => readFileSync(join(t.stateDir, f), 'utf8')).join();
   assert.ok(!files.includes(GOOD) && !JSON.stringify(await t.list()).includes(GOOD));
+});
+
+test('needs you: another machine gets a key only when you ticked it', async () => {
+  const t = await project();
+  await writeFleet({ machines: [{ name: 'mini', ssh: 'me@mini.example' }, { name: 'studio', ssh: 'me@studio.example' }], thisMachine: 'mini', inCharge: 'mini', repos: ['octo/pocket-budget'], models: {}, limits: {} });
+  const { needs, goesTo } = await t.list();
+  const { id } = needs[0];
+  assert.deepEqual(goesTo[id], ['mini', 'studio']);
+  const steps = async () => ((await t.actions.job({ id })) as { steps: { text: string }[] }).steps.map((s) => s.text).join();
+  await t.actions.save({ id, value: GOOD });
+  assert.doesNotMatch(await steps(), /studio/);
+  await t.actions.save({ id, value: GOOD, machines: ['studio', 'nowhere'] });
+  assert.match(await steps(), /studio/);
 });
 
 test('needs you: going on without a key, and approving a plan, are left for the process that does the work', async () => {

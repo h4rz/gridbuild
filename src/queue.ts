@@ -136,7 +136,7 @@ export function fileQueue(stateDir: string): Queue {
 
     async awaitKey(id: string, key: KeyNeeded) {
       await change(id, (i) => {
-        Object.assign(i, { state: 'needs-key', needsKey: key, error: `waiting for a key: ${key.name}`, waitingSince: new Date().toISOString(), attempts: Math.max(0, i.attempts - 1) });
+        Object.assign(i, { state: 'needs-key', needsKey: key, error: `waiting for a key: ${key.name}`, waitingSince: new Date().toISOString(), attempts: i.state === 'claimed' ? Math.max(0, i.attempts - 1) : i.attempts });
         delete i.pid;
         delete i.claimedAt;
       });

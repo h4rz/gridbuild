@@ -2,7 +2,7 @@
 // keys or the builds made with them. Claude Code's own sandbox covers only its shell commands, not its file tools,
 // and neither its nor Codex's lets a command drive a simulator. So Gridbuild puts the same macOS sandbox around the
 // whole coding agent. Everything else stays as it was: this stops a peek, and is no wall against hostile code.
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { gridbuildHome, type Config } from '../config.ts';
@@ -12,6 +12,17 @@ import { isMac } from '../platform.ts';
 
 /** Builds with keys happen in here, and nowhere else. */
 export const keyedDir = () => join(gridbuildHome(), 'keyed');
+
+/** The settings files keys were taken from: they still have the same values in them. */
+const filesList = () => join(keysDir(), 'files.json');
+const closedFiles = (): string[] => (existsSync(filesList()) ? JSON.parse(readFileSync(filesList(), 'utf8')) as string[] : []);
+/** From now on the AI engineer can't open this file. `path` is the real one, not a link to it. */
+export function closeFile(path: string): void {
+  const files = closedFiles();
+  if (files.includes(path)) return;
+  mkdirSync(keysDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(filesList(), JSON.stringify([...files, path]), { mode: 0o600 });
+}
 
 const text = (path: string) => `"${path.replace(/[\\"]/g, '\\$&')}"`;
 const pattern = (path: string) => path.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
@@ -26,6 +37,7 @@ function profile(keyedApp = false): string {
   return [
     '(version 1)', '(allow default)',
     `(deny file-read* file-write* ${closed.map((dir) => `(subpath ${text(dir)})`).join(' ')})`,
+    ...closedFiles().map((file) => `(deny file-read* file-write* (literal ${text(file)}))`),
     // The built app, as a simulator keeps it.
     `(deny file-read* (regex #"^${pattern(`${home}/Library/Developer/CoreSimulator/Devices/`)}[^/]+/data/Containers/Bundle/"))`,
     // A development server hands out the app's code with the keys filled in.

@@ -445,7 +445,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (d.signal?.aborted) throw new Stopped();
       // The app didn't build on any platform: the after video would fail the same way, so stop before paying for a fix.
       const filming = d.devices.filter((x) => config.proof[x.platform] && !x.unsupported);
-      if (filming.length && !before.videos.length && filming.every((x) => before.buildFailed?.includes(x.platform))) {
+      // Told to go on without a key, it does, and the pull request says what wasn't checked.
+      if (!item.skippedKeys?.length && filming.length && !before.videos.length && filming.every((x) => before.buildFailed?.includes(x.platform))) {
         const reason = `The app did not build before the fix (${before.notChecked.join('; ')}). Fix the \`run\` command in gridbuild.json, then run \`gridbuild once ${task.id}\` again.`;
         await d.queue.needsAttention(task.id, reason);
         await activity.log('task.needs-attention', { task: task.id, reason });
@@ -730,6 +731,7 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (existing?.state === 'done') throw new Error(`Task ${task.id} is already done: ${existing.pr?.url}`);
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
   // Only a machine where the app opens with its keys takes its jobs.
+  await resumeJobs(d); // told to go on without a key, it may be ready already
   const notReady = await makeReady({ ...d, locked: true });
   await resumeJobs(d);
   const waits = (await d.queue.list()).find((i) => i.task.id === task.id && i.state === 'needs-key');

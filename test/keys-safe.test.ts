@@ -1,0 +1,79 @@
+// What must not go wrong with an app's keys: the wrong repo, a Keychain that stops answering, a file they came from.
+// Every key is made up, and the Keychain is a pretend one.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { closeFile, fenced } from '../src/agent/fence.ts';
+import { dropAllKeys, keepKeys, savedKeys } from '../src/app-keys.ts';
+import { run } from '../src/exec.ts';
+import { parseRemote } from '../src/github.ts';
+import { keychainFile } from '../src/keychain.ts';
+import { readKeysFile } from '../src/machines/app-keys.ts';
+import { hideKeys, hideValues } from '../src/redact.ts';
+import { fakeExec, tempDir, writeFiles } from './fakes.ts';
+import { pretendMac } from './pretend-mac.ts';
+
+Object.defineProperty(process, 'platform', { value: 'darwin' });
+
+const KEY = 'EXPO_PUBLIC_SHOP_KEY';
+const MAPS = 'EXPO_PUBLIC_MAPS_KEY';
+const REPO = 'octo/shop';
+
+test('keys: only a real GitHub address gets an app\'s keys', () => {
+  for (const url of ['git@github.com:demo/test.git', 'github.com:demo/test', 'git@github.com-work:demo/test.git', 'https://github.com/demo/test', 'https://x:y@github.com/demo/test.git/', 'ssh://git@github.com/demo/test.git', 'ssh://git@ssh.github.com:443/demo/test.git', 'https://www.github.com/demo/test\n']) {
+    assert.equal(parseRemote(url), 'demo/test', url);
+  }
+  for (const url of ['https://mirror.example/github.com/demo/test.git', 'https://notgithub.com/demo/test', 'https://github.com-evil.example/demo/test', 'git@github.com-evil.example:demo/test', 'https://github.com@evil.example/demo/test', 'git@evil.example:github.com/demo/test', '/tmp/github.com/demo/test.git']) {
+    assert.equal(parseRemote(url), undefined, url);
+  }
+});
+
+test('keys: they are hidden as hex, over two lines, and inside longer base64', () => {
+  const key = 'made-up-key-for-hiding-42';
+  hideValues([key]);
+  const hex = Buffer.from(key).toString('hex');
+  for (const text of [hex, hex.toUpperCase(), `${key.slice(0, 9)}\n    ${key.slice(9)}`, `${hex.slice(0, 20)}\r\n${hex.slice(20)}`]) assert.equal(hideKeys(`a ${text} b`), 'a [redacted] b');
+  for (const before of ['', 'K', 'KE', 'KEY=']) {
+    const left = hideKeys(Buffer.from(`${before}${key} and more`).toString('base64'));
+    assert.match(left, /\[redacted\]/);
+    assert.doesNotMatch(Buffer.from(left.replace('[redacted]', ''), 'base64').toString('latin1'), /made|hiding/);
+  }
+});
+
+test('keys: one the Keychain doesn\'t answer about is never forgotten, and a save that stops halfway leaves none behind', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const mac = pretendMac();
+  const exec = fakeExec((cmd, args, o) => mac.handle(cmd, args, o.input));
+  const keys = { [KEY]: 'made-up-good-key', [MAPS]: 'made-up-maps-key' };
+  const inKeychain = () => [...mac.items.keys()].filter((k) => k.includes(REPO));
+  mac.broken.on = /add-generic-password.*MAPS_KEY/;
+  await assert.rejects(keepKeys(exec, REPO, keys), /didn't save EXPO_PUBLIC_MAPS_KEY/);
+  assert.deepEqual([inKeychain(), savedKeys(REPO)], [[], []]);
+  mac.broken.on = /MAPS_KEY/;
+  await assert.rejects(keepKeys(exec, REPO, keys));
+  assert.deepEqual(savedKeys(REPO), [MAPS, KEY], 'it can\'t tell, so removing all still looks for them');
+  mac.broken.on = undefined;
+  await keepKeys(exec, REPO, keys);
+  mac.broken.on = /(delete|find)-generic-password.*MAPS_KEY/;
+  await assert.rejects(dropAllKeys(exec));
+  assert.deepEqual(savedKeys(REPO), [MAPS, KEY]);
+  mac.broken.on = undefined;
+  assert.equal(await dropAllKeys(exec), 2);
+  assert.deepEqual(inKeychain(), []);
+});
+
+test('keys: a settings file they came from is closed to the AI engineer too', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const dir = realpathSync(tempDir());
+  await writeFiles(dir, { '.env': `${KEY}=made-up-good-key\n`, other: 'open\n' });
+  await readKeysFile('.env', [KEY], dir);
+  writeFileSync(keychainFile(), '');
+  const calls = fakeExec(() => ({}));
+  await fenced(calls)('cat', ['x'], { timeoutMs: 1000 });
+  assert.ok(calls.calls[0].args[1].includes(`(literal "${join(dir, '.env')}")`));
+  if (!existsSync('/usr/bin/sandbox-exec')) return;
+  closeFile(join(dir, 'not-there'));
+  assert.equal((await fenced(run)('/bin/cat', [join(dir, 'other')], { timeoutMs: 10_000 })).stdout, 'open\n');
+  assert.equal((await fenced(run)('/bin/cat', [join(dir, '.env')], { timeoutMs: 10_000 })).stdout, '');
+});

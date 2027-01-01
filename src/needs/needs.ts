@@ -81,7 +81,8 @@ export function needsActions(o: NeedsOptions): Actions {
       return { needs: [...jobs, ...await soon(signIns.needs, [])], running, goesTo };
     },
 
-    async save({ id, value }) {
+    /** `machines`: the other ones ticked on the page. None gets a key without that. */
+    async save({ id, value, machines }) {
       const need = await find(id, 'key');
       const k = need.key!;
       const key = typeof value === 'string' ? value.trim() : '';
@@ -91,7 +92,8 @@ export function needsActions(o: NeedsOptions): Actions {
       try { await keepKeys(o.exec, k.repo, { [k.name]: key }); } catch (err) { throw new Say(text(err)); }
       const steps = new Map<string, Step[]>();
       saved.set(need.id, { need, others: steps });
-      for (const m of (await others(k.repo)).machines) {
+      const picked = Array.isArray(machines) ? machines : [];
+      for (const m of (await others(k.repo)).machines.filter((x) => picked.includes(x.name))) {
         steps.set(m.name, [{ state: 'wait', text: `Saving on ${m.name}` }]);
         void (async () => {
           const done: Step[] = [];
@@ -128,7 +130,7 @@ export function needsActions(o: NeedsOptions): Actions {
       const waits = item?.state === 'needs-key' && item.waitingSince === since;
       // The job tried again with this key, and stopped for one again.
       if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: item.needsKey!.why };
-      if (waits && app.state === 'failed') return { need, wrong: `The app didn't open with it: ${app.why}` };
+      if (waits && app.state === 'failed' && !(app.needs && app.needs !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
       const working = workedBy(stateDir) !== undefined;
       const steps: Step[] = [
         (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },

@@ -20,14 +20,23 @@ const PATTERNS: [RegExp, string][] = [
 ];
 
 /** The app's own keys, in every form they may turn up in. Kept for as long as this process runs. */
-const hidden = new Set<string>();
+const hidden = new Map<string, RegExp>();
+
+/** What base64 makes of it, also in the middle of something longer: there it starts at any of three places. */
+function packed(value: string): string[] {
+  return [0, 1, 2].map((before) => {
+    const all = Buffer.concat([Buffer.alloc(before), Buffer.from(value)]);
+    return all.toString('base64').slice(before && before + 1, Math.floor((all.length * 8) / 6));
+  });
+}
 
 /** From now on these values are left out of all that Gridbuild publishes, logs, or tells the AI engineer. */
 export function hideValues(values: string[]): void {
   for (const value of values.map((v) => v.trim()).filter(Boolean)) {
-    const packed = Buffer.from(value).toString('base64');
-    for (const form of [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), packed.replace(/=+$/, ''), packed.replace(/=+$/, '').replaceAll('+', '-').replaceAll('/', '_')]) {
-      if (form.length >= 6) hidden.add(form);
+    const hex = Buffer.from(value).toString('hex');
+    for (const form of [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), hex, hex.toUpperCase(), ...packed(value).flatMap((p) => [p, p.replaceAll('+', '-').replaceAll('/', '_')])]) {
+      // A tool may have broken it over lines.
+      if (form.length >= 6 && !hidden.has(form)) hidden.set(form, new RegExp([...form].map((c) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('(?:\\r?\\n[ \\t]*)?'), 'g'));
     }
   }
 }
@@ -35,7 +44,7 @@ export function hideValues(values: string[]): void {
 /** Takes out only the app's keys, so a log stays as it was otherwise. */
 export function hideKeys(text: string): string {
   // The longest first: one key can be the start of another.
-  for (const value of [...hidden].sort((a, b) => b.length - a.length)) text = text.split(value).join(HIDDEN);
+  for (const [, form] of [...hidden].sort(([a], [b]) => b.length - a.length)) text = text.replace(form, HIDDEN);
   return text;
 }
 

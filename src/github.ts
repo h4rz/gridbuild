@@ -36,9 +36,14 @@ export function issueToTask(issue: GhIssue): Task {
   return { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body, url: issue.url, authors: issueAuthors(issue) };
 }
 
-/** "owner/repo" from a GitHub remote, including SSH host aliases such as `git@github.com-work:owner/repo.git`. */
+/**
+ * "owner/repo" from a GitHub remote, including SSH host aliases such as `git@github.com-work:owner/repo.git`. The
+ * whole address counts: another host with github.com in its path or name isn't GitHub, and must not get an app's keys.
+ */
 export function parseRemote(url: string): string | undefined {
-  return /github\.com(?:-[\w.-]+)?[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1];
+  const host = '(?:www\\.|ssh\\.)?github\\.com';
+  const from = `(?:(?:https?|git)://(?:[^@/\\s]+@)?${host}(?::\\d+)?/|ssh://(?:[^@/\\s]+@)?${host}(?:-[\\w-]+)?(?::\\d+)?/|(?:[^@/:\\s]+@)?${host}(?:-[\\w-]+)?:/?)`;
+  return new RegExp(`^${from}([^/\\s]+/[^/\\s]+?)(?:\\.git)?/?$`).exec(url.trim())?.[1];
 }
 
 /**

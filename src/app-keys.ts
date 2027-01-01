@@ -17,8 +17,8 @@ interface App {
   keys: Record<string, string>;
   /** When the app was last seen open here with exactly these keys. */
   openedAt?: string;
-  /** Why it didn't open with them, the last time it was tried. */
-  failed?: { at: string; why: string };
+  /** Why it didn't open with them, the last time it was tried, and the other key its build asked for. */
+  failed?: { at: string; why: string; needs?: string };
   /** Being tried now, by this process. */
   trying?: { at: string; pid: number };
   /** Keys that jobs here stopped for: task id -> name. */
@@ -66,7 +66,7 @@ export const isReady = (repo: string): boolean => { const app = read()[id(repo)]
 export const waitsForKey = (repo: string): boolean => Object.keys(read()[id(repo)]?.waiting ?? {}).length > 0;
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
-export type Readiness = { state: 'ready' | 'not tried' } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string };
+export type Readiness = { state: 'ready' | 'not tried' } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string; needs?: string };
 export function readiness(repo: string): Readiness {
   const app = read()[id(repo)];
   if (app?.trying && alive(app.trying.pid)) return { state: 'trying', since: app.trying.at };
@@ -77,13 +77,15 @@ export function readiness(repo: string): Readiness {
 const now = () => new Date().toISOString();
 export const startedTrying = (repo: string) => change(repo, (a) => { a.trying = { at: now(), pid: process.pid }; });
 /** Only for the keys it was tried with: one saved since starts over. */
-export const tried = (repo: string, began: string, why?: string) => change(repo, (a) => {
+export const tried = (repo: string, began: string, why?: string, needs?: string) => change(repo, (a) => {
   delete a.trying;
   if (Object.values(a.keys).some((at) => at > began)) return;
   delete a.openedAt;
   delete a.failed;
-  if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why };
+  if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why, ...(needs ? { needs } : {}) };
 });
+/** The app needs one more key, and a person said to go on without it. So these are all it gets: its jobs start, and show what they can. */
+export const goOnWithout = (repo: string) => change(repo, (a) => { if (a.failed?.needs) { delete a.failed; a.openedAt = now(); } });
 /** It couldn't be tried at all, such as with no simulator: nothing was learned about the keys. */
 export const notTried = (repo: string) => change(repo, (a) => { delete a.trying; });
 export const jobWaits = (repo: string, task: string, name: string) => change(repo, (a) => { (a.waiting ??= {})[task] = name; });
@@ -96,12 +98,18 @@ export async function keepKeys(exec: Exec, repo: string, keys: Record<string, st
   if (!isMac(platform)) throw new ConfigError(MAC_ONLY);
   // Checked before anything is saved: on a Mac where it fails, the AI engineer could read them.
   if (!await fenceHolds(exec)) throw new ConfigError('This Mac didn\'t keep a made-up file away from a sandboxed program, so the AI engineer could read the keys. Nothing was saved.');
-  await saveToKeychain(exec, repo, keys);
-  await change(repo, (a) => {
-    for (const name of Object.keys(keys)) a.keys[name] = now();
-    delete a.openedAt;
-    delete a.failed;
-  });
+  const names = Object.keys(keys);
+  const before = Object.fromEntries(names.map((n) => [n, savedAt(repo, n)]));
+  const noted = () => change(repo, (a) => { for (const n of names) a.keys[n] = now(); delete a.openedAt; delete a.failed; });
+  // Noted first, and again once saved: whatever stops it halfway, no value is in the Keychain that nothing here knows of.
+  await noted();
+  try { await saveToKeychain(exec, repo, keys); } catch (err) {
+    const fresh = names.filter((n) => !before[n]);
+    const gone = await removeFromKeychain(exec, repo, fresh).then(() => true, () => false);
+    await change(repo, (a) => { for (const n of names) { if (before[n]) a.keys[n] = before[n]; else if (gone) delete a.keys[n]; } });
+    throw err;
+  }
+  await noted();
 }
 
 /** Returns the names it removed. Without `names`, all the keys of the app. */
@@ -162,6 +170,10 @@ export async function jobKeys(o: { exec: Exec; config: Config; names: string[]; 
   if (!names.length) return undefined;
   const app = { repo, repoDir: o.config.repoDir, names, skipped: o.skipped ?? [] };
   if (!isMac()) return { ...app, values: {}, refused: 'Gridbuild can\'t keep keys on this machine yet' };
-  if (!await o.allowed()) return { ...app, values: {}, refused: o.refusal ?? STRANGER };
+  if (!await o.allowed()) {
+    // Read only to hide them, should one turn up in what the job prints.
+    await readKeys(o.exec, repo).catch(() => {});
+    return { ...app, values: {}, refused: o.refusal ?? STRANGER };
+  }
   return { ...app, values: await readKeys(o.exec, repo) };
 }

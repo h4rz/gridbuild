@@ -154,10 +154,10 @@ export async function recordPhase(
       if (pinned.problem) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: pinned.problem });
       const opened = await buildAndOpen(ctx, { device, deviceId, run: setup.run, worktree: o.worktree, outDir: o.outDir, step }).catch((err) => {
         if (!(err instanceof BuildFailed)) throw err;
-        const key = keyItNames(ctx.keys, err.output);
+        const { key, why } = keyItNames(ctx.keys, err.output);
         if (key) throw new NeedsKey(key);
         buildFailed.push(device.platform);
-        throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}${err.message}`);
+        throw new Error(`${why ? `${why}. ` : ''}${noPackages ? `${noPackages}. Then ` : ''}${err.message}`);
       });
       built.push(device.platform);
       const { app, problem } = await opened.check();

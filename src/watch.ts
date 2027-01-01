@@ -120,6 +120,7 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   const signIn = await endedSignIn(d.exec, d.config.agent);
   if (signIn) return `waiting: sign in to ${signIn.name} again with \`${signIn.command}\``;
   // Only a machine where the app opens with its keys takes its jobs.
+  await resumeJobs(d); // told to go on without a key, it may be ready already
   const notReady = await makeReady({ ...d, locked: true });
   await resumeJobs(d);
   if (notReady) return `waiting: ${notReady}`;

@@ -6,10 +6,13 @@ import { writeFileSync } from 'node:fs';
 export function pretendMac(o: { open?: boolean } = {}) {
   const items = new Map<string, string>();
   const lines: string[] = [];
+  /** What the Keychain doesn't answer: a pattern of its commands. */
+  const broken: { on?: RegExp } = {};
   const handle = (cmd: string, args: string[], input = '') => {
     if (cmd === '/usr/bin/sandbox-exec') return args.includes('/bin/echo') ? { stdout: 'ok\n' } : o.open ? { stdout: 'the-sandbox-is-open' } : { code: 1, stderr: 'Operation not permitted' };
     if (cmd !== 'security') return undefined;
     assert.deepEqual(args, ['-i'], 'nothing in the arguments');
+    if (broken.on?.test(input)) return { code: 1, stderr: 'timed out', timedOut: true };
     let out = '';
     for (const line of input.trim().split('\n')) {
       lines.push(line);
@@ -23,5 +26,5 @@ export function pretendMac(o: { open?: boolean } = {}) {
     }
     return { stdout: out };
   };
-  return { items, lines, handle };
+  return { items, lines, broken, handle };
 }

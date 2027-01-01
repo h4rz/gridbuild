@@ -194,19 +194,19 @@ The coding agent first reads the code and writes a short plan with an estimate o
 
 ## App keys
 
-Some apps don't open, or show an empty screen, without a key for a service they use. On a Mac, Gridbuild can keep those keys and use them when it builds your app:
+Some apps don't open, or show an empty screen, without a key for a service they use. On a Mac, Gridbuild can keep those keys and use them when it builds your app. For now it takes only the `EXPO_PUBLIC_` settings of Expo apps:
 
 ```sh
 gridbuild secret add                            # asks for each key it can tell is missing; it doesn't show while you paste
-gridbuild secret add MAPS_KEY --keys-file .env  # takes this one from a settings file, and nothing else in it
+gridbuild secret add EXPO_PUBLIC_MAPS_KEY --keys-file .env  # from a settings file, and nothing else in it
 gridbuild secret list                           # names only
-gridbuild secret remove MAPS_KEY                # or --all
+gridbuild secret remove EXPO_PUBLIC_MAPS_KEY    # or --all
 ```
 
 **Use test keys, never live ones.** This stops accidental peeking. It isn't a wall against malicious code: the AI's code runs inside your app and its build, so bad code could read a key there, and a key inside an app can always be dug out. The last app Gridbuild built stays installed in the simulator or emulator, with its keys in it.
 
 - **Where they are.** Encrypted in your Mac's Keychain, with no extra password. Someone has to be logged in on that Mac's screen, because its Keychain is locked over SSH. On Linux, Gridbuild refuses to keep keys rather than put them in a plain file.
-- **Who builds.** Gridbuild does, in a folder of its own. The AI engineer asks for a build and gets back what it printed, with the keys taken out. While a Mac keeps keys, the coding agent and every command it starts run in a macOS sandbox that can't open the keys, those builds or the apps installed in a simulator. Tests and package installs get no keys.
+- **Who builds.** Gridbuild does, in a folder of its own. The AI engineer asks for a build and gets back what it printed, with the keys taken out. While a Mac keeps keys, the coding agent and every command it starts run in a macOS sandbox that can't open the keys, those builds the apps installed in a simulator, or the settings file you took the keys from. Another copy of a key on your Mac, such as a second `.env` file, isn't covered. Tests and package installs get no keys.
 - **Who gets them.** Only jobs whose text was all written by people with write access, and only changes on a branch of your own repo. Never code from a fork.
 - **What is published.** Keys are taken out of pull requests, notes, logs and prompts, and nothing is pushed if a commit has one in it.
 - **Is it working?** Gridbuild opens the app once with its keys, and starts its jobs only after that worked.
@@ -218,7 +218,7 @@ gridbuild secret remove MAPS_KEY                # or --all
 
 If a job turns out to need a key you haven't given, it stops with its work saved, and other jobs go on. Your Mac shows one alert, and one reminder the next day, with the job's number and never the key's name. `gridbuild needs-you` opens a page on that Mac with everything that waits for you: keys, plans to approve and sign-ins that ended.
 
-Paste the key and press Save. Gridbuild opens the app with it and tells you if it works, and the job carries on. Or press Skip: the job finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen.
+Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and the job carries on. Or press Skip: the job finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen.
 
 The page only answers on the Mac itself (`127.0.0.1`), not on your network. Its link works once and ends after ten minutes, and other websites can't use it. It runs only while `gridbuild watch` or `gridbuild needs-you` does.
 

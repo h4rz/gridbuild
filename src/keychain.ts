@@ -31,10 +31,10 @@ function quoted(text: string): string {
   return `"${text}"`;
 }
 
-async function security(exec: Exec, lines: string[]): Promise<{ stdout: string; failed: boolean; locked: boolean }> {
+async function security(exec: Exec, lines: string[]): Promise<{ stdout: string; failed: boolean; locked: boolean; gone: boolean }> {
   // A locked keychain asks for its password on the screen, which no one may be at.
   const r = await exec('security', ['-i'], { input: lines.map((l) => `${l}\n`).join(''), timeoutMs: 20_000 });
-  return { stdout: r.stdout, failed: r.code !== 0 || r.stderr.trim() !== '', locked: r.timedOut || /interaction is not allowed|-25308|obtain authorization|-60008|is locked/i.test(r.stderr) };
+  return { stdout: r.stdout, gone: /could not be found|-25300/i.test(r.stderr), failed: r.code !== 0 || r.stderr.trim() !== '', locked: r.timedOut || /interaction is not allowed|-25308|obtain authorization|-60008|is locked/i.test(r.stderr) };
 }
 
 const find = (account: string, file: string) => `find-generic-password -s ${quoted(SERVICE)} -a ${quoted(account)} -w ${quoted(file)}`;
@@ -46,6 +46,7 @@ async function open(exec: Exec): Promise<void> {
   const file = keychainFile();
   const known = await security(exec, [find('password', loginKeychain())]);
   if (known.locked) throw new ConfigError(LOCKED);
+  if (known.failed && !known.gone) throw new ConfigError('The Keychain didn\'t answer. Try again.');
   let password = known.failed ? '' : decode(known.stdout);
   if (!password) {
     if (existsSync(file)) throw new ConfigError(`The password of ${file} is gone from your login keychain, so the keys in it can't be read. Delete that file and add the keys again.`);
@@ -88,8 +89,12 @@ export async function readKeychain(exec: Exec, repo: string, names: string[]): P
   const found: Record<string, string> = {};
   for (const name of names) {
     const r = await security(exec, [find(account(repo, name), keychainFile())]);
-    const value = decode(r.stdout);
-    if (!r.failed && value) { hideValues([value]); found[name] = value; }
+    if (r.gone) continue;
+    const value = r.failed ? '' : decode(r.stdout);
+    // No answer isn't the same as no key.
+    if (!value) throw new ConfigError(r.locked ? LOCKED : `The Keychain didn't answer about ${name}. Try again.`);
+    hideValues([value]);
+    found[name] = value;
   }
   return found;
 }

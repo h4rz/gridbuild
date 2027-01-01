@@ -12,7 +12,7 @@ import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
 import { dropAllKeys, dropKeys, keepKeys, keysRepo, MAC_ONLY, readiness, savedKeys } from './app-keys.ts';
 import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
 import { openLink } from './needs/alert.ts';
-import { keyMessage } from './needs/jobs.ts';
+import { keyMessage, resumeJobs } from './needs/jobs.ts';
 import { needsActions } from './needs/needs.ts';
 import { serveNeeds } from './needs/server.ts';
 import { isMac } from './platform.ts';
@@ -387,7 +387,7 @@ async function needsYou(repoDir: string): Promise<number> {
       void loadConfig(need.key.repoDir).then(async (c) => {
         const lock = lockStateDir(c.stateDir);
         const deps = buildDeps(c, true);
-        try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true }); } finally {
+        try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true }); await resumeJobs(deps); } finally {
           for (const device of deps.devices) await device.release?.();
           lock.release();
         }

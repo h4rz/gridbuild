@@ -5,8 +5,10 @@ import { open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
+import { closeFile } from '../agent/fence.ts';
 import { ConfigError } from '../config.ts';
 import { LONGEST_KEY } from '../keychain.ts';
+import { isMac } from '../platform.ts';
 import { hideKeys, hideValues } from '../redact.ts';
 import type { Here } from './here.ts';
 import { bold, green, yellow, type Screen } from './screen.ts';
@@ -61,6 +63,7 @@ export async function readKeysFile(path: string, names: string[], from = process
   try { all = parseEnv(text); } catch { throw new ConfigError(`${shown} isn't a settings file with a NAME=value on each line.`); }
   const found = Object.fromEntries(names.filter((n) => all[n]).map((n) => [n, all[n]!]));
   hideValues(Object.values(found));
+  if (isMac() && Object.keys(found).length) closeFile(real);
   for (const [name, value] of Object.entries(found)) {
     const problem = keyProblem(name, value);
     if (problem) throw new ConfigError(problem);
