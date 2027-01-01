@@ -25,7 +25,7 @@ export interface Tried {
 }
 
 /** Tries `proof.<platform>.run` on each device, one device at a time. */
-export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void }): Promise<Tried[]> {
+export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void; signal?: AbortSignal }): Promise<Tried[]> {
   const { config, write } = o;
   const exec = withoutHooks(o.exec);
   const devices = o.devices.filter((d) => config.proof[d.platform]);
@@ -39,7 +39,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
   try { lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
   let job: Job | undefined;
   try {
-    try { job = await startJob({ job: `a trial build in ${config.repoDir}`, config, devices, exec: o.exec }); } catch (err) { return none((err as Error).message); }
+    try { job = await startJob({ job: `a trial build in ${config.repoDir}`, config, devices, signal: o.signal, exec: o.exec }); } catch (err) { return none((err as Error).message); }
     await mkdir(outDir, { recursive: true });
     try {
       const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);
@@ -58,6 +58,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     }
     const tried: Tried[] = [];
     for (const device of devices) {
+      if (o.signal?.aborted) break;
       write(`\nBuilding for ${device.name}. This can take many minutes.`);
       const t = await tryOne(device);
       write(t.result === 'opened' ? `${device.name}: works. ${t.detail}` : `${device.name}: ${t.result === 'failed' ? 'the build does not work yet' : 'not tried'}. ${t.detail}`);

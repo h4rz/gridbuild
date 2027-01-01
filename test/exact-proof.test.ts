@@ -167,6 +167,21 @@ test('exact proof: after filming other code and putting the branch right, it fil
   assert.deepEqual(t.pushed, ['Hello 1']);
 });
 
+test('exact proof: footage from a clean checkout that moved to another commit is never published', async () => {
+  // The first after video doesn't show the fix, so it is filmed again in a clean checkout.
+  const t = await setup({ after: (n, job) => {
+    if (n === 1) return { shown: false };
+    if (n === 2) execFileSync('git', ['checkout', '-q', '--detach', 'HEAD~1'], { cwd: job.cwd });
+    return { shown: true };
+  } });
+  assert.equal(await t.once(), undefined);
+  assert.deepEqual(t.pushed, []);
+  assert.equal(t.progress().after, undefined);
+  assert.match((await t.item()).error ?? '', /moved to another commit/);
+  assert.ok(await t.once(), (await t.item()).error);
+  assert.equal(t.filmed.at(-1), 'Hello 1');
+});
+
 test('exact proof: a resume with no new commits redoes nothing', async () => {
   const t = await setup({ openFails: true });
   assert.equal(await t.once(), undefined);

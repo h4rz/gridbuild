@@ -212,7 +212,7 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
     answers = { ...answers, install: answers.install ?? [] };
   }
   const ask = interactive ? terminalAsk(out) : defaultAsk;
-  const ready = await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out, finder });
+  const ready = await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out, finder, signal: stop.signal });
   settleUsageCounts({ answer: telemetry, write: out });
   out(`\nWhere things stand (gridbuild doctor):\n`);
   const results = await doctor({ repoDir });
@@ -223,7 +223,7 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
 /** `gridbuild machines`: list, add and remove, and what the machines say to each other (`here`, `answer`). */
 async function machines(repoDir: string, [action, ...args]: string[], yes: boolean, values: Parameters<typeof readMachineAnswers>[0], dryRun: boolean, usage: Usage): Promise<number> {
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !yes;
-  const here = thisMachine({ exec: run });
+  const here = thisMachine({ exec: run, signal: stop.signal });
   const o = { exec: run, terminal: runInTerminal, interactive, here, write: out };
   switch (action) {
     case undefined:

@@ -202,6 +202,10 @@ export async function filmFix<T>(
   let kept = false;
   try {
     const filmed = await film(path);
+    // Checking the task's worktree says nothing about this one.
+    if (!d.signal?.aborted && (await head(exec, path)) !== commit) {
+      throw new Error(`The clean checkout moved to another commit while ${commit.slice(0, 12)} was filmed there, so that proof was dropped. Run it again to film it again.`);
+    }
     kept = !!o.keep?.() && !d.signal?.aborted && !o.doubt?.(filmed);
     return filmed;
   } finally {
