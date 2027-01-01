@@ -269,8 +269,9 @@ async function nextReview(d: RunnerDeps, github: GitHub, items: QueueItem[]): Pr
   const reviewed = ((await readState(reviewedFile(d))) as Reviewed | undefined) ?? {};
   for (const pr of prs) {
     if (pr.reviewDecision !== 'CHANGES_REQUESTED' || !pr.headRefName.startsWith('gridbuild/')) continue;
-    // Only pull requests opened from this Mac: the task's worktree and videos are here.
-    const item = items.find((i) => i.state === 'done' && branchFor(i.task.id) === pr.headRefName);
+    // Only pull requests opened from this Mac: the task's worktree and videos are here. The number too, because
+    // a fork can have a branch with the same name.
+    const item = items.find((i) => i.state === 'done' && branchFor(i.task.id) === pr.headRefName && i.pr?.number === pr.number);
     if (!item) continue;
     const seen = reviewed[item.task.id] ?? { at: '', rounds: 0 };
     const fromSteerers = async <T extends { author?: { login?: string } }>(list: T[]) => {

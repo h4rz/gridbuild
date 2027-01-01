@@ -446,6 +446,15 @@ test('watch: a commit that appears while the review changes are tested is not pu
   assert.equal(host.pushed.length, 1);
 });
 
+test('watch: a pull request from a fork with the same branch name is not ours to update', async () => {
+  const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
+  const { deps, host, github } = await setup(fakeGitHub(gh));
+  await watchStep(deps, github);
+  gh.prs = [{ number: 12, url: 'https://github.com/example/app/pull/12', headRefName: 'gridbuild/github-2', isCrossRepository: true, reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }];
+  await watchStep(deps, github);
+  assert.equal(host.pushed.length, 1);
+});
+
 test('watch: when someone pushes while the videos upload, the update is not said to be about their commit', async () => {
   const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
   const fake = fakeGitHub(gh);
