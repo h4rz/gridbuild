@@ -19,8 +19,36 @@ const PATTERNS: [RegExp, string][] = [
   [/:\/\/[^\s/:@"]+:[^\s/@"]+@/g, `://${HIDDEN}@`],
 ];
 
+/** The app's own keys, in every form they may turn up in. Kept for as long as this process runs. */
+const hidden = new Set<string>();
+
+/** From now on these values are left out of all that Gridbuild publishes, logs, or tells the AI engineer. */
+export function hideValues(values: string[]): void {
+  for (const value of values.map((v) => v.trim()).filter(Boolean)) {
+    const packed = Buffer.from(value).toString('base64');
+    for (const form of [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), packed.replace(/=+$/, ''), packed.replace(/=+$/, '').replaceAll('+', '-').replaceAll('/', '_')]) {
+      if (form.length >= 6) hidden.add(form);
+    }
+  }
+}
+
+/** Takes out only the app's keys, so a log stays as it was otherwise. */
+export function hideKeys(text: string): string {
+  // The longest first: one key can be the start of another.
+  for (const value of [...hidden].sort((a, b) => b.length - a.length)) text = text.split(value).join(HIDDEN);
+  return text;
+}
+
+/** The same, in every string of a value. */
+export function hideKeysIn<T>(value: T): T {
+  if (typeof value === 'string') return hideKeys(value) as T;
+  if (Array.isArray(value)) return value.map(hideKeysIn) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [hideKeys(k), hideKeysIn(v)])) as T;
+  return value;
+}
+
 export function redact(text: string, env: NodeJS.ProcessEnv = process.env): string {
-  let out = text;
+  let out = hideKeys(text);
   const values = Object.entries(env)
     .filter(([name, value]) => SECRET_NAME.test(name) && value && value.length >= MIN_SECRET_LENGTH)
     .map(([, value]) => value as string)
@@ -30,8 +58,8 @@ export function redact(text: string, env: NodeJS.ProcessEnv = process.env): stri
   return out;
 }
 
-/** Writes a local log only the user can read (mode 600). Logs keep full output, unredacted. */
+/** Writes a local log only the user can read (mode 600). Logs keep full output: only the app's keys are taken out. */
 export async function writePrivate(file: string, text: string): Promise<void> {
-  await writeFile(file, text, { mode: 0o600 });
+  await writeFile(file, hideKeys(text), { mode: 0o600 });
   await chmod(file, 0o600);
 }

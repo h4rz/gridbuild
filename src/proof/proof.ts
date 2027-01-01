@@ -7,7 +7,7 @@ import { DRIVE_SCHEMA, drivePrompt, READY_SECONDS, readRepoSkills } from '../age
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
-import { redact, writePrivate } from '../redact.ts';
+import { hideKeys, redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Source, Task } from '../types.ts';
 import { discardChanges } from '../worktree.ts';
@@ -98,7 +98,7 @@ export async function buildAndOpen(
   });
   await writePrivate(join(o.outDir, `build-${o.step}.log`), build.stdout + build.stderr);
   if (build.code !== 0) {
-    throw new BuildFailed(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${o.step}.log`, build.stdout + build.stderr);
+    throw new BuildFailed(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${o.step}.log`, hideKeys(build.stdout + build.stderr));
   }
   return { check: () => waitForApp(o.device, o.deviceId, since) };
 }
@@ -283,7 +283,7 @@ export async function runTests(ctx: ProofContext, o: { worktree: string; outDir:
   if (!command) return undefined;
   const fresh = await clearReports(ctx.exec, o.worktree);
   const r = await shell(ctx.exec, command, { cwd: o.worktree, timeoutMs: Math.min(ctx.config.testMinutes * 60_000, o.timeoutMs ?? Infinity), ...commandEnv(ctx) });
-  const output = (r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd();
+  const output = hideKeys((r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd());
   const file = join(o.outDir, o.name ?? 'tests.txt');
   await mkdir(o.outDir, { recursive: true });
   await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${fresh ? await readReports(ctx.exec, o.worktree) : ''}`);

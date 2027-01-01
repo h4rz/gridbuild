@@ -22,7 +22,7 @@ import { adoptProjectLessons, fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
-import { redact } from './redact.ts';
+import { hideKeys, hideKeysIn, redact } from './redact.ts';
 import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
 import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
@@ -128,7 +128,9 @@ const cleanups: (() => Promise<void> | void)[] = [];
 export function buildAgent(config: Config): Agent {
   const a = config.agent;
   const opts = { command: a.command, args: a.args, model: a.models.write, env: a.env, stateDir: config.stateDir };
-  return a.provider === 'codex' ? codexAgent({ ...opts, companyAccountOnly: a.companyAccountOnly }) : claudeAgent(opts);
+  const agent = a.provider === 'codex' ? codexAgent({ ...opts, companyAccountOnly: a.companyAccountOnly }) : claudeAgent(opts);
+  // The app's keys stay out of what it is asked, and out of all that is made from its answer.
+  return { ...agent, run: async (job) => hideKeysIn(await agent.run({ ...job, prompt: hideKeys(job.prompt) })) };
 }
 
 export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
