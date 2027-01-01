@@ -145,13 +145,12 @@ test('android: an emulator Gridbuild started is stopped also when a later step u
     if (args[0] === 'devices') return { stdout: `List of devices attached\n${up.map((s) => `${s}\tdevice\n`).join('')}` };
     if (args.slice(2).join(' ') === 'emu avd name') return { stdout: 'Pixel_9\r\nOK\r\n' };
     if (args.includes('getprop')) return { stdout: '1\n' };
-    if (args.includes('kill')) killed.push(args[1]);
     return {};
   });
   const start = (): Proc => {
     up = ['emulator-5556'];
     const result = { code: 0, stdout: '', stderr: '', timedOut: false };
-    return { output: () => '', done: new Promise((r) => { quit = () => r(result); }), stop: async () => result };
+    return { output: () => '', done: new Promise((r) => { quit = () => r(result); }), stop: async () => { killed.push('emulator-5556'); return result; } };
   };
   const android = androidEmulator({ platform: 'darwin', sdkDir: '/sdk', bootPollMs: 1, exec, start });
   assert.equal(await android.prepare(), 'emulator-5556');
@@ -180,7 +179,7 @@ test('android: an emulator Gridbuild started is stopped when the job ends, and o
       if (args[0] === 'devices') return { stdout: `List of devices attached\n${up ? 'emulator-5554\tdevice\n' : ''}` };
       if (args.slice(2).join(' ') === 'emu avd name') return { stdout: 'Pixel_9\r\nOK\r\n' };
       if (args.includes('getprop')) return { stdout: '1\n' };
-      if (args.includes('kill')) events.push('asked to quit');
+      if (args.includes('kill')) events.push('killed by serial');
       return {};
     });
     const start = (): Proc => {
@@ -193,6 +192,6 @@ test('android: an emulator Gridbuild started is stopped when the job ends, and o
     await android.prepare(); // each step prepares it again
     await android.release!();
     await android.release!();
-    assert.deepEqual(events, o.already || o.quits ? [] : ['asked to quit', 'gone']);
+    assert.deepEqual(events, o.already || o.quits ? [] : ['gone']);
   }
 });
