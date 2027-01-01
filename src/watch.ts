@@ -12,7 +12,7 @@ import { firstLine, type RunResult } from './exec.ts';
 import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
 import { hideSavedKeys, jobKeys, mayUseKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
-import { endedSignIn, resumeJobs } from './needs/jobs.ts';
+import { endedSignIn, resumeJobs, type Need } from './needs/jobs.ts';
 import { watchNeeds } from './needs/needs.ts';
 import { dropKeyed, hasKeys, refuseKeyInCommits } from './proof/keyed.ts';
 import { makeReady, readyKeys } from './trial.ts';
@@ -65,7 +65,7 @@ export async function connect(d: RunnerDeps): Promise<GitHub> {
 }
 
 /** Runs until Ctrl-C, or one step with `once`. */
-export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: number) => Promise<void> } = {}): Promise<void> {
+export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: number) => Promise<void>; /** Settled on the page for another project: its key is tried here, unless that one runs. */ elsewhere?: (need: Need) => Promise<void> } = {}): Promise<void> {
   if (d.config.github.fork) throw new Error('`gridbuild watch` works issues in a repo you can push to. From a fork, run `gridbuild once <issue>` for each issue.');
   if (d.dryRun) throw new Error('`gridbuild watch` claims issues on GitHub, so it has no dry run. Try `gridbuild once <issue> --dry-run`.');
   const github = await connect(d);
@@ -76,8 +76,9 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
   await d.activity.log('watch.started', { repo: github.repo, label, minutes });
   let poked = false;
   let wakeUp = () => {};
+  const others: Need[] = [];
   // Settled on the page: look again now, not in a few minutes.
-  const needs = watchNeeds({ exec: d.exec, config: d.config, log: (type, data) => d.activity.log(type, data), poke: () => { poked = true; wakeUp(); } });
+  const needs = watchNeeds({ exec: d.exec, config: d.config, log: (type, data) => d.activity.log(type, data), poke: (need) => { if (need.at && need.at.stateDir !== d.config.stateDir) others.push(need); poked = true; wakeUp(); } });
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((done) => {
     if (poked) return done();
     const wake = () => { clearTimeout(timer); d.signal?.removeEventListener('abort', wake); done(); };
@@ -90,6 +91,8 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
     let did: string;
     let finished = false;
     poked = false;
+    // Never during a job: both would use the same simulator.
+    for (const need of others.splice(0)) await o.elsewhere?.(need);
     try {
       did = await watchStep(d, github);
       const id = /^(?:worked|reviewed) (\S+)$/.exec(did)?.[1];
@@ -100,8 +103,9 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
     // Waiting is logged once, not every few minutes.
     if (did !== last) await d.activity.log('watch.step', { did });
     last = did;
+    // With `once` it is over before anyone could answer an alert.
+    if (o.once || d.signal?.aborted) break;
     await needs.look().catch((err) => d.activity.log('needs.failed', { error: message(err) }));
-    if (o.once || d.signal?.aborted) return;
     // More may be waiting, so look again now. Only after finished work: a done task isn't picked up
     // again and a review is handled once. Anything that failed waits, so it can't spend in a tight loop.
     if (finished) continue;

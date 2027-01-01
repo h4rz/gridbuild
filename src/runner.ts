@@ -746,7 +746,7 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (waits && !notReady) throw new Error(keyMessage(waits));
   if (notReady) throw new Error(`${notReady.replace(/\.$/, '')}. Nothing was started.`);
   if (!existing) await refuseDuplicate(d, task);
-  if (await d.queue.add(task)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
+  if (await d.queue.add(task, d.dryRun)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
   const capped = monthCapMessage(d.config, await d.activity.read());
   if (capped) throw new Error(capped);
   const prCap = await openPrCap(d);

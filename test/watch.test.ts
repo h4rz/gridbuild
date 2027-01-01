@@ -12,10 +12,11 @@ import { parseConfig } from '../src/config.ts';
 import { fileLessons } from '../src/lessons.ts';
 import type { PrHost } from '../src/pr/host.ts';
 import { fileQueue } from '../src/queue.ts';
-import type { RunnerDeps } from '../src/runner.ts';
+import { runOnce, type RunnerDeps } from '../src/runner.ts';
 import type { Source, Task } from '../src/types.ts';
 import { BLOCKED, connect, FAILED, watch, watchStep, WORKING } from '../src/watch.ts';
 import { keepKeys } from '../src/app-keys.ts';
+import { defaultStateDir } from '../src/config.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 import { pretendMac } from './pretend-mac.ts';
 
@@ -231,9 +232,10 @@ test('watch: a failed task gives the issue back and labels it failed; one it cou
 test('watch: a dry run that stopped halfway is never picked up, unless its issue gets the label', async () => {
   const gh = fakeGitHub();
   const { deps, github, host } = await setup(gh);
-  await deps.queue.add(await deps.sources[0].get('2'));
-  await deps.queue.claim('github-2', true);
-  await deps.queue.release('github-2');
+  await deps.activity.log('agent.finished', { task: 'other', costUsd: 9 });
+  const capped = { ...deps, dryRun: true, config: { ...deps.config, limits: { ...deps.config.limits, perMonthUsd: 1 } } };
+  await assert.rejects(runOnce(capped, '2'), /month/i);
+  assert.equal((await deps.queue.list())[0].dryRun, true, 'also when it stopped before it began');
   assert.equal(await watchStep(deps, github), 'idle');
   assert.deepEqual(host.pushed, []);
 
@@ -474,4 +476,45 @@ test('watch: giving an issue back keeps its branch when someone pushed to it, or
     assert.deepEqual(gh.deleted, []);
     assert.ok(gh.labels.at(-1)!.join(' ').includes(`--add-label ${FAILED}`), 'still given to a person');
   }
+});
+
+test('watch: a job of another project, settled on its page, is seen to between its own, and one look alone alerts no one', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const stop = new AbortController();
+  const { deps } = await setup(fakeGitHub());
+  const needing = async (dir: string, ref: string) => {
+    const queue = fileQueue(dir);
+    await queue.add({ id: `github-${ref}`, source: 'github', ref, title: 'x', body: '' });
+    await queue.claim(`github-${ref}`);
+    await queue.awaitKey(`github-${ref}`, { repo: 'octo/other', repoDir: '/', name: 'EXPO_PUBLIC_SHOP_KEY', why: 'x', wrong: false });
+  };
+  await needing(deps.config.stateDir, '5');
+  const otherDir = defaultStateDir('github.com/octo/other');
+  await needing(otherDir, '6');
+  const asked: string[] = [];
+  let skipped: Promise<unknown> | undefined;
+  const exec: RunnerDeps['exec'] = async (cmd, args, opts) => {
+    if (cmd !== 'osascript') return deps.exec(cmd, args, opts);
+    asked.push(opts!.input!);
+    const link = /open location "([^"]+)"/.exec(opts!.input!)?.[1];
+    if (link) skipped = (async () => {
+      const url = new URL(link);
+      const post = async (name: string, body: object, session?: string) => (await fetch(`${url.origin}/api/${name}`, { method: 'POST', headers: { origin: url.origin, 'content-type': 'application/json', ...(session ? { 'x-gridbuild': session } : {}) }, body: JSON.stringify(body) })).json() as Promise<any>;
+      const { session } = await post('open', { token: url.hash.slice(1) });
+      const { needs } = await post('list', {}, session);
+      return post('skip', { id: needs.find((n: { job: string }) => n.job === 'Job 6').id }, session);
+    })();
+    return { code: 0, stdout: 'button returned:Open, gave up:false\n', stderr: '', timedOut: false };
+  };
+  await watch({ ...deps, exec }, { once: true });
+  assert.deepEqual(asked, []);
+
+  const seen: string[] = [];
+  await watch({ ...deps, exec, signal: stop.signal }, {
+    sleep: async () => { while (!skipped) await new Promise((r) => setTimeout(r, 10)); await skipped; },
+    elsewhere: async (need) => { seen.push(need.at!.stateDir); stop.abort(); },
+  });
+  assert.equal(asked.length, 2, 'one alert, and its link');
+  assert.deepEqual(seen, [otherDir]);
 });

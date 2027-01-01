@@ -92,7 +92,7 @@ export interface QueueItem {
 /** The tasks on this machine and where each one stands. */
 export interface Queue {
   /** Returns false if the task was seen before. */
-  add(task: Task): Promise<boolean>;
+  add(task: Task, dryRun?: boolean): Promise<boolean>;
   /** Claims the given task. Never a task waiting for approval, or one another running Gridbuild holds. */
   claim(id: string, dryRun?: boolean): Promise<QueueItem | undefined>;
   done(id: string, pr: PullRequest): Promise<void>;

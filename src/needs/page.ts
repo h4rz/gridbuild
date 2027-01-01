@@ -101,15 +101,17 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
       h('p', { class: 'dim' }, 'Check that you copied the whole key, and that it belongs to this app.'), form(n, goesTo, 'Try again'));
     main.querySelector('input[type=password]').focus();
   };
+  // Nothing else says so once it has left the list.
+  const settled = (n, r) => r.next ? show(n.job + ' can go on', h('p', { class: 'box' }, r.next), end(back())).focus() : list();
   const skip = (n, goesTo) => {
     show(n.job + ' will go on without it', h('p', {}, 'Gridbuild will finish the job, and the pull request will say:'),
       h('p', { class: 'box' }, h('b', {}, 'Video '), 'NOT CHECKED', h('br'), h('span', { class: 'dim' }, 'A key for this screen was missing.')),
       h('p', { class: 'dim' }, 'A key you already saved stays on this Mac. To delete it: ', h('code', {}, 'gridbuild secret remove ' + n.key.name)),
-      end(go('Continue without it', (e) => { e.target.disabled = true; quiet(ask('skip', { id: n.id }).then(list)); }), go('Add the key instead', () => key(n, goesTo), 'side'))).focus();
+      end(go('Continue without it', (e) => { e.target.disabled = true; quiet(ask('skip', { id: n.id }).then((r) => settled(n, r))); }), go('Add the key instead', () => key(n, goesTo), 'side'))).focus();
   };
   const plan = (n) => {
     show('Plan for ' + n.job, h('p', { class: 'dim' }, n.where + ', about ' + n.plan.lines + ' lines changed'), h('pre', { class: 'box', tabindex: '0' }, n.plan.text || 'The plan is on the issue.'),
-      end(go('Approve', (e) => { e.target.disabled = true; quiet(ask('approve', { id: n.id }).then(list)); }), back())).focus();
+      end(go('Approve', (e) => { e.target.disabled = true; quiet(ask('approve', { id: n.id }).then((r) => settled(n, r))); }), back())).focus();
   };
   const live = (n, goesTo) => {
     const rows = h('ul', {}), note = h('p', { class: 'box' }), skips = go('Skip this', () => skip(n, goesTo), 'side');

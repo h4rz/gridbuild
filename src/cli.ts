@@ -12,7 +12,7 @@ import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
 import { dropAllKeys, dropKeys, keepKeys, keysRepo, MAC_ONLY, readiness, savedKeys } from './app-keys.ts';
 import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
 import { openLink } from './needs/alert.ts';
-import { keyMessage, resumeJobs } from './needs/jobs.ts';
+import { keyMessage, resumeJobs, type Need } from './needs/jobs.ts';
 import { needsActions } from './needs/needs.ts';
 import { serveNeeds } from './needs/server.ts';
 import { isMac } from './platform.ts';
@@ -328,7 +328,7 @@ async function keepWatching(repoDir: string, dryRun: boolean, usage: Usage, once
   return await work(await jobConfig(repoDir), dryRun, async (deps) => {
     usage.provider = deps.config.agent.provider;
     out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
-    await watch(deps, { once });
+    await watch(deps, { once, elsewhere: tryKeyOf });
     return stop.signal.aborted ? 130 : 0;
   });
 }
@@ -377,23 +377,26 @@ async function secret(repoDir: string, [action = 'list', ...names]: string[], o:
   return left.length ? 1 : 0;
 }
 
+/** When `gridbuild watch` runs for that project, it sees to this itself. If not, a new key is tried here, so you know whether it works. */
+async function tryKeyOf(need: Need): Promise<void> {
+  if (!need.key || workedBy(need.at!.stateDir)) return;
+  try {
+    const c = await loadConfig(need.key.repoDir);
+    const lock = lockStateDir(c.stateDir);
+    const deps = buildDeps(c, true);
+    try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true }); await resumeJobs(deps); } finally {
+      for (const device of deps.devices) await device.release?.();
+      lock.release();
+    }
+  } catch (e) { err(redact((e as Error).message)); }
+}
+
 /** `gridbuild needs-you`: opens the page, and stays until Ctrl-C. */
 async function needsYou(repoDir: string): Promise<number> {
   const config = existsSync(join(repoDir, CONFIG_FILE)) ? await jobConfig(repoDir) : undefined;
   const page = await serveNeeds(needsActions({
     exec: run, config,
-    // When `gridbuild watch` runs, it sees to this itself. If not, a new key is tried here, so you know whether it works.
-    poke: (need) => {
-      if (!need.key || workedBy(need.at!.stateDir)) return;
-      void loadConfig(need.key.repoDir).then(async (c) => {
-        const lock = lockStateDir(c.stateDir);
-        const deps = buildDeps(c, true);
-        try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true }); await resumeJobs(deps); } finally {
-          for (const device of deps.devices) await device.release?.();
-          lock.release();
-        }
-      }).catch((e: Error) => err(redact(e.message)));
-    },
+    poke: (need) => { void tryKeyOf(need); },
   }));
   const link = page.link();
   out(await openLink(run, link) ? 'The page is open in your browser. Keep this running while you use it. Ctrl-C stops it.' : `Open this on this machine. It works once, for ten minutes:\n${link}\nCtrl-C stops it.`);

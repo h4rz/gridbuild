@@ -68,6 +68,15 @@ export function needsActions(o: NeedsOptions): Actions {
     }));
     return [...(here ? [signInNeed(fleet.thisMachine ?? 'this Mac', here)] : []), ...there.flat()];
   };
+  /** What you have to run for its job to go on. Nothing when a running Gridbuild sees to it, or it is done. */
+  const startAgain = async (need: Need): Promise<string | undefined> => {
+    const { stateDir, task } = need.at!;
+    const item = (await fileQueue(stateDir).list()).find((i) => i.task.id === task);
+    if (!item || item.state === 'done' || item.state === 'claimed') return undefined;
+    const again = `gridbuild once ${item.task.source === 'github' ? item.task.ref : task}`;
+    if (item.dryRun) return `It was a dry run, so go on with \`${again} --dry-run\`.`;
+    return workedBy(stateDir) !== undefined ? undefined : `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.`;
+  };
   const soon = <T>(p: Promise<T>, otherwise: T) => Promise.race([p, new Promise<T>((done) => { setTimeout(() => done(otherwise), 1500).unref(); })]);
 
   return {
@@ -131,19 +140,16 @@ export function needsActions(o: NeedsOptions): Actions {
       // The job tried again with this key, and stopped for one again.
       if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: item.needsKey!.why };
       if (waits && app.state === 'failed' && !(app.needs && app.needs !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
-      const working = workedBy(stateDir) !== undefined;
       const steps: Step[] = [
         (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
         app.state === 'ready' || !waits ? { state: 'ok', text: `App opened on ${self}` }
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
           : app.state === 'not tried' && app.why ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
-          : { state: 'wait', text: `Opening app on ${self}`, note: working ? 'After the job that runs now' : 'Starts soon' },
+          : { state: 'wait', text: `Opening app on ${self}`, note: workedBy(stateDir) !== undefined ? 'After the job that runs now' : 'Starts soon' },
         ...[...(known?.others.values() ?? [])].flat(),
       ];
       const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`.`;
-      const again = `gridbuild once ${item?.task.source === 'github' ? item.task.ref : task}`;
-      const next = item?.dryRun && item.state !== 'done' && item.state !== 'claimed' ? `It was a dry run, so go on with \`${again} --dry-run\`.`
-        : working || item?.state === 'done' ? 'You can close this page.' : `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.`;
+      const next = (await startAgain(need)) ?? 'You can close this page.';
       // Nothing moves until a person does something, so the job may also go on without.
       return { steps, job, next, stuck: waits && app.state === 'not tried' && !!app.why };
     },
@@ -151,13 +157,17 @@ export function needsActions(o: NeedsOptions): Actions {
     async skip({ id }) {
       const need = await find(id, 'key');
       await requestSkip(need.at!.stateDir, need.at!.task);
+      const next = await startAgain(need);
       o.poke(need);
+      return { next };
     },
 
     async approve({ id }) {
       const need = await find(id, 'plan');
       await requestApproval(need.at!.stateDir, need.at!.task, `${userInfo().username} (Gridbuild needs you)`);
+      const next = await startAgain(need);
       o.poke(need);
+      return { next };
     },
   };
 }

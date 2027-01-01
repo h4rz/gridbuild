@@ -149,7 +149,7 @@ test('needs you: going on without a key, and approving a plan, are left for the 
   const t = await project();
   const [key, plan] = (await t.list()).needs;
   assert.equal(plan.plan!.text, '1. Do <b>it</b>.');
-  await t.actions.skip({ id: key.id });
+  assert.match((await t.actions.skip({ id: key.id }) as { next: string }).next, /isn't running for this app.*gridbuild once 42`/);
   await t.actions.approve({ id: plan.id });
   assert.deepEqual([(await t.list()).needs, t.poked, (await t.queue.list()).map((i) => i.state)], [[], ['key', 'plan'], ['needs-key', 'plan-proposed']]);
   await resumeJobs(t.d);
@@ -183,6 +183,9 @@ test('needs you: an app that can\'t be tried here says why, and its job may go o
   await t.queue.claim('github-42', true);
   await t.queue.release('github-42');
   assert.match((await job()).next, /gridbuild once 42 --dry-run/);
+  await t.queue.claim('github-42', true);
+  await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
+  assert.match((await t.actions.skip({ id: (await t.list()).needs[0].id }) as { next: string }).next, /gridbuild once 42 --dry-run/);
 });
 
 test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {

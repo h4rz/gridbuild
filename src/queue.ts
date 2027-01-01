@@ -98,10 +98,10 @@ export function fileQueue(stateDir: string): Queue {
       return item;
     },
 
-    async add(task: Task) {
+    async add(task: Task, dryRun = false) {
       const items = await load();
       if (items.some((i) => i.task.id === task.id)) return false;
-      items.push({ task: { ...task, title: hideKeys(task.title), body: hideKeys(task.body) }, state: 'queued', addedAt: new Date().toISOString(), attempts: 0 });
+      items.push({ task: { ...task, title: hideKeys(task.title), body: hideKeys(task.body) }, state: 'queued', addedAt: new Date().toISOString(), attempts: 0, ...(dryRun ? { dryRun } : {}) });
       await save(items);
       return true;
     },
