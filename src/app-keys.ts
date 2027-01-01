@@ -3,11 +3,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
-import { fenceHolds } from './agent/fence.ts';
+import { fenceHolds, openFiles } from './agent/fence.ts';
 import { ConfigError, type Config } from './config.ts';
 import type { Exec } from './exec.ts';
 import { resolveRepo } from './github.ts';
-import { keysDir, readKeychain, removeFromKeychain, saveToKeychain } from './keychain.ts';
+import { keychainFile, keysDir, readKeychain, removeFromKeychain, saveToKeychain } from './keychain.ts';
 import { isMac } from './platform.ts';
 import { writeState } from './state-file.ts';
 import type { Source, Task } from './types.ts';
@@ -84,8 +84,6 @@ export const tried = (repo: string, began: string, why?: string, needs?: string)
   delete a.failed;
   if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why, ...(needs ? { needs } : {}) };
 });
-/** The app needs one more key, and a person said to go on without it. So these are all it gets: its jobs start, and show what they can. */
-export const goOnWithout = (repo: string) => change(repo, (a) => { if (a.failed?.needs) { delete a.failed; a.openedAt = now(); } });
 /** It couldn't be tried at all, such as with no simulator: nothing was learned about the keys. */
 export const notTried = (repo: string) => change(repo, (a) => { delete a.trying; });
 export const jobWaits = (repo: string, task: string, name: string) => change(repo, (a) => { (a.waiting ??= {})[task] = name; });
@@ -106,7 +104,9 @@ export async function keepKeys(exec: Exec, repo: string, keys: Record<string, st
   try { await saveToKeychain(exec, repo, keys); } catch (err) {
     const fresh = names.filter((n) => !before[n]);
     const gone = await removeFromKeychain(exec, repo, fresh).then(() => true, () => false);
-    await change(repo, (a) => { for (const n of names) { if (before[n]) a.keys[n] = before[n]; else if (gone) delete a.keys[n]; } });
+    // One that was there before may have its new value already. Without an answer it counts as new: the app has to open with it again.
+    const there = await readKeychain(exec, repo, names.filter((n) => before[n])).catch(() => undefined);
+    await change(repo, (a) => { for (const n of names) { if (!before[n]) { if (gone) delete a.keys[n]; } else if (there && there[n] !== keys[n]) a.keys[n] = before[n]; } });
     throw err;
   }
   await noted();
@@ -123,6 +123,9 @@ export async function dropKeys(exec: Exec, repo: string, names = savedKeys(repo)
 export async function dropAllKeys(exec: Exec): Promise<number> {
   let count = 0;
   for (const repo of appsWithKeys()) count += (await dropKeys(exec, repo)).length;
+  // Nothing to guard any more, so the AI engineer works without the sandbox again.
+  rmSync(keychainFile(), { force: true });
+  openFiles();
   return count;
 }
 
@@ -138,6 +141,12 @@ export async function readKeys(exec: Exec, repo: string): Promise<Record<string,
   const gone = names.filter((n) => !keys[n]);
   if (gone.length) throw new ConfigError(`The Keychain no longer has ${gone.join(', ')}. Add it again: \`gridbuild secret add ${gone[0]}\`.`);
   return keys;
+}
+
+/** Before any text of a job is read, kept or logged: someone may have pasted a key into an issue or a review. */
+export async function hideSavedKeys(exec: Exec, repoDir: string): Promise<void> {
+  const repo = await keysRepo(exec, repoDir);
+  if (repo && isMac()) await readKeys(exec, repo);
 }
 
 /** True when everyone who wrote the task may change the app's code anyway. */
@@ -175,5 +184,6 @@ export async function jobKeys(o: { exec: Exec; config: Config; names: string[]; 
     await readKeys(o.exec, repo).catch(() => {});
     return { ...app, values: {}, refused: o.refusal ?? STRANGER };
   }
-  return { ...app, values: await readKeys(o.exec, repo) };
+  const values = await readKeys(o.exec, repo);
+  return { ...app, values: Object.fromEntries(Object.entries(values).filter(([n]) => !app.skipped.includes(n))) };
 }

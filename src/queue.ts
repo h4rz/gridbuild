@@ -4,6 +4,7 @@
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { hideKeys } from './redact.ts';
 import type { KeyNeeded, PullRequest, Queue, QueueItem, Task } from './types.ts';
 
 function alive(pid: number | undefined): boolean {
@@ -99,7 +100,7 @@ export function fileQueue(stateDir: string): Queue {
     async add(task: Task) {
       const items = await load();
       if (items.some((i) => i.task.id === task.id)) return false;
-      items.push({ task, state: 'queued', addedAt: new Date().toISOString(), attempts: 0 });
+      items.push({ task: { ...task, title: hideKeys(task.title), body: hideKeys(task.body) }, state: 'queued', addedAt: new Date().toISOString(), attempts: 0 });
       await save(items);
       return true;
     },

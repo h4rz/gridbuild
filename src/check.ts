@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { endLeftoverDeviceSessions, NO_DEVICE_TOOLS } from './devices/tools.ts';
-import { jobKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys } from './app-keys.ts';
 import { ConfigError, type Config } from './config.ts';
 import { missingAppSettings } from './doctor.ts';
 import { firstLine, type Exec } from './exec.ts';
@@ -154,6 +154,8 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   if (o.testName !== undefined && !config.test) throw new ConfigError('--test-name needs a "test" command in gridbuild.json.');
   const capped = monthCapMessage(config, await activity.read());
   if (capped) throw new ConfigError(capped);
+  // A change that gets no keys is checked also when they can't be read.
+  await hideSavedKeys(exec, config.repoDir).catch(() => {});
   const started = new Date().toISOString();
   d = { ...d, agent: taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: { usd: 0, runs: 0, unknown: 0 }, next: 'run the check again' }).agent };
   const goOn = () => { if (d.signal?.aborted) throw new Error('Stopped.'); };

@@ -82,7 +82,7 @@ export interface SendKeys {
   /** "owner/name": the keys are for this app only. */
   repo: string;
   /** Each machine, with the names of the settings the app's build there won't have. */
-  machines: { name: string; here: Here; missing: string[] }[];
+  machines: { name: string; here: Here; missing: string[]; /** Not one the command was for, so without a terminal it gets nothing. */ bystander?: boolean }[];
   /** A settings file named as an option: without a terminal, that is the yes. */
   file?: string;
   /** Where a path you type starts. */
@@ -108,7 +108,7 @@ export async function sendAppKeys(o: SendKeys): Promise<string[]> {
   for (const m of short) {
     const mine = m.missing.filter((n) => given.includes(n));
     let sent: string[] = [];
-    if (mine.length && (!o.interactive || await screen.confirm(`Send ${mine.join(', ')} to ${m.name}, for ${repo} only?`, false))) {
+    if (mine.length && (o.interactive ? await screen.confirm(`Send ${mine.join(', ')} to ${m.name}, for ${repo} only?`, false) : !m.bystander)) {
       try {
         await m.here('takeKeys', { repo, keys: Object.fromEntries(mine.map((n) => [n, values[n]])) });
         sent = mine;

@@ -10,7 +10,7 @@ import { checkApprovals } from './approval.ts';
 import { checkBusy } from './busy.ts';
 import { firstLine, type RunResult } from './exec.ts';
 import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
-import { jobKeys, mayUseKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys, mayUseKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
 import { endedSignIn, resumeJobs } from './needs/jobs.ts';
 import { watchNeeds } from './needs/needs.ts';
@@ -112,6 +112,7 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
 
 /** One look for work, and that work done. Returns what it did, such as "idle" or "worked github-5". */
 export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> {
+  await hideSavedKeys(d.exec, d.config.repoDir);
   await checkApprovals(d);
   const capped = monthCapMessage(d.config, await d.activity.read());
   if (capped) return `waiting: ${capped}`;
@@ -123,11 +124,15 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   await resumeJobs(d); // told to go on without a key, it may be ready already
   const notReady = await makeReady({ ...d, locked: true });
   await resumeJobs(d);
-  if (notReady) return `waiting: ${notReady}`;
 
   // This Mac's own unfinished tasks first: one stopped by Ctrl-C or a crash, or a plan just approved.
   const items = await d.queue.list();
-  const unfinished = items.find((i) => i.task.source === 'github' && (i.state === 'queued' || i.state === 'claimed'));
+  let unfinished: QueueItem | undefined;
+  for (const i of items.filter((x) => x.task.source === 'github' && (x.state === 'queued' || x.state === 'claimed'))) {
+    // One told to go on without a key may start where the app's other jobs can't.
+    if (!notReady || (i.skippedKeys && !await makeReady({ ...d, locked: true, skipped: i.skippedKeys }))) { unfinished = i; break; }
+  }
+  if (!unfinished && notReady) return `waiting: ${notReady}`;
   if (unfinished) return `worked ${await work(d, github, unfinished.task)}`;
 
   const review = await nextReview(d, github, items);

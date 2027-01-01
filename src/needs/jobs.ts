@@ -2,7 +2,7 @@
 // files, so the page works whether `gridbuild watch` runs or not, and a change is a note for the next look.
 import { readdir, readFile, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { goOnWithout, isReady, jobGoesOn, jobWaits, readiness, savedAt, type Readiness } from '../app-keys.ts';
+import { isReady, jobGoesOn, jobWaits, readiness, savedAt, type Readiness } from '../app-keys.ts';
 import { isWaiting } from '../approval.ts';
 import { gridbuildHome, type Config } from '../config.ts';
 import type { Exec } from '../exec.ts';
@@ -82,7 +82,6 @@ export async function resumeJobs(d: Pick<RunnerDeps, 'queue' | 'activity' | 'con
     if (k && (skip || ((savedAt(k.repo, k.name) ?? '') > (item.waitingSince ?? '') && isReady(k.repo)))) {
       await d.queue.keySettled(item.task.id, skip);
       await jobGoesOn(k.repo, item.task.id);
-      if (skip) await goOnWithout(k.repo);
       await d.activity.log(skip ? 'task.key-skipped' : 'task.key-added', { task: item.task.id });
     }
     // The key is fine, and the app's build stopped for another one: ask for that.

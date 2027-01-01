@@ -46,8 +46,10 @@ function profile(keyedApp = false): string {
   ].join('\n');
 }
 
-/** Whether this Mac keeps keys, for any app. Then every AI engineer on it works inside the sandbox. */
-export const keysAreKept = () => isMac() && existsSync(keychainFile());
+/** Whether this Mac keeps keys, for any app, or has a settings file they were taken from. Then every AI engineer on it works inside the sandbox. */
+export const keysAreKept = () => isMac() && (existsSync(keychainFile()) || existsSync(filesList()));
+/** Once no keys are left. */
+export const openFiles = () => rmSync(filesList(), { force: true });
 
 const inside = (cmd: string, args: string[], keyedApp = false): [string, string[]] => ['/usr/bin/sandbox-exec', ['-p', profile(keyedApp), cmd, ...args]];
 
@@ -59,7 +61,7 @@ export function fenced(exec: Exec, keyedApp = false): Exec {
 /** macOS can't start a sandbox inside another one, so a coding agent that brings its own couldn't run a command in this one. */
 export function fenceProblems(agent: Pick<Config['agent'], 'provider' | 'args'>): string[] {
   if (!keysAreKept() || agent.provider !== 'codex' || agent.args.some((a) => /^(--dangerously-bypass-approvals-and-sandbox|--yolo)$/.test(a))) return [];
-  return ['this Mac keeps app keys, so Gridbuild runs Codex in its own sandbox, and Codex can\'t use another one inside it. Put "--dangerously-bypass-approvals-and-sandbox" in "agent.args", or remove the keys with `gridbuild secret remove`'];
+  return ['this Mac keeps app keys, so Gridbuild runs Codex in its own sandbox, and Codex can\'t use another one inside it. Put "--dangerously-bypass-approvals-and-sandbox" in "agent.args", or remove the keys with `gridbuild secret remove --all`'];
 }
 
 /** Tries it with a made-up file. No keys leave the Keychain on a Mac where this fails. */

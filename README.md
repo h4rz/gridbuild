@@ -210,7 +210,7 @@ gridbuild secret remove EXPO_PUBLIC_MAPS_KEY    # or --all
 - **Who gets them.** Only jobs whose text was all written by people with write access, and only changes on a branch of your own repo. Never code from a fork.
 - **What is published.** Keys are taken out of pull requests, notes, logs and prompts, and nothing is pushed if a commit has one in it.
 - **Is it working?** Gridbuild opens the app once with its keys, and starts its jobs only after that worked.
-- **More than one machine.** `gridbuild machines add` offers to send the keys to each machine, after a yes for each, over your own SSH. Removing a machine deletes its keys; if it can't be reached, Gridbuild says they're still there.
+- **More than one machine.** `gridbuild machines add` offers to send the keys to each machine, after a yes for each, over your own SSH. With no one at the terminal, `--keys-file` sends them only to this machine and the ones named in the command. Removing a machine deletes its keys; if it can't be reached, Gridbuild says they're still there.
 - **Signing files and service accounts** are refused.
 - **Codex** can't start its own sandbox inside this one. On a Mac that keeps keys, leave `--dangerously-bypass-approvals-and-sandbox` in `agent.args`; it's there by default.
 

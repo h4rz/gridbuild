@@ -239,6 +239,8 @@ test('keys: an app that needs two is asked for each, and can go on without the s
   await requestSkip(t.state, 'github-42');
   await runOnce(t.deps, '42');
   assert.deepEqual(savedKeys(REPO), [KEY], 'the one that is fine stays');
+  assert.match((await makeReady({ ...t.deps, locked: true }))!, /doesn't build here without the key EXPO_PUBLIC_MAPS_KEY/, 'the app\'s other jobs still wait for it');
+  assert.equal(isReady(REPO), false);
   assert.match(t.opened[0].body, /NOT CHECKED/);
   assert.match(t.opened[0].body, /a key for this screen was missing/);
 });
@@ -254,4 +256,30 @@ test('keys: one changed while the app was opening isn\'t taken for one that work
   assert.match((await makeReady({ ...t.deps, devices: [ios] }))!, /changed while it was opened/);
   assert.equal(isReady(REPO), false);
   assert.equal(await makeReady({ ...t.deps, devices: [ios] }), undefined);
+});
+
+test('keys: a fix that reads a new setting is asked for its key', async () => {
+  const second = 'EXPO_PUBLIC_MAPS_KEY';
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'map.ts': `map(process.env.${second});\n` }); }, { run: `if test -e map.ts && test -z "$${second}"; then echo "Set ${second}"; exit 1; fi` });
+  await runOnce(t.deps, '42');
+  assert.deepEqual([(await t.deps.queue.list())[0].needsKey?.name, t.opened.length], [second, 0]);
+});
+
+test('keys: one in the text of a job is hidden before anything is kept, also in a new process', async () => {
+  const t = await setup(() => undefined);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  // As after a restart: this process never saw this value.
+  const other = 'made-up-key-from-before';
+  for (const id of t.mac.items.keys()) if (id.includes(REPO)) t.mac.items.set(id, Buffer.from(other).toString('base64'));
+  const task = { ...issue, title: `Fails at /v1?key=${other}`, body: `curl ${other}` };
+  await runOnce({ ...t.deps, sources: [{ ...t.deps.sources[0], get: async () => task }] }, '42').catch(() => {});
+  assert.match((await t.deps.queue.list())[0].task.title, /^Fails at/);
+  assert.ok(!allText(t.state).includes(other));
+});
+
+test('keys: a job told to go on without a saved key doesn\'t build with it', async () => {
+  const t = await setup(() => undefined);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  const keys = await jobKeys({ exec: t.deps.exec, config: t.deps.config, names: [KEY], allowed: async () => true, skipped: [KEY] });
+  assert.deepEqual([keys?.values, keys?.names], [{}, [KEY]]);
 });

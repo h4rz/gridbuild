@@ -18,7 +18,7 @@ import { toClip, videoLink } from './proof/clip.ts';
 import { deviceSession, devicesEnv, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, startDeviceSession, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { installPackages } from './packages.ts';
-import { jobKeys, jobWaits, mayUseKeys, type JobKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys, jobWaits, mayUseKeys, type JobKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
 import { keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady } from './trial.ts';
@@ -424,11 +424,16 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     await activity.log('worktree.ready', { task: task.id, branch: wt.branch, path: wt.path, base: p.base });
     if (!saved) await save('started');
 
-    const keys = await jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys });
-    d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
+    /** Looked up again after each fix: it may read a setting the app didn't read before. */
+    const findKeys = async () => {
+      const keys = await jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys });
+      d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
+      return keys;
+    };
+    const keys = await findKeys();
     if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
     const push = async () => {
-      if (keys) await refuseKeyInCommits(exec, wt.path, p.base);
+      if (d.keys) await refuseKeyInCommits(exec, wt.path, p.base);
       await d.host.push({ branch: wt.branch, worktree: wt.path });
     };
 
@@ -538,6 +543,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await persist();
       await save('fixed');
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix });
+      await findKeys();
     } else if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
       throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
     }
@@ -595,6 +601,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await discardChanges(exec, wt.path);
       Object.assign(p, { fix: await head(exec, wt.path), summary: asFixSummary(result.data, result.text) });
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix, retry: p.retries });
+      await findKeys();
       await test();
       await filmAfter();
     }
@@ -725,6 +732,7 @@ export async function refuseDuplicate(d: RunnerDeps, task: Task): Promise<void> 
 
 /** `gridbuild once <task>`: work one task now. */
 export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest | undefined> {
+  await hideSavedKeys(d.exec, d.config.repoDir);
   const task = await resolveTask(d, ref);
   await checkApprovals(d);
   const existing = (await d.queue.list()).find((i) => i.task.id === task.id);
@@ -732,7 +740,7 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
   // Only a machine where the app opens with its keys takes its jobs.
   await resumeJobs(d); // told to go on without a key, it may be ready already
-  const notReady = await makeReady({ ...d, locked: true });
+  const notReady = await makeReady({ ...d, locked: true, skipped: (await d.queue.list()).find((i) => i.task.id === task.id)?.skippedKeys });
   await resumeJobs(d);
   const waits = (await d.queue.list()).find((i) => i.task.id === task.id && i.state === 'needs-key');
   if (waits && !notReady) throw new Error(keyMessage(waits));

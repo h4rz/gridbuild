@@ -2,10 +2,10 @@
 // Every key is made up, and the Keychain is a pretend one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeFile, fenced } from '../src/agent/fence.ts';
-import { dropAllKeys, keepKeys, savedKeys } from '../src/app-keys.ts';
+import { dropAllKeys, keepKeys, savedAt, savedKeys } from '../src/app-keys.ts';
 import { run } from '../src/exec.ts';
 import { parseRemote } from '../src/github.ts';
 import { keychainFile } from '../src/keychain.ts';
@@ -61,6 +61,15 @@ test('keys: one the Keychain doesn\'t answer about is never forgotten, and a sav
   mac.broken.on = undefined;
   assert.equal(await dropAllKeys(exec), 2);
   assert.deepEqual(inKeychain(), []);
+
+  // Two changed at once, and only the first one made it.
+  await keepKeys(exec, REPO, keys);
+  const [shop, maps] = [savedAt(REPO, KEY)!, savedAt(REPO, MAPS)!];
+  await new Promise((r) => setTimeout(r, 5));
+  mac.broken.on = /add-generic-password.*MAPS_KEY/;
+  await assert.rejects(keepKeys(exec, REPO, { [KEY]: 'made-up-newer-key', [MAPS]: 'made-up-newer-maps' }), /didn't save EXPO_PUBLIC_MAPS_KEY/);
+  assert.ok(savedAt(REPO, KEY)! > shop);
+  assert.equal(savedAt(REPO, MAPS), maps);
 });
 
 test('keys: a settings file they came from is closed to the AI engineer too', async () => {
@@ -68,7 +77,7 @@ test('keys: a settings file they came from is closed to the AI engineer too', as
   const dir = realpathSync(tempDir());
   await writeFiles(dir, { '.env': `${KEY}=made-up-good-key\n`, other: 'open\n' });
   await readKeysFile('.env', [KEY], dir);
-  writeFileSync(keychainFile(), '');
+  assert.equal(existsSync(keychainFile()), false, 'also when the keys went only to another machine');
   const calls = fakeExec(() => ({}));
   await fenced(calls)('cat', ['x'], { timeoutMs: 1000 });
   assert.ok(calls.calls[0].args[1].includes(`(literal "${join(dir, '.env')}")`));

@@ -130,12 +130,16 @@ const TRY_AGAIN_MS = 6 * 3600_000;
 
 /**
  * Sees the app open here with its keys, once for each set of them. Until then this machine takes none of its jobs.
- * Returns why it isn't ready; undefined when it is, or when the app has no keys here.
+ * Returns why it isn't ready; undefined when it is, or when the app has no keys here. `skipped`: for a job told to go
+ * on without these, it is also ready when one of them is all that keeps the app from building.
  */
-export async function makeReady(o: { config: Config; exec: Exec; devices: DeviceProvider[]; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean }): Promise<string | undefined> {
+export async function makeReady(o: { config: Config; exec: Exec; devices: DeviceProvider[]; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean; skipped?: string[] }): Promise<string | undefined> {
   const repo = await keysRepo(o.exec, o.config.repoDir);
   if (!repo || isReady(repo)) return undefined;
   const { why } = await openWithKeys({ ...o, repo });
+  const last = readiness(repo);
+  const needs = last.state === 'failed' ? last.needs : undefined;
+  if (needs) return o.skipped?.includes(needs) ? undefined : `${repo} doesn't build here without the key ${needs}. Add it with \`gridbuild secret add ${needs}\``;
   return why ?? (isReady(repo) ? undefined : `the keys of ${repo} changed while it was opened here, so it has to open again`);
 }
 

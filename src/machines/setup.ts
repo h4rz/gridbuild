@@ -383,9 +383,10 @@ async function giveKeys(o: AddOptions, team: Member[]): Promise<string[]> {
   const repo = config && await resolveRepo(o.exec, o.repoDir);
   // Looking makes a copy of the repo on each machine, so only for an app that will be built there.
   if (!repo || o.answers.tryBuild === false && !o.answers.keysFile) return [];
+  const named = o.machines.map((m) => parseMachine(m).name);
   const machines = (await Promise.all(team.map(async (m) => {
     const missing = await m.here('missingKeys', { repo, config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000).catch(() => []);
-    return { name: m.name, here: m.here, missing };
+    return { name: m.name, here: m.here, missing, bystander: m.ssh !== undefined && !named.includes(m.name) };
   }))).filter((m) => m.missing.length);
   return sendAppKeys({ screen: o.screen, interactive: o.interactive, write: o.write, repo, machines, file: o.answers.keysFile, dir: process.cwd() });
 }

@@ -105,7 +105,8 @@ Answers for machines add, which with --yes asks nothing:
                            --yes alone never starts one
   --watch                  Then keep working this repo's issues, like gridbuild watch
   --keys-file <file>       The app's settings file, such as .env: sends the keys its builds miss,
-                           and nothing else from it. Also for secret add
+                           and nothing else from it, to this machine and the ones you
+                           name. Also for secret add
 
 Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --agent <name>           claude or codex

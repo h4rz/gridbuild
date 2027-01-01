@@ -106,6 +106,11 @@ test('app keys: with no one at the terminal, only a file named as an option send
   assert.deepEqual(t.kept, {});
   assert.deepEqual(await sendAppKeys({ ...o, file: '.env' }), [`studio: builds of octo/shop there won't have ${MAPS}.`]);
   assert.deepEqual(t.kept, { studio: { repo: 'octo/shop', keys: { [STORE]: 'made-up-store' } } });
+
+  // One that is in the team already, and wasn't named in the command.
+  const old = team({ attic: [STORE] });
+  const left = await sendAppKeys({ ...o, file: '.env', machines: old.machines.map((m) => ({ ...m, bystander: true })) });
+  assert.deepEqual([old.kept, left], [{}, [`attic: builds of octo/shop there won't have ${STORE}.`]]);
 });
 
 test('app keys: over SSH they go through standard input only, and no error brings one back', async () => {
