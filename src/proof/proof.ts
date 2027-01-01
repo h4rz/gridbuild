@@ -218,6 +218,8 @@ export async function filmOnce(
   let recorded: boolean;
   let lesson: string | undefined;
   let needsKey: NeedsKey | undefined;
+  /** An app may show a key it can't use, and nothing can take that out of a video. */
+  let keyOnScreen = false;
   const cwd = ctx.workdir ?? o.worktree;
   const clean = cwd !== o.worktree && !(await hasChanges(ctx.exec, cwd));
   try {
@@ -264,6 +266,7 @@ export async function filmOnce(
       // What it saw came from the missing key, so it says nothing about the problem or the fix.
       delete tried.reproduced;
       delete tried.reason;
+      keyOnScreen = hasKeys(ctx);
       const ask = canAsk(ctx.keys, name);
       if (ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: (text(missing.seen) ?? note ?? 'The app can\'t get past this screen without it.').slice(0, 300), wrong: name in ctx.keys.values });
       shown = { ok: false, why: ask.why || 'a key for this screen was missing' };
@@ -278,7 +281,9 @@ export async function filmOnce(
       await saveProcessLesson(ctx, o.task, step, lesson);
     }
   }
+  if (keyOnScreen) await rm(o.file, { force: true });
   if (needsKey) throw needsKey;
+  if (keyOnScreen) throw new Error(shown.why);
   if (recorded) {
     await checkVideo(ctx.exec, o.file);
     return { tried, shown };

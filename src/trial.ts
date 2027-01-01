@@ -111,7 +111,8 @@ export async function tryBuilds(o: {
       const e = err as Error;
       const output = e instanceof BuildFailed ? e.output : '';
       const hint = await whatToChange(output, platform);
-      const needs = keyItNames(o.keys, output).key?.name;
+      const key = keyItNames(o.keys, output).key;
+      const needs = key?.wrong ? undefined : key?.name;
       return { platform, result: 'failed', ...(needs ? { needs } : {}), detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
     } finally {
       await device.release?.();

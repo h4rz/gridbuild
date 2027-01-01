@@ -33,7 +33,7 @@ export class NeedsKey extends Error {
 /** Whether a person can be asked for this key. If not, `why` is what the pull request says, without naming it. */
 export function canAsk(keys: JobKeys, name: string): { ok: boolean; why: string } {
   if (keys.refused) return { ok: false, why: `a key for this screen was missing. ${keys.refused}` };
-  return keys.skipped.includes(name) ? { ok: false, why: 'a key for this screen was missing' } : { ok: true, why: '' };
+  return keys.skipped.includes(name) ? { ok: false, why: `a key for this screen ${keys.values[name] ? 'didn\'t work' : 'was missing'}` } :{ ok: true, why: '' };
 }
 
 /** By the whole path: two projects can each have a state folder with the same name. */
@@ -206,17 +206,20 @@ export async function refuseKeyInCommits(exec: Exec, worktree: string, base: str
   if (hideKeys(r.stdout) !== r.stdout) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }
 
-/** Whether a build's output says this setting is missing. An error that only quotes a line of code with its name doesn't. */
-function saysMissing(output: string, name: string): boolean {
-  return output.replace(/\x1b\[[0-9;]*m/g, '').split('\n').some((line) => new RegExp(`\\b${name}\\b`).test(line)
-    && !/^\s*>?\s*\d+\s*[|│]|;\s*$/.test(line)
-    && (/\b(missing|undefined|unset|set|required?|requires|needs?|needed|must|provide|not found|not defined|no value|empty|invalid)\b/i.test(line) || new RegExp(`^\\W*(at )?${name}\\W*$`).test(line)));
-}
+/** The lines of a build's output that name this setting, without the ones that only quote code. */
+const linesOn = (output: string, name: string) => output.replace(/\x1b\[[0-9;]*m/g, '').split('\n')
+  .filter((line) => new RegExp(`\\b${name}\\b`).test(line) && !/^\s*>?\s*\d+\s*[|│]|;\s*$/.test(line));
+const saysMissing = (output: string, name: string) => linesOn(output, name).some((line) =>
+  /\b(missing|undefined|unset|set|required?|requires|needs?|needed|must|provide|not found|not defined|no value|empty|invalid)\b/i.test(line) || new RegExp(`^\\W*(at )?${name}\\W*$`).test(line));
+const saysWrong = (output: string, name: string) => linesOn(output, name).some((line) => /\b(invalid|not valid|isn't valid|incorrect|wrong|malformed|rejected|expired|revoked|must|doesn't work)\b/i.test(line));
 
-/** For a build that stopped: the key it says is missing when a person can still add it, or else why it goes on without. */
+/** For a build that stopped: the key it says is missing or wrong when a person can still add it, or else why it goes on without. */
 export function keyItNames(keys: JobKeys | undefined, output: string): { key?: KeyNeeded; why?: string } {
-  const named = keys?.names.filter((n) => !keys.values[n] && saysMissing(output, n)) ?? [];
+  const named = keys?.names.filter((n) => (keys.values[n] ? saysWrong : saysMissing)(output, n)) ?? [];
   const name = named.find((n) => canAsk(keys!, n).ok);
-  if (name) return { key: { repo: keys!.repo, repoDir: keys!.repoDir, name, why: 'The app didn\'t build without it.', wrong: false } };
+  if (name) {
+    const wrong = !!keys!.values[name];
+    return { key: { repo: keys!.repo, repoDir: keys!.repoDir, name, why: wrong ? 'The app\'s build says it isn\'t right.' : 'The app didn\'t build without it.', wrong } };
+  }
   return named.length ? { why: canAsk(keys!, named[0]).why } : {};
 }

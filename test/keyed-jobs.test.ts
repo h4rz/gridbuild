@@ -13,7 +13,8 @@ import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
-import { keyedEnv, keyItNames } from '../src/proof/keyed.ts';
+import { keyedCheckout, keyedEnv, keyItNames, NeedsKey } from '../src/proof/keyed.ts';
+import { recordPhase } from '../src/proof/proof.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
 import { makeReady, readyKeys } from '../src/trial.ts';
@@ -303,6 +304,32 @@ test('keys: a job told to go on without a saved key doesn\'t build with it', asy
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   const keys = await jobKeys({ exec: t.deps.exec, config: t.deps.config, names: [KEY], allowed: async () => true, skipped: [KEY] });
   assert.deepEqual([keys?.values, keys?.names], [{}, [KEY]]);
+});
+
+test('keys: a video of a key that didn\'t work is never kept', async () => {
+  const t = await setup((_job, step) => (step === 'film' ? { shown: false, note: 'refused', missingKey: { name: KEY, seen: 'Invalid API key' } } : undefined));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  const keys = (await jobKeys({ exec: t.deps.exec, config: t.deps.config, names: [KEY], allowed: async () => true }))!;
+  const film = async (skipped: string[]) => {
+    const worktree = await keyedCheckout(t.deps, 'x', await gitIn(t.repo, 'rev-parse', 'HEAD'));
+    return recordPhase({ ...t.deps, keys: { ...keys, skipped }, workdir: t.repo }, { task: issue, worktree, outDir: join(t.state, 'proof'), phase: 'after' });
+  };
+  // As after a review, where no one is asked.
+  const filmed = await film([KEY]);
+  assert.deepEqual([filmed.videos, filmed.notChecked], [[], ['iOS Simulator after video: a key for this screen didn\'t work']]);
+  await assert.rejects(film([]), NeedsKey);
+  assert.deepEqual(readdirSync(join(t.state, 'proof')).filter((f) => f.endsWith('.mp4')), []);
+});
+
+test('keys: a build that says a key it got is wrong asks for it again', async () => {
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'map.ts': `map(process.env.${KEY});\n` }); }, { source: 'start();\n', run: `if test -e map.ts && test "$${KEY}" != ${GOOD}; then echo "${KEY} is invalid"; exit 1; fi` });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: 'made-up-wrong-key' });
+  await runOnce(t.deps, '42');
+  const [item] = await t.deps.queue.list();
+  assert.deepEqual([item.state, item.needsKey?.name, item.needsKey?.wrong, t.opened.length], ['needs-key', KEY, true, 0]);
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  assert.ok(await runOnce(t.deps, '42'));
 });
 
 test('keys: only output that says a key is missing counts, not an error that quotes the code it is in', () => {
