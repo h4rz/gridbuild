@@ -38,7 +38,7 @@ async function setup(act: Act, o: { writers?: boolean; run?: string; source?: st
   await gitIn(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   const state = tempDir();
   // A build that leaves the key in what it makes, in what it prints, and in a cache.
-  const build = `mkdir -p out && printf '%s' "$${KEY}" > out/app && cp app.ts out/source && echo "bundled ${KEY} is $${KEY}" && printf '%s' "$${KEY}" > "$TMPDIR/cache-of-${process.pid}"`;
+  const build = `mkdir -p out && printf '%s' "$${KEY}" > out/app && cp app.ts out/source && echo "bundled ${KEY} is $${KEY}" && printf '%s' "$${KEY}" > "\${TMPDIR:-out}/cache-of-${process.pid}"`;
   const config = parseConfig({ stateDir: state, baseBranch: 'main', proof: { ios: { run: o.run ?? build } }, plan: { check: false } }, repo);
   const mac = pretendMac();
   const builds: { cwd: string; env: Record<string, string | undefined> }[] = [];
