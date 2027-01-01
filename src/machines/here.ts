@@ -12,10 +12,9 @@ import { iosSimulator } from '../devices/ios.ts';
 import { firstLine, type Exec } from '../exec.ts';
 import { NAME, parseFleet, readFleet, REPO, writeFleet, type Fleet } from '../fleet.ts';
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
-import { missingAppSettings } from '../doctor.ts';
 import { hideKeys, hideKeysIn, hideValues } from '../redact.ts';
 import { look } from '../setup.ts';
-import { openWithKeys, tryBuilds, type Tried } from '../trial.ts';
+import { missingFromJobs, openWithKeys, tryBuilds, type Tried } from '../trial.ts';
 import type { DeviceProvider } from '../types.ts';
 import { KEY_NAME, keyProblem } from './app-keys.ts';
 import { inLoginSession } from './session.ts';
@@ -214,7 +213,7 @@ async function act(d: HereDeps, action: string, body: any): Promise<unknown> {
       const config = await loadConfig(await copyOf(d, body), d.exec);
       const repo = await keysRepo(d.exec, config.repoDir);
       const has = repo ? savedKeys(repo) : [];
-      return (await missingAppSettings(d.exec, config.repoDir, config)).filter((n) => KEY_NAME.test(n) && !has.includes(n));
+      return (await missingFromJobs(d.exec, config)).filter((n) => KEY_NAME.test(n) && !has.includes(n));
     }
     case 'takeKeys': return takeKeys(d, body);
     case 'dropKeys':

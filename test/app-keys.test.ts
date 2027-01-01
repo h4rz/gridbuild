@@ -12,7 +12,7 @@ import { answerHere, overSsh, thisMachine, type Here } from '../src/machines/her
 import { quietScreen, readHidden, type Screen } from '../src/machines/screen.ts';
 import { hideKeys, hideValues, redact, writePrivate } from '../src/redact.ts';
 import { defaultAsk } from '../src/setup.ts';
-import { fakeExec, fixtureRepo, gitAndFakes, tempDir, writeFiles } from './fakes.ts';
+import { fakeExec, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const STORE = 'EXPO_PUBLIC_STORE_KEY';
 const MAPS = 'EXPO_PUBLIC_MAPS_KEY';
@@ -175,6 +175,15 @@ test('app keys: a machine names what its builds won\'t have, without a value', a
   const dir = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ proof: { ios: { run: 'build' } } }), 'a.ts': `use(process.env.${STORE}, process.env.${MAPS});\n`, '.env': `${MAPS}=made-up-maps\n` });
   const here = thisMachine({ exec: gitAndFakes(), env: {} });
   assert.deepEqual(await here('missingKeys', { repo: 'octo/shop', config: null, dir }), [STORE]);
+  // The copy a machine has may be older than what its jobs build.
+  const copy = join(tempDir(), 'copy');
+  await run('git', ['clone', '-q', dir, copy]);
+  writeFiles(dir, { 'b.ts': 'use(process.env.EXPO_PUBLIC_NEW_KEY);\n' });
+  await gitIn(dir, 'add', '-A');
+  await gitIn(dir, 'commit', '-qm', 'Newer');
+  assert.deepEqual(await here('missingKeys', { repo: 'octo/shop', config: null, dir: copy }), ['EXPO_PUBLIC_NEW_KEY', STORE].sort());
+  const slow = thisMachine({ exec: async (cmd, args, o) => (args.includes('grep') ? { code: 143, stdout: '', stderr: '', timedOut: true } : run(cmd, args, o)), env: {} });
+  await assert.rejects(slow('missingKeys', { repo: 'octo/shop', config: null, dir }), /couldn't be searched.*timed out/);
   const odd = overSsh(async () => ({ code: 0, stdout: 'gridbuild-here {"v":2,"ok":true,"value":["PATH"]}\n', stderr: '', timedOut: false }));
   assert.match(await rejected(odd('missingKeys', { repo: 'octo/shop', config: null })), /makes no sense/);
   assert.equal(existsSync(join(dir, 'keys')), false);

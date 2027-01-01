@@ -100,9 +100,11 @@ export async function publicRepoCheck(exec: Exec, repo: string, config: Config):
  * when it builds, so one that is missing can leave the app stuck on its first screen. Gridbuild builds in a fresh
  * checkout: a .env file that git ignores isn't there, and a variable gets through only when `agent.env` lists it.
  */
-export async function missingAppSettings(exec: Exec, repoDir: string, config: Pick<Config, 'agent' | 'proof'>): Promise<string[]> {
+export async function missingAppSettings(exec: Exec, repoDir: string, config: Pick<Config, 'agent' | 'proof'>, commit = 'HEAD'): Promise<string[]> {
   const names = async (pattern: string, files: string[]) => {
-    const r = await exec('git', ['grep', '-hoE', pattern, 'HEAD', '--', ...files], { cwd: repoDir, timeoutMs: 15_000 });
+    const r = await exec('git', ['grep', '-hoE', pattern, commit, '--', ...files], { cwd: repoDir, timeoutMs: 60_000 });
+    // 1: nothing found. Anything else isn't an answer.
+    if (r.code !== 0 && r.code !== 1 || r.timedOut) throw new Error(`The app's code couldn't be searched for the settings it reads${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr)}`);
     return new Set(r.stdout.match(/EXPO_PUBLIC_\w+/g) ?? []);
   };
   const read = await names('process\\.env\\.EXPO_PUBLIC_[A-Za-z0-9_]+', ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', ':!*.test.*', ':!*.spec.*']);

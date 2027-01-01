@@ -28,6 +28,23 @@ export interface Tried {
   needs?: string;
 }
 
+/** What a task starts from. Offline, the copy of it that is here. */
+async function startCommit(exec: Exec, config: Config, fork?: { remote: string }): Promise<string> {
+  const remote = fork?.remote ?? 'origin';
+  return baseCommit(exec, config.repoDir, config.baseBranch, true, remote)
+    .catch(() => baseCommit(exec, config.repoDir, `${remote}/${config.baseBranch}`, false))
+    .catch((err) => {
+      if (fork) throw err; // the local branch is the fork's, not what a task builds
+      return baseCommit(exec, config.repoDir, config.baseBranch, false);
+    });
+}
+
+/** The settings a new task's builds won't have: what is checked out here may be older, or someone's own work. */
+export async function missingFromJobs(exec: Exec, config: Config): Promise<string[]> {
+  const { fork } = await checkRepo(exec, config.repoDir, config.github.repo);
+  return missingAppSettings(exec, config.repoDir, config, await startCommit(exec, config, fork));
+}
+
 /** Tries `proof.<platform>.run` on each device, one device at a time. */
 export async function tryBuilds(o: {
   config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void;
@@ -52,14 +69,7 @@ export async function tryBuilds(o: {
     try {
       const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);
       if (problem) return none(problem);
-      // What a task starts from. Offline, the copy of it that is here.
-      const remote = fork?.remote ?? 'origin';
-      const commit = await baseCommit(exec, config.repoDir, config.baseBranch, true, remote)
-        .catch(() => baseCommit(exec, config.repoDir, `${remote}/${config.baseBranch}`, false))
-        .catch((err) => {
-          if (fork) throw err; // the local branch is the fork's, not what a task builds
-          return baseCommit(exec, config.repoDir, config.baseBranch, false);
-        });
+      const commit = await startCommit(exec, config, fork);
       if (hasKeys(o)) worktree = await keyedCheckout({ config, exec }, TASK, commit, true);
       else await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
     } catch (err) {
@@ -167,7 +177,7 @@ export async function openWithKeys(o: { config: Config; exec: Exec; devices: Dev
     const values = await readKeys(o.exec, repo);
     await startedTrying(repo);
     await o.activity?.log('app.opening', { repo, note: 'once with its keys, before its first job. This can take minutes' });
-    const all = await tryBuilds({ ...o, write: o.write ?? (() => {}), keys: { repo, repoDir: o.config.repoDir, values, names: await missingAppSettings(o.exec, o.config.repoDir, o.config), skipped: [] } });
+    const all = await tryBuilds({ ...o, write: o.write ?? (() => {}), keys: { repo, repoDir: o.config.repoDir, values, names: await missingFromJobs(o.exec, o.config), skipped: [] } });
     const failed = all.find((t) => t.result === 'failed');
     if (failed) {
       const why = firstLine(failed.detail);

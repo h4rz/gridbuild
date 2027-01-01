@@ -172,7 +172,7 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   const checkout = (commit: string) => createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
   try {
     const keys = await readyKeys(d, async () => jobKeys({
-      exec, config, names: await missingAppSettings(exec, config.repoDir, config), allowed: async () => !!target.pushed,
+      exec, config, names: await missingAppSettings(exec, config.repoDir, config, target.after), allowed: async () => !!target.pushed,
       refusal: 'Gridbuild gives an app\'s keys only to a change that is on a branch of the repo itself',
     }));
     // No one is asked for a key here: the check says what it couldn't see.
