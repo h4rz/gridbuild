@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { join } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
@@ -14,7 +14,7 @@ import { needsActions } from '../src/needs/needs.ts';
 import { PAGE } from '../src/needs/page.ts';
 import { serveNeeds } from '../src/needs/server.ts';
 import { fileActivity } from '../src/activity.ts';
-import { fileQueue, lockStateDir } from '../src/queue.ts';
+import { fileQueue } from '../src/queue.ts';
 import { writeState } from '../src/state-file.ts';
 import { fakeExec, tempDir } from './fakes.ts';
 import { pretendMac } from './pretend-mac.ts';
@@ -194,10 +194,20 @@ test('needs you: a task from a file goes on only when you run it, and the page s
   await t.queue.claim('file-blank');
   await t.queue.awaitKey('file-blank', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
   const { id } = (await t.list()).needs.find((n) => n.at?.task === 'file-blank')!;
-  const lock = lockStateDir(t.stateDir);
+  // Another process, one that runs for as long as this test.
+  writeFileSync(join(t.stateDir, 'gridbuild.lock'), `${process.ppid}\n`);
   const { next } = (await t.actions.skip({ id })) as { next: string };
-  lock.release();
   assert.match(next, /gridbuild once file-blank`, once the Gridbuild that runs now has stopped/);
+});
+
+test('needs you: an issue goes on by itself only where `watch` runs', async () => {
+  const t = await project();
+  const { id } = (await t.list()).needs[0];
+  const next = async () => ((await t.actions.job({ id })) as { next: string }).next;
+  writeFileSync(join(t.stateDir, 'gridbuild.lock'), `${process.ppid}\n`);
+  assert.match(await next(), /gridbuild once 42`, once the Gridbuild that runs now has stopped/);
+  writeFileSync(join(t.stateDir, 'watch.pid'), String(process.ppid));
+  assert.equal(await next(), 'You can close this page.');
 });
 
 test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {

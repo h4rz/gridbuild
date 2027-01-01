@@ -25,7 +25,7 @@ export interface Tried {
   result: 'opened' | 'failed' | 'not tried';
   detail: string;
   /** The key its build stopped for. */
-  needs?: string;
+  needs?: { name: string; wrong: boolean };
 }
 
 /** What a task starts from. Offline, the copy of it that is here. */
@@ -112,8 +112,7 @@ export async function tryBuilds(o: {
       const output = e instanceof BuildFailed ? e.output : '';
       const hint = await whatToChange(output, platform);
       const key = keyItNames(o.keys, output).key;
-      const needs = key?.wrong ? undefined : key?.name;
-      return { platform, result: 'failed', ...(needs ? { needs } : {}), detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
+      return { platform, result: 'failed', ...(key ? { needs: { name: key.name, wrong: key.wrong } } : {}), detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
     } finally {
       await device.release?.();
     }
@@ -151,7 +150,8 @@ export async function makeReady(o: { config: Config; exec: Exec; devices: Device
   const { why } = await openWithKeys({ ...o, repo });
   const last = readiness(repo);
   const needs = last.state === 'failed' ? last.needs : undefined;
-  if (needs) return `${repo} doesn't build here without the key ${needs}. Add it with \`gridbuild secret add ${needs}\``;
+  if (needs?.wrong) return `${repo} doesn't build here: it says the key ${needs.name} isn't right. Change it with \`gridbuild secret add ${needs.name}\``;
+  if (needs) return `${repo} doesn't build here without the key ${needs.name}. Add it with \`gridbuild secret add ${needs.name}\``;
   return why ?? (isReady(repo) ? undefined : `the keys of ${repo} changed while it was opened here, so it has to open again`);
 }
 

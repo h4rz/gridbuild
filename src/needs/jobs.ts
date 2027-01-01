@@ -86,10 +86,10 @@ export async function resumeJobs(d: Pick<RunnerDeps, 'queue' | 'activity' | 'con
     }
     // The key is fine, and the app's build stopped for another one: ask for that.
     const app = k && !skip ? readiness(k.repo) : undefined;
-    if (k && app?.state === 'failed' && app.needs && app.needs !== k.name && (savedAt(k.repo, k.name) ?? '') > (item.waitingSince ?? '')) {
-      await d.queue.awaitKey(item.task.id, { ...k, name: app.needs, why: 'The app didn\'t build without it.', wrong: false });
-      await jobWaits(k.repo, item.task.id, app.needs);
-      await d.activity.log('task.needs-key', { task: item.task.id, key: app.needs, wrong: false });
+    if (k && app?.state === 'failed' && app.needs && app.needs.name !== k.name && (savedAt(k.repo, k.name) ?? '') > (item.waitingSince ?? '')) {
+      await d.queue.awaitKey(item.task.id, { ...k, ...app.needs, why: app.needs.wrong ? 'The app\'s build says it isn\'t right.' : 'The app didn\'t build without it.' });
+      await jobWaits(k.repo, item.task.id, app.needs.name);
+      await d.activity.log('task.needs-key', { task: item.task.id, key: app.needs.name, wrong: app.needs.wrong });
     }
     if (skip) await rm(file, { force: true });
   }

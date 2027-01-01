@@ -18,8 +18,8 @@ interface App {
   keys: Record<string, string>;
   /** When the app was last seen open here with exactly these keys. */
   openedAt?: string;
-  /** Why it didn't open with them, the last time it was tried, and the other key its build asked for. */
-  failed?: { at: string; why: string; needs?: string };
+  /** Why it didn't open with them, the last time it was tried, and the key its build asked for or refused. */
+  failed?: { at: string; why: string; needs?: { name: string; wrong: boolean } };
   /** Why it couldn't be tried at all, the last time. */
   notTried?: string;
   /** Being tried now, by this process. */
@@ -69,7 +69,7 @@ export const isReady = (repo: string): boolean => { const app = read()[id(repo)]
 export const waitsForKey = (repo: string): boolean => Object.keys(read()[id(repo)]?.waiting ?? {}).length > 0;
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
-export type Readiness = { state: 'ready' } | { state: 'not tried'; why?: string } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string; needs?: string };
+export type Readiness = { state: 'ready' } | { state: 'not tried'; why?: string } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string; needs?: { name: string; wrong: boolean } };
 export function readiness(repo: string): Readiness {
   const app = read()[id(repo)];
   if (app?.trying && alive(app.trying.pid)) return { state: 'trying', since: app.trying.at };
@@ -82,7 +82,7 @@ export const startedTrying = (repo: string) => change(repo, (a) => { a.trying = 
 /** Which keys the app has, and since when. */
 export const keyTimes = (repo: string): Record<string, string> => read()[id(repo)]?.keys ?? {};
 /** Only for the keys it was tried `withKeys`: after one was added, changed or removed, it starts over. */
-export const tried = (repo: string, withKeys: Record<string, string>, why?: string, needs?: string) => change(repo, (a) => {
+export const tried = (repo: string, withKeys: Record<string, string>, why?: string, needs?: { name: string; wrong: boolean }) => change(repo, (a) => {
   delete a.trying;
   delete a.notTried;
   if (!isDeepStrictEqual(a.keys, withKeys)) return;

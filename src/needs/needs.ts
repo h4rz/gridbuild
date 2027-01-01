@@ -12,7 +12,7 @@ import { keyProblem } from '../machines/app-keys.ts';
 import { overSsh } from '../machines/here.ts';
 import { addressOf } from '../machines/setup.ts';
 import { connect, lookUp, plain } from '../machines/ssh.ts';
-import { fileQueue, workedBy } from '../queue.ts';
+import { fileQueue, watched, workedBy } from '../queue.ts';
 import { hideKeys, hideValues } from '../redact.ts';
 import { dueAlerts, openLink, showAlert } from './alert.ts';
 import { endedSignIn, jobNeeds, requestSkip, runningJobs, signInNeed, stateFolders, type Need } from './jobs.ts';
@@ -29,6 +29,8 @@ export interface NeedsOptions {
 }
 
 const minutes = (since: string) => { const m = Math.floor((Date.now() - Date.parse(since)) / 60_000); return m < 1 ? 'just started' : `${m} min so far`; };
+/** Another Gridbuild works there: this one can't. */
+const busy = (stateDir: string) => ![undefined, process.pid].includes(workedBy(stateDir));
 const text = (err: unknown) => hideKeys(plain(err instanceof Error ? err.message : String(err)));
 
 export function needsActions(o: NeedsOptions): Actions {
@@ -76,8 +78,10 @@ export function needsActions(o: NeedsOptions): Actions {
     const again = `gridbuild once ${item.task.source === 'github' ? item.task.ref : task}`;
     if (item.dryRun) return `It was a dry run, so go on with \`${again} --dry-run\`.`;
     // `watch` goes on with issues only.
-    if (item.task.source !== 'github') return `Go on with \`${again}\`${workedBy(stateDir) !== undefined ? ', once the Gridbuild that runs now has stopped' : ''}.`;
-    return workedBy(stateDir) !== undefined ? undefined : `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.`;
+    const issue = item.task.source === 'github';
+    if (issue && watched(stateDir)) return undefined;
+    if (busy(stateDir)) return `Go on with \`${again}\`, once the Gridbuild that runs now has stopped.`;
+    return issue ? `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.` : `Go on with \`${again}\`.`;
   };
   const soon = <T>(p: Promise<T>, otherwise: T) => Promise.race([p, new Promise<T>((done) => { setTimeout(() => done(otherwise), 1500).unref(); })]);
 
@@ -141,13 +145,13 @@ export function needsActions(o: NeedsOptions): Actions {
       const waits = item?.state === 'needs-key' && item.waitingSince === since;
       // The job tried again with this key, and stopped for one again.
       if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: item.needsKey!.why };
-      if (waits && app.state === 'failed' && !(app.needs && app.needs !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
+      if (waits && app.state === 'failed' && !(app.needs && app.needs.name !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
       const steps: Step[] = [
         (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
         app.state === 'ready' || !waits ? { state: 'ok', text: `App opened on ${self}` }
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
           : app.state === 'not tried' && app.why ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
-          : { state: 'wait', text: `Opening app on ${self}`, note: workedBy(stateDir) !== undefined ? 'After the job that runs now' : 'Starts soon' },
+          : { state: 'wait', text: `Opening app on ${self}`, note: watched(stateDir) ? 'After the job that runs now' : busy(stateDir) ? 'When you start its job again' : 'Starts soon' },
         ...[...(known?.others.values() ?? [])].flat(),
       ];
       const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`.`;

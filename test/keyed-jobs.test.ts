@@ -13,7 +13,8 @@ import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
-import { keyedCheckout, keyedEnv, keyItNames, NeedsKey } from '../src/proof/keyed.ts';
+import { keyedCheckout, keyedEnv, keyItNames, NeedsKey, refuseKeyInCommits } from '../src/proof/keyed.ts';
+import { writeState } from '../src/state-file.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
@@ -185,6 +186,16 @@ test('keys: a commit with a key in it is never pushed', async () => {
   const [item] = await t.deps.queue.list();
   assert.match(item.error!, /has one of the app's keys in it, so nothing was pushed/);
   assert.deepEqual([t.pushed, item.error!.includes(GOOD)], [[], false]);
+
+  // It is remembered: once the key was changed, nothing here knows the old one any more.
+  const at = { worktree: join(t.state, 'worktrees/github-42'), base: 'origin/main', runDir: join(t.state, 'runs/github-42') };
+  const noted = join(at.runDir, 'commits-with-keys.json');
+  const bad = (await gitIn(at.worktree, 'rev-parse', 'HEAD')).trim();
+  assert.deepEqual(JSON.parse(readFileSync(noted, 'utf8')), [bad]);
+  await gitIn(at.worktree, 'commit', '-q', '--allow-empty', '-m', 'Later');
+  await refuseKeyInCommits(t.deps.exec, { ...at, base: bad });
+  await writeState(noted, [(await gitIn(at.worktree, 'rev-parse', 'HEAD')).trim()]);
+  await assert.rejects(refuseKeyInCommits(t.deps.exec, { ...at, base: bad }), /nothing was pushed/);
 });
 
 test('keys: they are kept for the repo the code came from, and only where the AI engineer can\'t look', async () => {
@@ -318,7 +329,17 @@ test('keys: a video of a key that didn\'t work is never kept', async () => {
   const filmed = await film([KEY]);
   assert.deepEqual([filmed.videos, filmed.notChecked], [[], ['iOS Simulator after video: a key for this screen didn\'t work']]);
   await assert.rejects(film([]), NeedsKey);
-  assert.deepEqual(readdirSync(join(t.state, 'proof')).filter((f) => f.endsWith('.mp4')), []);
+  const videos = () => readdirSync(join(t.state, 'proof')).filter((f) => f.endsWith('.mp4'));
+  assert.deepEqual(videos(), []);
+
+  // A recorder that leaves a video, and then fails.
+  const [ios] = t.deps.devices;
+  t.deps.devices[0] = { ...ios, record: async (id, file) => {
+    const r = await ios.record(id, file);
+    return { stop: async () => { await r.stop(); writeFiles(join(t.state, 'proof'), { 'ios-after.mp4': 'x' }); throw new Error('ended early'); } };
+  } };
+  await assert.rejects(film([]), NeedsKey);
+  assert.deepEqual(videos(), []);
 });
 
 test('keys: a build that says a key it got is wrong asks for it again', async () => {
@@ -330,6 +351,32 @@ test('keys: a build that says a key it got is wrong asks for it again', async ()
   await new Promise((r) => setTimeout(r, 5));
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   assert.ok(await runOnce(t.deps, '42'));
+});
+
+test('keys: of two keys, the one the build refuses is the one asked for', async () => {
+  const second = 'EXPO_PUBLIC_MAPS_KEY';
+  const t = await setup(() => undefined, { source: `start(process.env.${KEY}, process.env.${second});\n`, run: `if test "$${KEY}" != ${GOOD}; then echo "${KEY} is invalid"; exit 1; fi` });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: 'made-up-wrong-key' });
+  await t.deps.queue.add(issue);
+  await t.deps.queue.claim('github-42');
+  await t.deps.queue.awaitKey('github-42', { repo: REPO, repoDir: t.repo, name: second, why: 'x', wrong: false });
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [second]: 'made-up-maps-key' });
+  await assert.rejects(runOnce(t.deps, '42'), /it says the key EXPO_PUBLIC_SHOP_KEY isn't right/);
+  const [item] = await t.deps.queue.list();
+  assert.deepEqual([item.needsKey?.name, item.needsKey?.wrong], [KEY, true]);
+});
+
+test('keys: a changed key never builds on top of what the old one left', async () => {
+  const t = await setup(() => undefined);
+  const commit = (await gitIn(t.repo, 'rev-parse', 'HEAD')).trim();
+  const checkout = (value: string) => keyedCheckout({ ...t.deps, keys: { repo: REPO, repoDir: t.repo, values: { [KEY]: value }, names: [KEY], skipped: [] } }, 'x', commit);
+  const path = await checkout('made-up-old-key');
+  writeFiles(path, { 'out/made': 'made-up-old-key' });
+  await checkout('made-up-old-key');
+  assert.ok(existsSync(join(path, 'out/made')));
+  await checkout(GOOD);
+  assert.ok(!existsSync(join(path, 'out/made')));
 });
 
 test('keys: only output that says a key is missing counts, not an error that quotes the code it is in', () => {
