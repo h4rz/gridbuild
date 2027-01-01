@@ -751,7 +751,7 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (capped) throw new Error(capped);
   const prCap = await openPrCap(d);
   if (prCap) throw new Error(prCap);
-  const item = await d.queue.claim(task.id);
+  const item = await d.queue.claim(task.id, d.dryRun);
   if (!item) throw new Error(`Task ${task.id} is being worked on by another Gridbuild process`);
   return workTask(d, item);
 }

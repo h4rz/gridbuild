@@ -228,6 +228,32 @@ test('watch: a failed task gives the issue back and labels it failed; one it cou
   assert.ok(blocked.labels.at(-1)!.join(' ').includes(`--add-label ${BLOCKED} --remove-label ${WORKING}`));
 });
 
+test('watch: a dry run that stopped halfway is never picked up, unless its issue gets the label', async () => {
+  const gh = fakeGitHub();
+  const { deps, github, host } = await setup(gh);
+  await deps.queue.add(await deps.sources[0].get('2'));
+  await deps.queue.claim('github-2', true);
+  await deps.queue.release('github-2');
+  assert.equal(await watchStep(deps, github), 'idle');
+  assert.deepEqual(host.pushed, []);
+
+  const labelled = { ...deps, exec: fakeGitHub({ issues: [issues[2]] }).exec };
+  assert.equal(await watchStep(labelled, await connect(labelled)), 'worked github-2');
+  const [item] = await deps.queue.list();
+  assert.deepEqual([item.state, item.dryRun, host.pushed], ['done', undefined, ['gridbuild/github-2']]);
+});
+
+test('watch: after a review, a video that doesn\'t show the change says so, and so does what wasn\'t filmed', async () => {
+  const { deps, github } = await setup(fakeGitHub({ issues: [issues[2]] }));
+  assert.equal(await watchStep(deps, github), 'worked github-2');
+  const later = fakeGitHub({ writers: ['maya'], prs: [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }] });
+  const good = engineer();
+  const d = { ...deps, exec: later.exec, agent: fakeAgent(async (job) => (job.schema === FIX_SCHEMA ? good.run(job) : { data: { shown: false, note: 'a login is in the way' } })) };
+  assert.equal(await watchStep(d, await connect(d)), 'reviewed github-2');
+  assert.match(later.comments[0], /After the change:\n\nOnly an attempt, it doesn't show the change:\n\n/);
+  assert.match(later.comments[0], /- NOT CHECKED: .*after video: .*a login is in the way/);
+});
+
 test('watch: makes the changes a reviewer with write access asked for, once per review, up to the round limit', async () => {
   const review = (login: string, at: string, body: string) => ({ author: { login }, state: 'CHANGES_REQUESTED', body, submittedAt: at });
   const pr = (reviews: unknown[]) => [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews }];

@@ -4,7 +4,7 @@
 //
 // Several Macs can watch one repo. An issue is claimed by creating its branch, gridbuild/github-<n>,
 // on GitHub: creating a branch that exists fails, so only one Mac gets each issue.
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { FIX_SCHEMA, fixPrompt, readRepoRules, readRepoSkills } from './agent/prompt.ts';
 import { checkApprovals } from './approval.ts';
 import { checkBusy } from './busy.ts';
@@ -20,7 +20,7 @@ import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
 import { prTitle, taskTrailer } from './pr/body.ts';
 import { videoLink } from './proof/clip.ts';
-import { recordPhase, runTests, agentEvent, testLine } from './proof/proof.ts';
+import { recordPhase, runTests, agentEvent, stillBroken, testLine } from './proof/proof.ts';
 import { openPrCap } from './public-repo.ts';
 import { redact, writePrivate } from './redact.ts';
 import { filmFix, fixNotSeen, publishVideos, runOnce, type Progress, type RunnerDeps } from './runner.ts';
@@ -128,7 +128,7 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   // This Mac's own unfinished tasks first: one stopped by Ctrl-C or a crash, or a plan just approved.
   const items = await d.queue.list();
   let unfinished: QueueItem | undefined;
-  for (const i of items.filter((x) => x.task.source === 'github' && (x.state === 'queued' || x.state === 'claimed'))) {
+  for (const i of items.filter((x) => x.task.source === 'github' && !x.dryRun && (x.state === 'queued' || x.state === 'claimed'))) {
     // One told to go on without a key may start where the app's other jobs can't.
     if (!notReady || (i.skippedKeys && !await makeReady({ ...d, locked: true, skipped: i.skippedKeys }))) { unfinished = i; break; }
   }
@@ -214,7 +214,9 @@ async function work(d: RunnerDeps, github: GitHub, task: Task): Promise<string> 
   }
   // Ctrl-C: the claim stays, and this Mac resumes the task on its next start.
   if (d.signal?.aborted) return task.id;
-  const state = (await d.queue.list()).find((i) => i.task.id === task.id)?.state;
+  const item = (await d.queue.list()).find((i) => i.task.id === task.id);
+  // Still a dry run's: this one stopped before it began, and no later look would pick it up.
+  const state = item?.dryRun ? undefined : item?.state;
   if (state === 'done') {
     await labels(github, task, [], [WORKING]);
   } else if (state !== 'plan-proposed' && state !== 'needs-key' && state !== 'queued' && state !== 'claimed') {
@@ -364,12 +366,16 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     const links = await publishVideos(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { changed?: unknown };
     const changed = typeof data.changed === 'string' && data.changed.trim() ? data.changed.trim() : firstLine(result.text);
-    const videos = Object.entries(links).map(([name, url]) => videoLink(name, url));
+    const videos = after.videos.filter((v) => links[basename(v.file)]).flatMap((v) => [
+      ...(stillBroken(v) ? ['The problem still happens in this one:'] : v.attempt ? ['Only an attempt, it doesn\'t show the change:'] : []),
+      videoLink(basename(v.file), links[basename(v.file)]),
+    ]);
     const comment = redact([
       `Updated after the review from @${r.by}.`,
       changed,
       tests ? `Tests: ${testLine(tests)}` : 'Tests: not run (no test command).',
       videos.length ? `After the change:\n\n${videos.join('\n\n')}` : '',
+      after.notChecked.map((n) => `- NOT CHECKED: ${n}`).join('\n'),
     ].filter(Boolean).join('\n\n'));
     await github.must(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', comment]);
     await activity.log('review.done', { task: task.id, pr: r.pr.url, round: r.round });

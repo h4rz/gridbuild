@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
-import { dropKeys, keepKeys, readiness, savedAt } from '../app-keys.ts';
+import { keepKeys, readiness, savedAt } from '../app-keys.ts';
 import { requestApproval } from '../approval.ts';
 import { CONFIG_FILE, type Config } from '../config.ts';
 import type { Exec } from '../exec.ts';
@@ -136,19 +136,20 @@ export function needsActions(o: NeedsOptions): Actions {
         (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
         app.state === 'ready' || !waits ? { state: 'ok', text: `App opened on ${self}` }
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
+          : app.state === 'not tried' && app.why ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
           : { state: 'wait', text: `Opening app on ${self}`, note: working ? 'After the job that runs now' : 'Starts soon' },
         ...[...(known?.others.values() ?? [])].flat(),
       ];
       const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`.`;
-      const next = working || item?.state === 'done' ? 'You can close this page.' : `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`gridbuild once ${item?.task.source === 'github' ? item.task.ref : task}\`.`;
-      return { steps, job, next };
+      const again = `gridbuild once ${item?.task.source === 'github' ? item.task.ref : task}`;
+      const next = item?.dryRun && item.state !== 'done' && item.state !== 'claimed' ? `It was a dry run, so go on with \`${again} --dry-run\`.`
+        : working || item?.state === 'done' ? 'You can close this page.' : `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.`;
+      // Nothing moves until a person does something, so the job may also go on without.
+      return { steps, job, next, stuck: waits && app.state === 'not tried' && !!app.why };
     },
 
     async skip({ id }) {
       const need = await find(id, 'key');
-      const k = need.key!;
-      // Left in place, a key the app doesn't open with would hold up the app's other jobs too.
-      if (k.saved && k.app.state === 'failed') await dropKeys(o.exec, k.repo, [k.name]);
       await requestSkip(need.at!.stateDir, need.at!.task);
       o.poke(need);
     },
@@ -170,7 +171,7 @@ export function watchNeeds(o: NeedsOptions & { config: Config; log: (type: strin
     async look() {
       if (asking) return;
       const signIn = await endedSignIn(o.exec, o.config.agent);
-      const needs = [...await jobNeeds(o.config.stateDir), ...(signIn ? [signInNeed((await readFleet()).thisMachine ?? 'this Mac', signIn)] : [])].filter((n) => !n.key?.saved || n.key.app.state === 'failed');
+      const needs = [...await jobNeeds(o.config.stateDir), ...(signIn ? [signInNeed((await readFleet()).thisMachine ?? 'this Mac', signIn)] : [])].filter((n) => !n.key?.saved || n.key.app.state === 'failed' || n.key.app.state === 'not tried' && !!n.key.app.why);
       const due = await dueAlerts(needs);
       if (!due.length) return;
       await o.log('needs.alert', { count: due.length });

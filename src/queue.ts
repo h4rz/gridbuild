@@ -87,12 +87,13 @@ export function fileQueue(stateDir: string): Queue {
   }
 
   return {
-    async claim(id: string) {
+    async claim(id: string, dryRun = false) {
       const items = await load();
       const item = items.find((i) => i.task.id === id && i.state !== 'plan-proposed' && i.state !== 'needs-key' && (i.state !== 'claimed' || !alive(i.pid)));
       if (!item) return undefined;
       Object.assign(item, { state: 'claimed', pid: process.pid, claimedAt: new Date().toISOString(), attempts: item.attempts + 1 });
       delete item.error;
+      if (dryRun) item.dryRun = true; else delete item.dryRun;
       await save(items);
       return item;
     },

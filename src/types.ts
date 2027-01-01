@@ -85,6 +85,8 @@ export interface QueueItem {
   needsKey?: KeyNeeded;
   /** Keys a person said to go on without. */
   skippedKeys?: string[];
+  /** Last worked on with `--dry-run`, so `watch` leaves it alone: it would open a real pull request. */
+  dryRun?: true;
 }
 
 /** The tasks on this machine and where each one stands. */
@@ -92,7 +94,7 @@ export interface Queue {
   /** Returns false if the task was seen before. */
   add(task: Task): Promise<boolean>;
   /** Claims the given task. Never a task waiting for approval, or one another running Gridbuild holds. */
-  claim(id: string): Promise<QueueItem | undefined>;
+  claim(id: string, dryRun?: boolean): Promise<QueueItem | undefined>;
   done(id: string, pr: PullRequest): Promise<void>;
   fail(id: string, error: string): Promise<void>;
   /** Parks the task until a person runs it again with `gridbuild once`. */

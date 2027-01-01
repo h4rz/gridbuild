@@ -104,6 +104,7 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
   const skip = (n, goesTo) => {
     show(n.job + ' will go on without it', h('p', {}, 'Gridbuild will finish the job, and the pull request will say:'),
       h('p', { class: 'box' }, h('b', {}, 'Video '), 'NOT CHECKED', h('br'), h('span', { class: 'dim' }, 'A key for this screen was missing.')),
+      h('p', { class: 'dim' }, 'A key you already saved stays on this Mac. To delete it: ', h('code', {}, 'gridbuild secret remove ' + n.key.name)),
       end(go('Continue without it', (e) => { e.target.disabled = true; quiet(ask('skip', { id: n.id }).then(list)); }), go('Add the key instead', () => key(n, goesTo), 'side'))).focus();
   };
   const plan = (n) => {
@@ -111,8 +112,9 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
       end(go('Approve', (e) => { e.target.disabled = true; quiet(ask('approve', { id: n.id }).then(list)); }), back())).focus();
   };
   const live = (n, goesTo) => {
-    const rows = h('ul', {}), note = h('p', { class: 'box' });
-    show('Checking your key', rows, end(note, back())).focus();
+    const rows = h('ul', {}), note = h('p', { class: 'box' }), skips = go('Skip this', () => skip(n, goesTo), 'side');
+    skips.hidden = true;
+    show('Checking your key', rows, end(note, skips, back())).focus();
     const look = () => quiet((async () => {
       const on = screen;
       const r = await ask('job', { id: n.id });
@@ -123,6 +125,7 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
       const marks = { ok: ['ok', '✓'], no: ['no', '✕'], wait: ['wait', '•'] };
       rows.replaceChildren(...r.steps.map((s) => h('li', {}, h('span', { class: marks[s.state][0], 'aria-hidden': 'true' }, marks[s.state][1]), h('span', {}, s.text, s.note && h('span', { class: 'dim' }, s.note)))));
       note.replaceChildren(h('b', {}, r.job), h('br'), r.next);
+      skips.hidden = !r.stuck;
       later(look, 2000);
     })());
     look();

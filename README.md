@@ -218,7 +218,7 @@ gridbuild secret remove EXPO_PUBLIC_MAPS_KEY    # or --all
 
 If a job turns out to need a key you haven't given, it stops with its work saved, and other jobs go on. Your Mac shows one alert, and one reminder the next day, with the job's number and never the key's name. `gridbuild needs-you` opens a page on that Mac with everything that waits for you: keys, plans to approve and sign-ins that ended.
 
-Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and the job carries on. Or press Skip: the job finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen.
+Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and the job carries on. Or press Skip: the job finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen. A key you already saved stays until you remove it.
 
 The page only answers on the Mac itself (`127.0.0.1`), not on your network. Its link works once and ends after ten minutes, and other websites can't use it. It runs only while `gridbuild watch` or `gridbuild needs-you` does.
 

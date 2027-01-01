@@ -13,10 +13,10 @@ import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
-import { keyedEnv } from '../src/proof/keyed.ts';
+import { keyedEnv, keyItNames } from '../src/proof/keyed.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
-import { makeReady } from '../src/trial.ts';
+import { makeReady, readyKeys } from '../src/trial.ts';
 import type { AgentJob, Source, Task } from '../src/types.ts';
 import { pretendMac } from './pretend-mac.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
@@ -303,4 +303,23 @@ test('keys: a job told to go on without a saved key doesn\'t build with it', asy
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   const keys = await jobKeys({ exec: t.deps.exec, config: t.deps.config, names: [KEY], allowed: async () => true, skipped: [KEY] });
   assert.deepEqual([keys?.values, keys?.names], [{}, [KEY]]);
+});
+
+test('keys: only output that says a key is missing counts, not an error that quotes the code it is in', () => {
+  const keys = { repo: REPO, repoDir: '/', values: {}, names: [KEY], skipped: [] };
+  for (const says of [`Set ${KEY}`, `Missing environment variable: ${KEY}`, `${KEY} is not set.`, `\x1b[31m${KEY}\x1b[0m: Required`, `Missing:\n  - ${KEY}`]) assert.equal(keyItNames(keys, `building\n${says}\n`).key?.name, KEY, says);
+  for (const quotes of [`> 12 | if (!process.env.${KEY}) throw new Error('missing')`, `12 │ start(process.env.${KEY})`, `app.ts:1 start(process.env.${KEY})`, `  const required = process.env.${KEY};`, `${KEY}_OLD is not set`]) assert.deepEqual(keyItNames(keys, `SyntaxError: Unexpected token\n${quotes}\n`), {}, quotes);
+});
+
+test('keys: where the app can\'t be tried, that is said, and a job may go on without its key', async () => {
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' }); });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  const devices = [{ ...t.deps.devices[0], prepare: async () => { throw new Error('No simulator here'); } }];
+  const d = { ...t.deps, devices, locked: true };
+  assert.match((await makeReady(d))!, /couldn't be tried here with its keys: No simulator here/);
+  assert.deepEqual(readiness(REPO), { state: 'not tried', why: 'No simulator here' });
+  await assert.rejects(readyKeys(d, () => jobKeys({ exec: d.exec, config: d.config, names: [KEY], allowed: async () => true })), /No simulator here/);
+  assert.equal(await makeReady({ ...d, skipped: [KEY] }), undefined);
+  assert.equal(await makeReady({ ...t.deps, locked: true }), undefined);
+  assert.equal(readiness(REPO).state, 'ready');
 });

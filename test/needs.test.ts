@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { keepKeys, keyTimes, readiness, savedKeys, tried } from '../src/app-keys.ts';
+import { keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
 import { writeFleet } from '../src/fleet.ts';
@@ -155,14 +155,34 @@ test('needs you: going on without a key, and approving a plan, are left for the 
   await resumeJobs(t.d);
   assert.deepEqual([(await t.queue.list())[0].state, (await t.queue.list())[0].skippedKeys], ['queued', [KEY]]);
 
-  // A key the app doesn't open with would stop its other jobs, so going on without it takes it away.
+  // The app may have failed for another reason, so going on without a key never deletes it.
   await t.queue.claim('github-42');
   await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
   await new Promise((r) => setTimeout(r, 5));
   await keepKeys(t.exec, 'octo/pocket-budget', { [KEY]: GOOD });
   await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it closed');
   await t.actions.skip({ id: (await t.list()).needs[0].id });
-  assert.deepEqual(savedKeys('octo/pocket-budget'), []);
+  assert.deepEqual(savedKeys('octo/pocket-budget'), [KEY]);
+});
+
+test('needs you: an app that can\'t be tried here says why, and its job may go on without the key', async () => {
+  const t = await project();
+  const { id } = (await t.list()).needs[0];
+  const job = async () => (await t.actions.job({ id })) as { steps: { state: string; note?: string }[]; stuck: boolean; next: string };
+  await new Promise((r) => setTimeout(r, 5));
+  await t.actions.save({ id, value: GOOD });
+  assert.equal((await job()).stuck, false);
+  await notTried('octo/pocket-budget', 'No simulator here');
+  const { steps, stuck } = await job();
+  assert.deepEqual([steps[1].state, steps[1].note, stuck], ['no', 'No simulator here', true]);
+  await t.actions.skip({ id });
+  await resumeJobs(t.d);
+  assert.equal((await t.queue.list())[0].state, 'queued');
+
+  // `watch` leaves a dry run alone, so the page says how it goes on.
+  await t.queue.claim('github-42', true);
+  await t.queue.release('github-42');
+  assert.match((await job()).next, /gridbuild once 42 --dry-run/);
 });
 
 test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {

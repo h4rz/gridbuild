@@ -20,6 +20,8 @@ interface App {
   openedAt?: string;
   /** Why it didn't open with them, the last time it was tried, and the other key its build asked for. */
   failed?: { at: string; why: string; needs?: string };
+  /** Why it couldn't be tried at all, the last time. */
+  notTried?: string;
   /** Being tried now, by this process. */
   trying?: { at: string; pid: number };
   /** Keys that jobs here stopped for: task id -> name. */
@@ -67,12 +69,12 @@ export const isReady = (repo: string): boolean => { const app = read()[id(repo)]
 export const waitsForKey = (repo: string): boolean => Object.keys(read()[id(repo)]?.waiting ?? {}).length > 0;
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
-export type Readiness = { state: 'ready' | 'not tried' } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string; needs?: string };
+export type Readiness = { state: 'ready' } | { state: 'not tried'; why?: string } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string; needs?: string };
 export function readiness(repo: string): Readiness {
   const app = read()[id(repo)];
   if (app?.trying && alive(app.trying.pid)) return { state: 'trying', since: app.trying.at };
   if (app?.failed) return { state: 'failed', ...app.failed };
-  return isReady(repo) ? { state: 'ready' } : { state: 'not tried' };
+  return isReady(repo) ? { state: 'ready' } : { state: 'not tried', why: app?.notTried };
 }
 
 const now = () => new Date().toISOString();
@@ -82,13 +84,14 @@ export const keyTimes = (repo: string): Record<string, string> => read()[id(repo
 /** Only for the keys it was tried `withKeys`: after one was added, changed or removed, it starts over. */
 export const tried = (repo: string, withKeys: Record<string, string>, why?: string, needs?: string) => change(repo, (a) => {
   delete a.trying;
+  delete a.notTried;
   if (!isDeepStrictEqual(a.keys, withKeys)) return;
   delete a.openedAt;
   delete a.failed;
   if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why, ...(needs ? { needs } : {}) };
 });
 /** It couldn't be tried at all, such as with no simulator: nothing was learned about the keys. */
-export const notTried = (repo: string) => change(repo, (a) => { delete a.trying; });
+export const notTried = (repo: string, why: string) => change(repo, (a) => { delete a.trying; a.notTried = why; });
 export const jobWaits = (repo: string, task: string, name: string) => change(repo, (a) => { (a.waiting ??= {})[task] = name; });
 export const jobGoesOn = (repo: string, task: string) => change(repo, (a) => { delete a.waiting?.[task]; });
 
@@ -101,7 +104,7 @@ export async function keepKeys(exec: Exec, repo: string, keys: Record<string, st
   if (!await fenceHolds(exec)) throw new ConfigError('This Mac didn\'t keep a made-up file away from a sandboxed program, so the AI engineer could read the keys. Nothing was saved.');
   const names = Object.keys(keys);
   const before = Object.fromEntries(names.map((n) => [n, savedAt(repo, n)]));
-  const noted = () => change(repo, (a) => { for (const n of names) a.keys[n] = now(); delete a.openedAt; delete a.failed; });
+  const noted = () => change(repo, (a) => { for (const n of names) a.keys[n] = now(); delete a.openedAt; delete a.failed; delete a.notTried; });
   // Noted first, and again once saved: whatever stops it halfway, no value is in the Keychain that nothing here knows of.
   await noted();
   try { await saveToKeychain(exec, repo, keys); } catch (err) {
@@ -119,7 +122,7 @@ export async function keepKeys(exec: Exec, repo: string, keys: Record<string, st
 export async function dropKeys(exec: Exec, repo: string, names = savedKeys(repo)): Promise<string[]> {
   const had = savedKeys(repo).filter((n) => names.includes(n));
   await removeFromKeychain(exec, repo, had);
-  if (had.length) await change(repo, (a) => { for (const n of had) delete a.keys[n]; delete a.openedAt; delete a.failed; });
+  if (had.length) await change(repo, (a) => { for (const n of had) delete a.keys[n]; delete a.openedAt; delete a.failed; delete a.notTried; });
   return had;
 }
 

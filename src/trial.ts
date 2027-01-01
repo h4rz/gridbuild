@@ -13,7 +13,7 @@ import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
 import { dropKeyed, hasKeys, keyedCheckout, keyItNames } from './proof/keyed.ts';
 import { lockStateDir } from './queue.ts';
-import { redact } from './redact.ts';
+import { hideKeys, redact } from './redact.ts';
 import type { Activity, DeviceProvider } from './types.ts';
 import { baseCommit, createDetachedWorktree, discardChanges, removeDetachedWorktree, withoutHooks } from './worktree.ts';
 
@@ -135,11 +135,12 @@ const TRY_AGAIN_MS = 6 * 3600_000;
  */
 export async function makeReady(o: { config: Config; exec: Exec; devices: DeviceProvider[]; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean; skipped?: string[] }): Promise<string | undefined> {
   const repo = await keysRepo(o.exec, o.config.repoDir);
-  if (!repo || isReady(repo)) return undefined;
+  // A person said to go on without a key: the job shows what it can, and the pull request what it couldn't.
+  if (!repo || isReady(repo) || o.skipped?.length) return undefined;
   const { why } = await openWithKeys({ ...o, repo });
   const last = readiness(repo);
   const needs = last.state === 'failed' ? last.needs : undefined;
-  if (needs) return o.skipped?.includes(needs) ? undefined : `${repo} doesn't build here without the key ${needs}. Add it with \`gridbuild secret add ${needs}\``;
+  if (needs) return `${repo} doesn't build here without the key ${needs}. Add it with \`gridbuild secret add ${needs}\``;
   return why ?? (isReady(repo) ? undefined : `the keys of ${repo} changed while it was opened here, so it has to open again`);
 }
 
@@ -162,10 +163,10 @@ export async function openWithKeys(o: { config: Config; exec: Exec; devices: Dev
   if (last.state === 'trying') return { why: `another Gridbuild is opening ${repo} with its keys` };
   if (last.state === 'failed' && !o.now && Date.now() - Date.parse(last.at) < TRY_AGAIN_MS) return { why: `${repo} didn't open here with its keys: ${last.why}` };
   const withKeys = keyTimes(repo);
-  const values = await readKeys(o.exec, repo);
-  await startedTrying(repo);
-  await o.activity?.log('app.opening', { repo, note: 'once with its keys, before its first job. This can take minutes' });
   try {
+    const values = await readKeys(o.exec, repo);
+    await startedTrying(repo);
+    await o.activity?.log('app.opening', { repo, note: 'once with its keys, before its first job. This can take minutes' });
     const all = await tryBuilds({ ...o, write: o.write ?? (() => {}), keys: { repo, repoDir: o.config.repoDir, values, names: await missingAppSettings(o.exec, o.config.repoDir, o.config), skipped: [] } });
     const failed = all.find((t) => t.result === 'failed');
     if (failed) {
@@ -174,6 +175,11 @@ export async function openWithKeys(o: { config: Config; exec: Exec; devices: Dev
       return { why: `${repo} didn't open here with its keys: ${why}`, tried: all };
     }
     if (all.some((t) => t.result === 'opened')) { await triedWith(repo, withKeys); await o.activity?.log('app.opened', { repo }); return { tried: all }; }
-    return { why: `${repo} couldn't be tried here with its keys: ${firstLine(all[0]?.detail ?? 'no proof.ios or proof.android in gridbuild.json')}`, tried: all };
-  } finally { await notTried(repo); }
+    const why = firstLine(all[0]?.detail ?? 'no proof.ios or proof.android in gridbuild.json');
+    await notTried(repo, why);
+    return { why: `${repo} couldn't be tried here with its keys: ${why}`, tried: all };
+  } catch (err) {
+    await notTried(repo, hideKeys(firstLine((err as Error).message)));
+    throw err;
+  }
 }
