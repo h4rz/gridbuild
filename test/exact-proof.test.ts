@@ -194,6 +194,21 @@ test('exact proof: a commit someone pushes while the videos upload does not get 
   assert.equal(t.opened.length, 1);
 });
 
+test('exact proof: a file hidden by a .gitignore change nobody committed is never thrown away', async () => {
+  const t = await setup({ pushFails: true });
+  assert.equal(await t.once(), undefined);
+  writeFiles(t.wt, { '.gitignore': '.env\n', '.env': 'KEY=1\n' });
+  assert.equal(await t.once(), undefined);
+  assert.match((await t.item()).error ?? '', /changes a \.gitignore is left alone/);
+  assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'KEY=1\n');
+  assert.equal(readFileSync(join(t.wt, '.gitignore'), 'utf8'), '.env\n');
+  // Once it is committed, the task goes on.
+  await gitIn(t.wt, 'add', '.gitignore');
+  await gitIn(t.wt, 'commit', '-qm', 'Ignore .env');
+  assert.ok(await t.once(), (await t.item()).error);
+  assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'KEY=1\n');
+});
+
 test('exact proof: a resume with no new commits redoes nothing', async () => {
   const t = await setup({ openFails: true });
   assert.equal(await t.once(), undefined);

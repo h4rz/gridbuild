@@ -108,6 +108,8 @@ class Stopped extends Error {}
 /** Keeps a copy of the changes nobody committed in `dir`. True once it is safe to throw them away. */
 async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: string): Promise<boolean> {
   if (!(await hasChanges(d.exec, dir))) return true;
+  // The copy leaves out what git ignores, such as a .env. With the old ignore rules back, those files would be thrown away too.
+  if ((await git(d.exec, dir, ['status', '--porcelain', '-z', '--untracked-files=normal'])).split('\0').some((f) => /(^|[ /])\.gitignore$/.test(f))) return false;
   const file = join(runDir, `interrupted-${Date.now()}.patch`);
   const diff = (to: string, ...what: string[]) => ['diff', '--binary', `--output=${to}`, ...what];
   // Staged work can differ from what is in the files now, so it gets a copy of its own.
@@ -530,7 +532,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       }
       await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
       // Left by a try that was cut short, or by someone: only committed work is tested and filmed.
-      if (!(await copyChanges(d, task, wt.path, runDir))) throw new Error(`Couldn't keep a copy of the uncommitted changes in ${wt.path}. Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
+      if (!(await copyChanges(d, task, wt.path, runDir))) throw new Error(`Couldn't keep a full copy of the uncommitted changes in ${wt.path} (one that changes a .gitignore is left alone, so no file it hides gets lost). Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
       await discardChanges(exec, wt.path);
       const now = await head(exec, wt.path);
       if (now !== p.fix) {
