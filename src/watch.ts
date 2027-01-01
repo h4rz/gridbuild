@@ -18,7 +18,7 @@ import { videoLink } from './proof/clip.ts';
 import { recordPhase, runTests, agentEvent, testLine } from './proof/proof.ts';
 import { openPrCap } from './public-repo.ts';
 import { redact, writePrivate } from './redact.ts';
-import { filmFix, fixNotSeen, publishVideos, runOnce, type Progress, type RunnerDeps } from './runner.ts';
+import { filmFix, fixNotSeen, publishVideos, stillPublished, runOnce, type Progress, type RunnerDeps } from './runner.ts';
 import { readState, writeState } from './state-file.ts';
 import type { QueueItem, Task } from './types.ts';
 import { baseCommit, branchFor, commitCode, createWorktree, discardChanges, git, hasChanges, head, isAt } from './worktree.ts';
@@ -357,6 +357,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
       tests ? `Tests: ${testLine(tests)}` : 'Tests: not run (no test command).',
       videos.length ? `After the change:\n\n${videos.join('\n\n')}` : '',
     ].filter(Boolean).join('\n\n'));
+    await stillPublished(d, wt, fix);
     await github.must(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', comment]);
     await activity.log('review.done', { task: task.id, pr: r.pr.url, round: r.round });
   } catch (err) {

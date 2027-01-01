@@ -27,6 +27,8 @@ export interface PrHost {
   /** Opens the PR for a pushed branch, or returns the one already open for it (in any state). */
   open(req: OpenRequest): Promise<PullRequest>;
   push(pr: Pick<PullRequest, 'branch' | 'worktree'>): Promise<void>;
+  /** The commit the pushed branch is at now. Undefined when the branch is gone. */
+  head?(pr: Pick<PullRequest, 'branch' | 'worktree'>): Promise<string | undefined>;
   /**
    * Asked before the expensive steps: why `push` or `open` would be refused at the end, if that is already
    * certain. A check that can't tell (offline, a GitHub error, a timeout) is listed in `unchecked` and stops nothing.
@@ -172,6 +174,10 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
 
     async push(pr) {
       await git(['push', '-u', 'origin', pr.branch], { cwd: pr.worktree, timeoutMs: 300_000 });
+    },
+
+    async head(pr) {
+      return (await git(['ls-remote', 'origin', `refs/heads/${pr.branch}`], { cwd: pr.worktree })).split(/\s/)[0] || undefined;
     },
 
     async openPrs() {

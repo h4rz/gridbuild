@@ -182,6 +182,18 @@ test('exact proof: footage from a clean checkout that moved to another commit is
   assert.equal(t.filmed.at(-1), 'Hello 1');
 });
 
+test('exact proof: a commit someone pushes while the videos upload does not get a pull request with the older proof', async () => {
+  const t = await setup();
+  let theirs = true;
+  const host = { ...t.deps.host, head: async () => (theirs ? 'someone-elses-commit' : await gitIn(t.wt, 'rev-parse', 'HEAD')) };
+  assert.equal(await t.once({ host }), undefined);
+  assert.deepEqual(t.opened, []);
+  assert.match((await t.item()).error ?? '', /on GitHub is no longer at the commit that was tested and filmed/);
+  theirs = false;
+  assert.ok(await t.once({ host }), (await t.item()).error);
+  assert.equal(t.opened.length, 1);
+});
+
 test('exact proof: a resume with no new commits redoes nothing', async () => {
   const t = await setup({ openFails: true });
   assert.equal(await t.once(), undefined);

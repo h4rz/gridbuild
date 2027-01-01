@@ -445,3 +445,14 @@ test('watch: a commit that appears while the review changes are tested is not pu
   assert.equal(await watchStep(deps, github), 'reviewed github-2, but stopped');
   assert.equal(host.pushed.length, 1);
 });
+
+test('watch: when someone pushes while the videos upload, the update is not said to be about their commit', async () => {
+  const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
+  const fake = fakeGitHub(gh);
+  const { deps, host, github } = await setup(fake);
+  await watchStep(deps, github);
+  gh.prs = [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }];
+  host.head = async () => 'someone-elses-commit';
+  assert.equal(await watchStep(deps, github), 'reviewed github-2, but stopped');
+  assert.ok(!fake.exec.calls.some((c) => c.args.some((a) => a.includes('Updated after the review'))));
+});

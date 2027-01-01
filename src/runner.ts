@@ -303,6 +303,12 @@ async function writePullRequest(d: RunnerDeps, worktree: string, input: BodyInpu
   }
 }
 
+/** Uploading the videos and writing take minutes, and someone may push in between: the proof isn't about their commit. */
+export async function stillPublished(d: RunnerDeps, wt: Worktree, commit: string | undefined): Promise<void> {
+  if (!d.host.head || (await d.host.head({ branch: wt.branch, worktree: wt.path })) === commit) return;
+  throw new Error(`${wt.branch} on GitHub is no longer at the commit that was tested and filmed (${commit?.slice(0, 12)}), so nothing was written on GitHub about it. Merge that branch into this machine's copy (${wt.path}), then run Gridbuild again to test and film it.`);
+}
+
 /**
  * Publishes a short version of each video; the full videos stay on this machine.
  * Returns video file name -> link. A video ffmpeg can't convert gets no link.
@@ -641,6 +647,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         checks,
       };
       const written = await writePullRequest(d, wt.path, input);
+      await stillPublished(d, wt, p.fix);
       const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: written?.title ?? prTitle(task), body: written?.body ?? redact(prBody(input)), draft: !!config.publicRepo?.draft || failed, labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
       await save('pr-opened', { pr });
       await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });

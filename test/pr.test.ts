@@ -109,6 +109,8 @@ test('github host: in your own repo the videos are uploaded, never pushed, then 
   assert.deepEqual((await gitIn(remote, 'branch', '--format=%(refname:short)')).split('\n'), ['main'], 'nothing stored in the repo');
 
   await host.push({ branch: wt.branch, worktree: wt.path });
+  assert.equal(await host.head!({ branch: wt.branch, worktree: wt.path }), await gitIn(wt.path, 'rev-parse', 'HEAD'));
+  assert.equal(await host.head!({ branch: 'gone', worktree: wt.path }), undefined);
   const body = 'Body';
   const req = { task, branch: wt.branch, worktree: wt.path, title: 'Settings crash', body, draft: true, runDir: join(state, 'runs', 'github-14') };
   // The fake remote is a local folder, so the GitHub repo must be named.
