@@ -17,6 +17,7 @@ import { dropKeyed, hasKeys, keyedCheckout } from './proof/keyed.ts';
 import { recordPhase, runTests, type Video } from './proof/proof.ts';
 import { regressionCheck, verifyRegression } from './proof/regression.ts';
 import { redact } from './redact.ts';
+import { readyKeys } from './trial.ts';
 import { filmFix, fixNotSeen, type RunnerDeps } from './runner.ts';
 import type { Task } from './types.ts';
 import { baseCommit, createDetachedWorktree, git, hasChanges, removeDetachedWorktree, stopServers } from './worktree.ts';
@@ -170,10 +171,10 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   const worktree = join(config.stateDir, 'check');
   const checkout = (commit: string) => createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
   try {
-    const keys = await jobKeys({
+    const keys = await readyKeys(d, async () => jobKeys({
       exec, config, names: await missingAppSettings(exec, config.repoDir, config), allowed: async () => !!target.pushed,
       refusal: 'Gridbuild gives an app\'s keys only to a change that is on a branch of the repo itself',
-    });
+    }));
     // No one is asked for a key here: the check says what it couldn't see.
     d = { ...d, keys: keys && { ...keys, skipped: keys.names }, workdir: hasKeys({ keys }) ? worktree : undefined };
     // Before anything slow, so a wrong --test-file stops the check right away.

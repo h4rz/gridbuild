@@ -5,14 +5,16 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA } from '../src/agent/prompt.ts';
+import { keepKeys } from '../src/app-keys.ts';
 import { checkChange, checkExitCode, checkJson, findTarget, formatCheck, type CheckOptions } from '../src/check.ts';
 import { parseConfig } from '../src/config.ts';
-import { run } from '../src/exec.ts';
+import { run, type Exec } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
 import { failedAssertion } from '../src/proof/regression.ts';
 import { fileQueue } from '../src/queue.ts';
 import type { AgentJob, AgentResult } from '../src/types.ts';
+import { pretendMac } from './pretend-mac.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const OLD = 'export const greeting = (name) => `Helo, ${name}!`;\n';
@@ -228,4 +230,22 @@ test('cli: check reports a check that could not run as exit code 2, also as JSON
   assert.deepEqual([answer.version, answer.result], [1, 'ERROR']);
   assert.match(answer.reason, /No branch "nope"/);
   assert.ok(!existsSync(join(state, 'check')));
+});
+
+test('check: an app that doesn\'t open with its keys is not built with them', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const t = await setup({ 'src/greeting.js': NEW }, { run: 'echo "error: it is broken"; exit 1' });
+  const mac = pretendMac();
+  const builds: string[] = [];
+  const exec = (async (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('get-url')) return { code: 0, stdout: 'https://github.com/o/app.git\n', stderr: '', timedOut: false };
+    if (cmd === '/bin/sh') builds.push(opts!.cwd!);
+    const r = mac.handle(cmd, args, opts?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : t.exec(cmd, args, opts);
+  }) as Exec;
+  await keepKeys(exec, 'o/app', { EXPO_PUBLIC_SHOP_KEY: 'made-up-check-key' });
+  const d = { ...t.deps, exec };
+  await assert.rejects(checkChange(d, await findTarget(exec, d.config, '7'), {}), /didn't open here with its keys/);
+  assert.equal(builds.length, 1, 'only the try, and nothing of the change');
 });

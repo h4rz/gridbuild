@@ -41,6 +41,14 @@ test('keys: they are hidden as hex, over two lines, and inside longer base64', (
   }
 });
 
+test('keys: a very long one is hidden too, on one line or broken over many', () => {
+  const key = 'made-up.'.repeat(700);
+  hideValues([key]);
+  assert.equal(hideKeys(`a ${key} b\nc`), 'a [redacted] b\nc');
+  assert.equal(hideKeys(`x\n  y ${key.match(/.{1,64}/g)!.join('\r\n\t')} b\n\n  c ${key}\nd`), 'x\n  y [redacted] b\n\n  c [redacted]\nd');
+  assert.equal(hideKeys('one\n  two\n\nthree'), 'one\n  two\n\nthree');
+});
+
 test('keys: one the Keychain doesn\'t answer about is never forgotten, and a save that stops halfway leaves none behind', async () => {
   process.env.HOME = tempDir('gridbuild-home-');
   const mac = pretendMac();

@@ -20,7 +20,7 @@ const PATTERNS: [RegExp, string][] = [
 ];
 
 /** The app's own keys, in every form they may turn up in. Kept for as long as this process runs. */
-const hidden = new Map<string, RegExp>();
+const hidden = new Set<string>();
 
 /** What base64 makes of it, also in the middle of something longer: there it starts at any of three places. */
 function packed(value: string): string[] {
@@ -35,8 +35,7 @@ export function hideValues(values: string[]): void {
   for (const value of values.map((v) => v.trim()).filter(Boolean)) {
     const hex = Buffer.from(value).toString('hex');
     for (const form of [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), hex, hex.toUpperCase(), ...packed(value).flatMap((p) => [p, p.replaceAll('+', '-').replaceAll('/', '_')])]) {
-      // A tool may have broken it over lines.
-      if (form.length >= 6 && !hidden.has(form)) hidden.set(form, new RegExp([...form].map((c) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('(?:\\r?\\n[ \\t]*)?'), 'g'));
+      if (form.length >= 6) hidden.add(form);
     }
   }
 }
@@ -44,8 +43,38 @@ export function hideValues(values: string[]): void {
 /** Takes out only the app's keys, so a log stays as it was otherwise. */
 export function hideKeys(text: string): string {
   // The longest first: one key can be the start of another.
-  for (const [, form] of [...hidden].sort(([a], [b]) => b.length - a.length)) text = text.replace(form, HIDDEN);
-  return text;
+  const forms = [...hidden].sort((a, b) => b.length - a.length);
+  for (const form of forms) text = text.split(form).join(HIDDEN);
+  return forms.length && text.includes('\n') ? hideBroken(text, forms) : text;
+}
+
+/** A tool may have broken one over lines, so this looks in the text without its line breaks. */
+function hideBroken(text: string, forms: string[]): string {
+  let joined = '';
+  /** Where each line starts: in `joined`, and in `text`. */
+  const lines: [number, number][] = [[0, 0]];
+  for (const m of text.matchAll(/\r?\n[ \t]*/g)) {
+    joined += text.slice(lines.at(-1)![1], m.index);
+    lines.push([joined.length, m.index + m[0].length]);
+  }
+  joined += text.slice(lines.at(-1)![1]);
+  const found: [number, number][] = [];
+  for (const form of forms) for (let i = joined.indexOf(form); i >= 0; i = joined.indexOf(form, i + 1)) found.push([i, i + form.length]);
+  if (!found.length) return text;
+  found.sort((a, b) => a[0] - b[0]);
+  const inText = (i: number) => {
+    let low = 0;
+    for (let high = lines.length; high - low > 1;) { const mid = (low + high) >> 1; if (lines[mid][0] <= i) low = mid; else high = mid; }
+    return lines[low][1] + i - lines[low][0];
+  };
+  let out = '', done = 0;
+  for (const [start, end] of found) {
+    const [from, to] = [inText(start), inText(end - 1) + 1];
+    if (to <= done) continue;
+    if (from >= done) out += text.slice(done, from) + HIDDEN;
+    done = to;
+  }
+  return out + text.slice(done);
 }
 
 /** The same, in every string of a value. */

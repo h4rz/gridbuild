@@ -206,9 +206,16 @@ export async function refuseKeyInCommits(exec: Exec, worktree: string, base: str
   if (hideKeys(r.stdout) !== r.stdout) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }
 
+/** Whether a build's output says this setting is missing. An error that only quotes a line of code with its name doesn't. */
+function saysMissing(output: string, name: string): boolean {
+  return output.replace(/\x1b\[[0-9;]*m/g, '').split('\n').some((line) => new RegExp(`\\b${name}\\b`).test(line)
+    && !/^\s*>?\s*\d+\s*[|│]|;\s*$/.test(line)
+    && (/\b(missing|undefined|unset|set|required?|requires|needs?|needed|must|provide|not found|not defined|no value|empty|invalid)\b/i.test(line) || new RegExp(`^\\W*(at )?${name}\\W*$`).test(line)));
+}
+
 /** For a build that stopped: the key it says is missing when a person can still add it, or else why it goes on without. */
 export function keyItNames(keys: JobKeys | undefined, output: string): { key?: KeyNeeded; why?: string } {
-  const named = keys?.names.filter((n) => !keys.values[n] && new RegExp(`\\b${n}\\b`).test(output)) ?? [];
+  const named = keys?.names.filter((n) => !keys.values[n] && saysMissing(output, n)) ?? [];
   const name = named.find((n) => canAsk(keys!, n).ok);
   if (name) return { key: { repo: keys!.repo, repoDir: keys!.repoDir, name, why: 'The app didn\'t build without it.', wrong: false } };
   return named.length ? { why: canAsk(keys!, named[0]).why } : {};
