@@ -64,7 +64,7 @@ const LARGE_FONT_SCALE = '1.3';
 export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
   const exec = opts.exec ?? run;
   /** What to put back in `release`. */
-  let changed: { serial: string; started?: Proc; night?: string; fontScale?: string } | undefined;
+  const changed = new Map<string, { started?: Proc; night?: string; fontScale?: string }>();
   const startProc = opts.start ?? start;
   const sdk = opts.sdkDir ?? androidSdkDir(opts.platform);
   const linux = isLinux(opts.platform);
@@ -172,8 +172,10 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
     async prepare() {
       const found = await running(opts.avd);
       const { serial, started } = found ? { serial: found } : await boot();
-      // Every step prepares the same emulator again: keep what the first one changed.
-      changed = { ...(changed?.serial === serial ? changed : {}), serial, ...(started ? { started } : {}) };
+      // Every step prepares one again. Without a name in gridbuild.json that can be another one than before.
+      const mine = changed.get(serial) ?? {};
+      changed.set(serial, mine);
+      if (started) mine.started = started;
       // An app someone left open must not pass for the one `run` opens.
       await adbRun(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_HOME']);
       if (opts.appearance) {
@@ -182,7 +184,7 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
         const want = opts.appearance === 'dark' ? 'yes' : 'no';
         if (was !== want) {
           await adbRun(['-s', serial, 'shell', 'cmd', 'uimode', 'night', want]);
-          changed.night = was ?? 'no';
+          mine.night = was ?? 'no';
         }
       }
       if (opts.textSize) {
@@ -191,7 +193,7 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
         const want = opts.textSize === 'large' ? LARGE_FONT_SCALE : '1.0';
         if (Number(was) !== Number(want)) {
           await adbRun(['-s', serial, 'shell', 'settings', 'put', 'system', 'font_scale', want]);
-          changed.fontScale = was;
+          mine.fontScale = was;
         }
       }
       return serial;
@@ -199,15 +201,16 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
 
     // Ctrl-C and the end of a job can both ask: neither may go on before the device is gone.
     release: oneRun(async () => {
-      const c = changed;
-      changed = undefined;
-      if (!c) return;
-      if (c.night) await exec(adb, ['-s', c.serial, 'shell', 'cmd', 'uimode', 'night', c.night], { timeoutMs: 30_000 });
-      if (c.fontScale) await exec(adb, ['-s', c.serial, 'shell', 'settings', 'put', 'system', 'font_scale', c.fontScale], { timeoutMs: 30_000 });
-      // An emulator Gridbuild started is stopped again, and is gone when this returns: the next job could be another project's, and must not pick it.
-      if (c.started) {
-        await exec(adb, ['-s', c.serial, 'emu', 'kill'], { timeoutMs: 30_000 });
-        await c.started.stop();
+      const all = [...changed];
+      changed.clear();
+      for (const [serial, c] of all) {
+        if (c.night) await exec(adb, ['-s', serial, 'shell', 'cmd', 'uimode', 'night', c.night], { timeoutMs: 30_000 });
+        if (c.fontScale) await exec(adb, ['-s', serial, 'shell', 'settings', 'put', 'system', 'font_scale', c.fontScale], { timeoutMs: 30_000 });
+        // An emulator Gridbuild started is stopped again, and is gone when this returns: the next job could be another project's, and must not pick it.
+        if (c.started) {
+          await exec(adb, ['-s', serial, 'emu', 'kill'], { timeoutMs: 30_000 });
+          await c.started.stop();
+        }
       }
     }),
 

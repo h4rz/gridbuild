@@ -96,6 +96,16 @@ test('ios: a simulator it booted is shut down at the end, however many steps use
   const second = slow.release!().then(() => assert.deepEqual(shutdowns(), ['AAA'], 'the end of the job waits for the shutdown Ctrl-C started'));
   boots();
   await Promise.all([preparing, second]);
+  // With no name set, another simulator can take over between two steps: both are still accounted for.
+  states.AAA = states.BBB = 'Shutdown';
+  exec.calls.length = 0;
+  const any = iosSimulator({ platform: 'darwin', exec });
+  assert.equal(await any.prepare(), 'AAA');
+  states.AAA = 'Shutdown';
+  states.BBB = 'Booted';
+  assert.equal(await any.prepare(), 'BBB');
+  await any.release!();
+  assert.deepEqual(shutdowns(), ['AAA']);
   // A shutdown that fails is tried again, then reported.
   states.AAA = 'Shutdown';
   exec.calls.length = 0;

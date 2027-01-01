@@ -54,7 +54,7 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
   const exec = opts.exec ?? run;
   const startProc = opts.start ?? start;
   /** What to put back in `release`. */
-  let changed: { udid: string; booted?: Promise<boolean>; ui: [string, string][] } | undefined;
+  const changed = new Map<string, { booted?: Promise<boolean>; ui: [string, string][] }>();
 
   async function list(): Promise<SimDevice[]> {
     const r = await exec('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], { timeoutMs: LIST_TIMEOUT_MS });
@@ -115,13 +115,13 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       if (unsupported) throw new Error(unsupported);
       const device = pick(await list());
       if (!device) throw new Error(opts.device || opts.os ? missing() : 'No iPhone simulator is installed');
-      // Every step prepares the same simulator again: keep what the first one changed.
-      const earlier = changed?.udid === device.udid ? changed : undefined;
-      changed = { udid: device.udid, booted: earlier?.booted, ui: earlier?.ui ?? [] };
+      // Every step prepares one again. Without a name in gridbuild.json that can be another one than before.
+      const mine = changed.get(device.udid) ?? { ui: [] };
+      changed.set(device.udid, mine);
       if (device.state !== 'Booted') {
         const boot = simctl(['boot', device.udid], 120_000);
         // Noted before it is done: Ctrl-C can come first, and the wait for it to be ready can fail.
-        changed.booted = boot.then(() => true, () => false);
+        mine.booted = boot.then(() => true, () => false);
         await boot;
         await simctl(['bootstatus', device.udid, '-b'], 300_000);
       }
@@ -134,7 +134,7 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
         const was = await ui(device.udid, setting);
         if (was !== value) {
           await ui(device.udid, setting, value);
-          changed.ui.push([setting, was]);
+          mine.ui.push([setting, was]);
         }
       }
       return device.udid;
@@ -142,16 +142,19 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
 
     // Ctrl-C and the end of a job can both ask: neither may go on before the device is gone.
     release: oneRun(async () => {
-      const c = changed;
-      changed = undefined;
-      if (!c) return;
-      for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', c.udid, setting, was], { timeoutMs: 30_000 });
-      // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
-      if (!(await c.booted)) return;
-      const shutdown = () => simctl(['shutdown', c.udid], 60_000).catch((err: Error) => {
-        if (!/current state: Shutdown/.test(err.message)) throw err;
-      });
-      await shutdown().catch(shutdown);
+      const all = [...changed];
+      changed.clear();
+      let failed: Error | undefined;
+      for (const [udid, c] of all) {
+        for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', udid, setting, was], { timeoutMs: 30_000 });
+        // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
+        if (!(await c.booted)) continue;
+        const shutdown = () => simctl(['shutdown', udid], 60_000).catch((err: Error) => {
+          if (!/current state: Shutdown/.test(err.message)) throw err;
+        });
+        await shutdown().catch(shutdown).catch((err: Error) => { failed = err; });
+      }
+      if (failed) throw failed;
     }),
 
     /**

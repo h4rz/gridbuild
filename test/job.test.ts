@@ -136,6 +136,30 @@ test('a job: no room gives the machine back; a Mac stays awake until the job end
   assert.equal(readdirSync(dir).length, 1);
 });
 
+test('android: an emulator Gridbuild started is stopped also when a later step used another one', async () => {
+  let up: string[] = [];
+  const killed: string[] = [];
+  const exec = fakeExec((_cmd, args) => {
+    if (args[0] === '-list-avds') return { stdout: 'Pixel_9\n' };
+    if (args[0] === 'devices') return { stdout: `List of devices attached\n${up.map((s) => `${s}\tdevice\n`).join('')}` };
+    if (args.slice(2).join(' ') === 'emu avd name') return { stdout: 'Pixel_9\r\nOK\r\n' };
+    if (args.includes('getprop')) return { stdout: '1\n' };
+    if (args.includes('kill')) killed.push(args[1]);
+    return {};
+  });
+  const start = (): Proc => {
+    up = ['emulator-5556'];
+    const result = { code: 0, stdout: '', stderr: '', timedOut: false };
+    return { output: () => '', done: new Promise(() => {}), stop: async () => result };
+  };
+  const android = androidEmulator({ platform: 'darwin', sdkDir: '/sdk', bootPollMs: 1, exec, start });
+  assert.equal(await android.prepare(), 'emulator-5556');
+  up = ['emulator-5554', 'emulator-5556'];
+  assert.equal(await android.prepare(), 'emulator-5554');
+  await android.release!();
+  assert.deepEqual(killed, ['emulator-5556']);
+});
+
 test('android: an emulator Gridbuild started is stopped when the job ends, and one that was running is not', async () => {
   // `quits`: one was open but slow to answer, so the one Gridbuild started gave up at once.
   for (const o of [{ already: false }, { already: true }, { already: false, quits: true }]) {
