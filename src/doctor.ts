@@ -99,7 +99,7 @@ export async function publicRepoCheck(exec: Exec, repo: string, config: Config):
  * when it builds, so one that is missing can leave the app stuck on its first screen. Gridbuild builds in a fresh
  * checkout: a .env file that git ignores isn't there, and a variable gets through only when `agent.env` lists it.
  */
-async function missingAppSettings(exec: Exec, repoDir: string, config: Pick<Config, 'agent' | 'proof'>): Promise<string[]> {
+export async function missingAppSettings(exec: Exec, repoDir: string, config: Pick<Config, 'agent' | 'proof'>): Promise<string[]> {
   const names = async (pattern: string, files: string[]) => {
     const r = await exec('git', ['grep', '-hoE', pattern, 'HEAD', '--', ...files], { cwd: repoDir, timeoutMs: 15_000 });
     return new Set(r.stdout.match(/EXPO_PUBLIC_\w+/g) ?? []);
