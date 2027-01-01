@@ -9,6 +9,7 @@ import { fleetFile, NAME, readFleet, REPO, SSH, type Fleet, type Machine } from 
 import { resolveRepo } from '../github.ts';
 import { MODELS, type Model } from '../models.ts';
 import type { Tried } from '../trial.ts';
+import { sendAppKeys } from './app-keys.ts';
 import { findMachines, type FoundMachine } from './find.ts';
 import { hasGridbuild, install, INSTALL, overSsh, ownName, PARTS, type Checked, type Finding, type Here } from './here.ts';
 import { bold, dim, green, yellow, type Screen } from './screen.ts';
@@ -31,12 +32,14 @@ export interface MachineAnswers {
   /** Host key codes read on the machines themselves. */
   trust: string[];
   tryBuild?: boolean;
+  /** A settings file with the app's keys. */
+  keysFile?: string;
   /** An issue number, or "none". */
   firstBug?: string;
   watch?: boolean;
 }
 
-export function readMachineAnswers(v: { 'first-bug'?: string; watch?: boolean; 'in-charge'?: string; repos?: string; model?: string; trust?: string[]; 'try-build'?: boolean; 'no-try-build'?: boolean }): MachineAnswers {
+export function readMachineAnswers(v: { 'first-bug'?: string; watch?: boolean; 'in-charge'?: string; repos?: string; model?: string; trust?: string[]; 'try-build'?: boolean; 'no-try-build'?: boolean; 'keys-file'?: string }): MachineAnswers {
   if (v['try-build'] && v['no-try-build']) throw new ConfigError('--try-build and --no-try-build: give one of them');
   const repos = v.repos?.split(/[\s,]+/).filter(Boolean);
   const odd = repos?.find((r) => !REPO.test(r));
@@ -48,7 +51,7 @@ export function readMachineAnswers(v: { 'first-bug'?: string; watch?: boolean; '
   if (wrong !== undefined) throw new ConfigError(`--trust takes the code \`ssh-keygen -l\` prints, like SHA256:…, not "${wrong}"`);
   const firstBug = v['first-bug']?.replace(/^#/, '');
   if (firstBug !== undefined && !/^([1-9]\d*|none)$/.test(firstBug)) throw new ConfigError(`--first-bug takes an issue number or none, not "${v['first-bug']}"`);
-  return { inCharge: v['in-charge'], repos, model, trust, firstBug, watch: v.watch, tryBuild: v['try-build'] ? true : v['no-try-build'] ? false : undefined };
+  return { inCharge: v['in-charge'], repos, model, trust, firstBug, watch: v.watch, keysFile: v['keys-file'], tryBuild: v['try-build'] ? true : v['no-try-build'] ? false : undefined };
 }
 
 export interface AddOptions {
@@ -140,6 +143,7 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
       ...(model ? { agent: model.agent, models: { plan: model.model, write: model.model } } : {}),
     };
     left.push(...await joinUp({ exec, fleet: next, before: fleet, team, away, inCharge, self, selfHost: found.self.host, write }));
+    left.push(...await giveKeys(o, team));
     const built = await tryApp(o, team, left);
     showTeam(write, next, team, built);
     if (left.length) write(`\n${bold('Still to do:')}\n${left.map((l) => `  - ${l}`).join('\n')}`);
@@ -151,7 +155,7 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
 }
 
 /** Only the machine the team was set up from has every address. The others know the one in charge. */
-const addressOf = (m: Machine, fleet: Fleet) => m.ssh ?? (m.name === fleet.inCharge ? fleet.inChargeAt : undefined);
+export const addressOf = (m: Machine, fleet: Fleet) => m.ssh ?? (m.name === fleet.inCharge ? fleet.inChargeAt : undefined);
 
 async function pickMachines(o: AddOptions, fleet: Fleet, found: Awaited<ReturnType<typeof findMachines>>, self: string): Promise<Member[]> {
   const member = (m: Machine): Member => ({ ...m, here: o.here });
@@ -373,6 +377,19 @@ async function joinUp(o: { exec: Exec; fleet: Fleet; before: Fleet; team: Member
   return left;
 }
 
+/** The keys this folder's app needs, to each machine that takes them. Before the app is tried there: it may not open without. */
+async function giveKeys(o: AddOptions, team: Member[]): Promise<string[]> {
+  const config = localConfig(o.repoDir);
+  const repo = config && await resolveRepo(o.exec, o.repoDir);
+  // Looking makes a copy of the repo on each machine, so only for an app that will be built there.
+  if (!repo || o.answers.tryBuild === false && !o.answers.keysFile) return [];
+  const machines = (await Promise.all(team.map(async (m) => {
+    const missing = await m.here('missingKeys', { repo, config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000).catch(() => []);
+    return { name: m.name, here: m.here, missing };
+  }))).filter((m) => m.missing.length);
+  return sendAppKeys({ screen: o.screen, interactive: o.interactive, write: o.write, repo, machines, file: o.answers.keysFile, dir: process.cwd() });
+}
+
 type Built = Map<string, Tried[]>;
 
 async function tryApp(o: AddOptions, team: Member[], left: string[]): Promise<Built> {
@@ -461,8 +478,24 @@ export async function removeMachine(o: Pick<AddOptions, 'exec' | 'terminal' | 'i
       await connection?.close();
     }
   }
+  const keysLeft = await deleteKeysOn(o, gone, fleet);
   // Last, and not while its key still works: then this can be run again.
   if (!kept) await o.here('leave', { name });
   o.write(left.length ? `${name} isn't fully removed:\n${left.map((l) => `  - ${l}`).join('\n')}` : `${green('✓')} ${name} is out of your team. Gridbuild itself is still installed there.`);
+  if (keysLeft) o.write(`${yellow('!')} ${keysLeft}`);
   return !left.length;
+}
+
+/** Its apps' keys go with it. Returns what is left to do when they couldn't be deleted. */
+async function deleteKeysOn(o: Pick<AddOptions, 'exec' | 'terminal' | 'interactive' | 'write'>, m: Machine, fleet: Fleet): Promise<string | undefined> {
+  const still = (reason: string) => `Any app keys Gridbuild saved on ${m.name} are still there: ${reason} To delete them, run \`gridbuild secret remove --all\` on ${m.name} itself. If you lost that machine, replace the keys.`;
+  const address = addressOf(m, fleet);
+  if (!address) return still('this machine has no address for it.');
+  let connection: Connection | undefined;
+  try {
+    connection = await connect(o.exec, await lookUp(o.exec, address), { terminal: o.interactive ? o.terminal : undefined });
+    const count = await overSsh(connection.run)('dropKeys', {});
+    if (count) o.write(`${green('✓')} Deleted ${count} app key${count === 1 ? '' : 's'} on ${m.name}.`);
+    return undefined;
+  } catch (err) { return still(why(err).replace(/\.?$/, '.')); } finally { await connection?.close(); }
 }

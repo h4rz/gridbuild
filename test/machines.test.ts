@@ -282,13 +282,14 @@ test('machines: over SSH a Mac does its checks in the login session, and leaves 
   const net = await network([]);
   await inHome(net, async () => {
     let job = '';
-    const exec = fakeExec(async (cmd, args) => {
+    const exec = fakeExec(async (cmd, args, o) => {
+      if (cmd === 'mkfifo') return run(cmd, args, o);
       assert.equal(cmd, 'launchctl');
       if (args[0] === 'bootstrap') {
         job = readFileSync(args[2], 'utf8');
         const text = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
         const argv = [...job.split('<array>')[1].split('</array>')[0].matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => text(m[1]));
-        await run(argv[0], argv.slice(1));
+        void run(argv[0], argv.slice(1)); // launchd doesn't wait for it
       }
       return {};
     });

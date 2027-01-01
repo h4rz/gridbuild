@@ -5,6 +5,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, realpath, statfs, writeFile } from 'node:fs/promises';
 import { homedir, hostname, totalmem, userInfo } from 'node:os';
 import { join } from 'node:path';
+import { dropAllKeys, dropKeys, keepKeys, keysRepo, savedKeys } from '../app-keys.ts';
 import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig } from '../config.ts';
 import { androidEmulator } from '../devices/android.ts';
 import { iosSimulator } from '../devices/ios.ts';
@@ -14,7 +15,7 @@ import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
 import { missingAppSettings } from '../doctor.ts';
 import { hideKeys, hideKeysIn, hideValues } from '../redact.ts';
 import { look } from '../setup.ts';
-import { tryBuilds, type Tried } from '../trial.ts';
+import { openWithKeys, tryBuilds, type Tried } from '../trial.ts';
 import type { DeviceProvider } from '../types.ts';
 import { KEY_NAME, keyProblem } from './app-keys.ts';
 import { inLoginSession } from './session.ts';
@@ -50,8 +51,10 @@ interface Actions {
   build: [App, Tried[]];
   /** The names of the settings the app's build here won't have. Never a value. */
   missingKeys: [App, string[]];
-  /** The app's keys, for this machine to keep. Never in NEEDS_LOGIN: the way to the login session is a file. */
+  /** The app's keys, for this machine to keep. */
   takeKeys: [{ repo: string; keys: Record<string, string> }, true];
+  /** Deletes the keys of one app, or of all of them. Returns how many there were. */
+  dropKeys: [{ repo?: string }, number];
 }
 interface App { repo: string; config: unknown; dir?: string }
 export type Action = keyof Actions;
@@ -62,7 +65,7 @@ const VERSION = 1;
 /** Starts the reply's line: a shell's startup files may print lines of their own before it. */
 const MARK = 'gridbuild-here ';
 /** These need the Keychain or a screen. */
-const NEEDS_LOGIN: Action[] = ['check', 'build', 'missingKeys'];
+const NEEDS_LOGIN: Action[] = ['check', 'build', 'missingKeys', 'takeKeys', 'dropKeys'];
 const HOUR = 3600_000;
 
 const GB = 1024 ** 3;
@@ -79,7 +82,7 @@ export interface HereDeps {
   self?: string[];
   authorizedKeys?: string;
   hostKeysDir?: string;
-  /** Where this machine keeps an app's keys. Without it, it takes none. */
+  /** Stands in for this Mac's Keychain. */
   keepKeys?: (repo: string, keys: Record<string, string>) => Promise<void>;
 }
 
@@ -124,6 +127,7 @@ const isKey = (k: any) => text(k?.type) && text(k?.key);
 const SHAPES: Partial<Record<Action, (v: any) => boolean>> = {
   check: (v) => PARTS.every((p) => ['ok', 'fix', 'none'].includes(v?.[p]?.state) && text(v[p].text) && (v[p].fix === undefined || text(v[p].fix))),
   keys: (v) => isKey(v?.own) && Array.isArray(v.host) && v.host.every(isKey) && text(v.user),
+  dropKeys: (v) => Number.isInteger(v),
   hello: (v) => typeof v?.ok === 'boolean' && (v.why === undefined || text(v.why)),
   missingKeys: (v) => Array.isArray(v) && v.every((n) => text(n) && KEY_NAME.test(n)),
   build: (v) => Array.isArray(v) && v.every((t) => ['ios', 'android'].includes(t?.platform) && ['opened', 'failed', 'not tried'].includes(t.result) && text(t.detail)),
@@ -208,9 +212,14 @@ async function act(d: HereDeps, action: string, body: any): Promise<unknown> {
     case 'build': return build(d, body);
     case 'missingKeys': {
       const config = await loadConfig(await copyOf(d, body), d.exec);
-      return (await missingAppSettings(d.exec, config.repoDir, config)).filter((n) => KEY_NAME.test(n));
+      const repo = await keysRepo(d.exec, config.repoDir);
+      const has = repo ? savedKeys(repo) : [];
+      return (await missingAppSettings(d.exec, config.repoDir, config)).filter((n) => KEY_NAME.test(n) && !has.includes(n));
     }
     case 'takeKeys': return takeKeys(d, body);
+    case 'dropKeys':
+      if (body.repo !== undefined && !REPO.test(body.repo)) throw new ConfigError('Not a valid repo name');
+      return body.repo === undefined ? dropAllKeys(d.exec) : (await dropKeys(d.exec, body.repo)).length;
     default: throw new ConfigError(OLD);
   }
 }
@@ -325,8 +334,7 @@ async function takeKeys(d: HereDeps, o: { repo: string; keys: Record<string, str
   if (!REPO.test(o.repo)) throw new ConfigError('Not a valid repo name');
   const problem = keys.length ? keys.map(([name, value]) => keyProblem(name, value)).find(Boolean) : 'No keys were sent.';
   if (problem) throw new ConfigError(problem);
-  if (!d.keepKeys) throw new ConfigError('This version of Gridbuild can\'t keep keys.');
-  await d.keepKeys(o.repo, Object.fromEntries(keys));
+  await (d.keepKeys ?? ((repo, all) => keepKeys(d.exec, repo, all, d.platform)))(o.repo, Object.fromEntries(keys));
   return true;
 }
 
@@ -351,7 +359,13 @@ async function build(d: HereDeps, o: App): Promise<Tried[]> {
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];
-  const tried = await tryBuilds({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {} });
+  const options = { config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {} };
+  const repo = await keysRepo(d.exec, config.repoDir);
+  let tried: Tried[];
+  if (repo && savedKeys(repo).length) {
+    const r = await openWithKeys({ ...options, repo, now: true });
+    tried = r.tried ?? options.devices.map((x) => ({ platform: x.platform, result: 'not tried', detail: r.why! }));
+  } else tried = await tryBuilds(options);
   return tried.map((t) => ({ ...t, detail: firstLine(t.detail) }));
 }
 

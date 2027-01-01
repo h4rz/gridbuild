@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { buildAgent } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
-import type { Exec } from '../src/exec.ts';
+import { run, type Exec } from '../src/exec.ts';
 import { readKeysFile, sendAppKeys } from '../src/machines/app-keys.ts';
 import { answerHere, overSsh, thisMachine, type Here } from '../src/machines/here.ts';
 import { quietScreen, readHidden, type Screen } from '../src/machines/screen.ts';
@@ -91,7 +91,7 @@ test('app keys: each machine gets only its own missing ones, after a yes for it,
   assert.deepEqual(t.kept, { studio: { repo: 'octo/shop', keys: { [MAPS]: 'made-up-maps', [STORE]: 'made-up-store' } } });
   assert.deepEqual(left, [`tower: builds of octo/shop there won't have ${STORE}.`]);
   assert.equal(asked.filter((q) => q.startsWith(MAPS)).length, 2, 'a value that is too short is asked for again');
-  assert.match(t.said.join('\n'), /The AI builds your app, so it could read these keys\. Use test keys/);
+  assert.match(t.said.join('\n'), /Use test keys, not live ones\. .* bad code could still read them/);
   assert.match(asked.join('\n'), /Send EXPO_PUBLIC_MAPS_KEY, EXPO_PUBLIC_STORE_KEY to studio, for octo\/shop only\?/);
   assert.doesNotMatch([...t.said, ...asked, ...left].join('\n'), /made-up|abc/);
 });
@@ -138,15 +138,30 @@ test('app keys: over SSH they go through standard input only, and no error bring
     assert.match(reply, /"ok":false/);
     assert.doesNotMatch(reply, /unseen|made@up|disk full/);
   }
-  assert.match(await ask({ repo: 'octo/shop', keys: { [STORE]: 'unseen-six' } }, thisMachine({ exec: fakeExec(() => undefined), env: {} })), /can't keep keys/);
+  assert.match(await ask({ repo: 'octo/shop', keys: { [STORE]: 'unseen-six' } }, thisMachine({ exec: fakeExec(() => undefined), env: {}, platform: 'linux' })), /can't keep keys on this machine/);
 });
 
-test('app keys: on a Mac over SSH, they never go through the file that leads to its login session', async () => {
-  const seen: string[] = [];
-  const exec: Exec = async (cmd) => { seen.push(cmd); return { code: 1, stdout: '', stderr: '', timedOut: false }; };
-  let kept = false;
-  await thisMachine({ exec, platform: 'darwin', env: { SSH_CONNECTION: 'x' }, keepKeys: async () => { kept = true; } })('takeKeys', { repo: 'octo/shop', keys: { [STORE]: 'made-up-mac' } });
-  assert.deepEqual([kept, seen], [true, []]);
+test('app keys: on a Mac over SSH, they reach its login session through a pipe, and never a file', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const value = `made-up-mac-${'x'.repeat(900)}`;
+  let onDisk = '';
+  const exec: Exec = async (cmd, args, o) => {
+    if (cmd === 'mkfifo') return run(cmd, args, o);
+    assert.equal(cmd, 'launchctl');
+    assert.ok(!args.join(' ').includes('made-up'));
+    if (args[0] === 'bootstrap') {
+      const dir = dirname(args[2]);
+      assert.ok(statSync(join(dir, 'in')).isFIFO());
+      // What launchd starts: it reads the pipe, and looks at what is in files meanwhile.
+      void run('/bin/sh', ['-c', `cat "$0/in" > /dev/null; cat "$0"/job.plist "$0"/out "$0"/err > "$0/seen" 2>/dev/null; cp "$0/seen" "${dir}.seen"; echo 'gridbuild-here {"v":1,"ok":true,"value":true}' > "$0/out"; echo 0 > "$0/code"`, dir]);
+      onDisk = `${dir}.seen`;
+    }
+    return { code: 0, stdout: '', stderr: '', timedOut: false };
+  };
+  const here = thisMachine({ exec, platform: 'darwin', env: { SSH_CONNECTION: 'x' }, self: ['gridbuild'] });
+  assert.equal(await here('takeKeys', { repo: 'octo/shop', keys: { [STORE]: value } }), true);
+  assert.ok(!readFileSync(onDisk, 'utf8').includes('made-up'));
+  assert.ok(!existsSync(onDisk.replace(/\.seen$/, '')));
 });
 
 test('app keys: a machine names what its builds won\'t have, without a value', async () => {

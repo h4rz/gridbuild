@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { extname, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { ConfigError } from '../config.ts';
+import { LONGEST_KEY } from '../keychain.ts';
 import { hideKeys, hideValues } from '../redact.ts';
 import type { Here } from './here.ts';
 import { bold, green, yellow, type Screen } from './screen.ts';
@@ -15,7 +16,6 @@ import { plain } from './ssh.ts';
 export const KEY_NAME = /^EXPO_PUBLIC_[A-Za-z0-9_]{1,100}$/;
 /** Shorter ones can't be hidden in a log without hiding half the log. */
 const SHORTEST = 6;
-const LONGEST = 16 * 1024;
 const LARGEST_FILE = 1024 * 1024;
 
 const SIGNING_FILE = /^\.(p8|p12|pfx|jks|keystore|mobileprovision|provisionprofile)$/i;
@@ -33,8 +33,8 @@ export function keyProblem(name: string, value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return `${name} is empty.`;
   if (forSigning(value)) return `${name} holds a signing key or a service account. ${SIGNING}`;
   if (/\p{Cc}/u.test(value)) return `${name} has more than one line, or characters no key has.`;
-  if (value.length < SHORTEST) return `${name} is shorter than ${SHORTEST} characters, so it isn't a key, and Gridbuild couldn't hide it in its logs. Put it in the \`run\` command instead.`;
-  if (value.length > LONGEST) return `${name} is too long for a key.`;
+  if (value.length < SHORTEST) return `${name} is too short: a key has at least ${SHORTEST} characters. Gridbuild couldn't hide a shorter one in its logs.`;
+  if (value.length > LONGEST_KEY) return `${name} is too long for a key.`;
   return undefined;
 }
 
@@ -68,7 +68,8 @@ export async function readKeysFile(path: string, names: string[], from = process
   return found;
 }
 
-const RISK = 'The AI builds your app, so it could read these keys. Use test keys, not live ones.';
+/** Said before any key is taken. */
+export const RISK = 'Use test keys, not live ones. Gridbuild keeps them away from the AI engineer, but the code it writes runs inside your app and its build, so bad code could still read them.';
 
 export interface SendKeys {
   screen: Screen;

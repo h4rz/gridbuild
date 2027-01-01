@@ -4,6 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentProblems, describeAgent } from './agent/account.ts';
+import { keysRepo, savedKeys } from './app-keys.ts';
 import { gridbuildHome, loadConfig, PUBLIC_REPO_DEFAULTS, type Config } from './config.ts';
 import { firstLine, run, type Exec } from './exec.ts';
 import { androidEmulator, androidSdkDir, buildToolsProblem } from './devices/android.ts';
@@ -248,9 +249,11 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
 
     { id: 'app-settings', name: 'App settings', check: async () => {
       if (!config || (!config.proof.ios && !config.proof.android)) return { status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
-      const missing = await missingAppSettings(exec, o.repoDir, config);
+      const repo = isMac(platform) ? await keysRepo(exec, o.repoDir) : undefined;
+      const saved = repo ? savedKeys(repo) : [];
+      const missing = (await missingAppSettings(exec, o.repoDir, config)).filter((n) => !saved.includes(n));
       return missing.length
-        ? { status: 'warn', detail: `the app reads ${missing.join(', ')}, which its build here won't have`, fix: 'If the app needs one to start, set it in your environment and list its name in "agent.env" in gridbuild.json (a .env file that git ignores is not in the checkout Gridbuild builds). A made-up value may be enough to get past the first screen.' }
+        ? { status: 'warn', detail: `the app reads ${missing.join(', ')}, which its build here won't have`, fix: `If the app needs one to start, ${isMac(platform) ? 'save a test key with \`gridbuild secret add\`. Or ' : ''}set it in your environment and list its name in "agent.env" in gridbuild.json; the AI engineer can read that one (a .env file that git ignores is not in the checkout Gridbuild builds). A made-up value may be enough to get past the first screen.` }
         : { status: 'ok', detail: 'no missing EXPO_PUBLIC_ settings' };
     } },
 
