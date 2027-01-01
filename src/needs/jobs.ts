@@ -1,0 +1,109 @@
+// What waits for a person: a key an app needs, a plan to approve, a sign-in that ended. Everything is read from
+// files, so the page works whether `gridbuild watch` runs or not, and a change is a note for the next look.
+import { readdir, readFile, rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { isReady, jobGoesOn, readiness, savedAt, type Readiness } from '../app-keys.ts';
+import { isWaiting } from '../approval.ts';
+import { gridbuildHome, type Config } from '../config.ts';
+import type { Exec } from '../exec.ts';
+import { fileQueue } from '../queue.ts';
+import { hideKeys } from '../redact.ts';
+import type { RunnerDeps } from '../runner.ts';
+import { readState, writeState } from '../state-file.ts';
+import type { QueueItem } from '../types.ts';
+
+export interface Need {
+  /** Stays the same for as long as it waits. */
+  id: string;
+  kind: 'key' | 'plan' | 'sign-in';
+  /** "Job 42". */
+  job?: string;
+  /** The app's name, or the machine to sign in on. */
+  where: string;
+  /** What it is, in a few words. Never the key's name: this may end up in an alert. */
+  title: string;
+  key?: { repo: string; repoDir: string; name: string; why: string; wrong: boolean; saved: boolean; app: Readiness };
+  plan?: { lines: number; text: string };
+  signIn?: { name: string; command: string };
+  /** Where its task is kept. */
+  at?: { stateDir: string; task: string; since: string };
+}
+
+/** "Job 42" for an issue, and the file's name for a task file. Never a title: it may say what the app is about. */
+export const jobName = (item: Pick<QueueItem, 'task'>) => (item.task.source === 'github' ? `Job ${item.task.ref}` : `Job ${item.task.id.replace(/^file-/, '')}`);
+/** "octo/pocket-budget" as "Pocket Budget". */
+export const appName = (repo: string) => repo.split('/').at(-1)!.replace(/[-_]+/g, ' ').trim().replace(/(^| )[a-z]/g, (c) => c.toUpperCase()) || repo;
+
+/** Every state folder on this machine. One set by hand in gridbuild.json is known only to its own project. */
+export async function stateFolders(own?: string): Promise<string[]> {
+  const names = await readdir(gridbuildHome()).catch(() => [] as string[]);
+  const found: string[] = [];
+  for (const dir of new Set([...(own ? [own] : []), ...names.map((n) => join(gridbuildHome(), n))])) {
+    if (await readFile(join(dir, 'queue.json')).then(() => true, () => false)) found.push(dir);
+  }
+  return found;
+}
+
+export async function jobNeeds(stateDir: string): Promise<Need[]> {
+  const needs: Need[] = [];
+  for (const item of await fileQueue(stateDir).list()) {
+    const at = { stateDir, task: item.task.id, since: item.waitingSince ?? '' };
+    const id = `${basename(stateDir)}/${item.task.id}/${at.since}`;
+    const job = jobName(item);
+    if (item.state === 'needs-key' && item.needsKey) {
+      const k = item.needsKey;
+      // Told to go on without it: it only has to be picked up.
+      if (await readState(skipFile(stateDir, item.task.id)).catch(() => undefined)) continue;
+      needs.push({ id, kind: 'key', job, where: appName(k.repo), title: `${job} needs 1 key`, at, key: { ...k, saved: (savedAt(k.repo, k.name) ?? '') > at.since, app: readiness(k.repo) } });
+    } else if (isWaiting(item)) {
+      if (await readState(join(stateDir, 'approvals', `${encodeURIComponent(item.task.id)}.json`)).catch(() => undefined)) continue;
+      const progress = (await readState(join(stateDir, 'runs', item.task.id, 'progress.json')).catch(() => undefined)) as { plan?: { plan?: string; estimatedLines?: number } } | undefined;
+      const repo = /github\.com\/([^/]+\/[^/]+)\//.exec(item.task.url ?? '')?.[1];
+      needs.push({ id, kind: 'plan', job, where: appName(repo ?? basename(stateDir).replace(/-[0-9a-f]{8}$/, '')), title: `${job} has a plan to approve`, at, plan: { lines: progress?.plan?.estimatedLines ?? 0, text: hideKeys(progress?.plan?.plan ?? '') } });
+    }
+  }
+  return needs;
+}
+
+export async function runningJobs(stateDir: string): Promise<number> {
+  return (await fileQueue(stateDir).list()).filter((i) => i.state === 'claimed' || i.state === 'queued').length;
+}
+
+const skipFile = (stateDir: string, task: string) => join(stateDir, 'skips', `${encodeURIComponent(task)}.json`);
+/** A note for the next look: only the process with the state folder's lock changes the task list. */
+export const requestSkip = (stateDir: string, task: string) => writeState(skipFile(stateDir, task), { at: new Date().toISOString() });
+
+/** Queues again the tasks whose key is here and works, and the ones to go on without. */
+export async function resumeJobs(d: Pick<RunnerDeps, 'queue' | 'activity' | 'config'>): Promise<void> {
+  for (const item of await d.queue.list()) {
+    const file = skipFile(d.config.stateDir, item.task.id);
+    const skip = !!(await readState(file).catch(() => ({})));
+    const k = item.state === 'needs-key' ? item.needsKey : undefined;
+    if (k && (skip || ((savedAt(k.repo, k.name) ?? '') > (item.waitingSince ?? '') && isReady(k.repo)))) {
+      await d.queue.keySettled(item.task.id, skip);
+      await jobGoesOn(k.repo, item.task.id);
+      await d.activity.log(skip ? 'task.key-skipped' : 'task.key-added', { task: item.task.id });
+    }
+    if (skip) await rm(file, { force: true });
+  }
+}
+
+export const keyMessage = (item: QueueItem): string =>
+  `${jobName(item)} needs the key ${item.needsKey?.name}. Add it, or go on without it: run \`gridbuild needs-you\`. Or: \`gridbuild secret add ${item.needsKey?.name}\`.`;
+
+const AGENTS = { claude: { name: 'Claude', command: 'claude auth login' }, codex: { name: 'Codex', command: 'codex login' } } as const;
+
+/** The sign-in this machine's jobs need and no longer have. Only when the tool says so itself: anything else isn't proof. */
+export async function endedSignIn(exec: Exec, agent: Config['agent'], env: NodeJS.ProcessEnv = process.env): Promise<{ name: string; command: string } | undefined> {
+  const has = (...names: string[]) => names.some((n) => env[n] && agent.env.includes(n));
+  if (agent.provider === 'claude' && agent.command === 'claude' && !has('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN')) {
+    const r = await exec('claude', ['auth', 'status', '--json'], { timeoutMs: 15_000 });
+    try { if (JSON.parse(r.stdout).loggedIn === false) return AGENTS.claude; } catch { /* it didn't say */ }
+  }
+  if (agent.provider === 'codex' && agent.command === 'codex' && !has('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL')) {
+    const r = await exec('codex', ['login', 'status'], { timeoutMs: 15_000 });
+    if (r.code === 1 && /not logged in/i.test(r.stdout + r.stderr)) return AGENTS.codex;
+  }
+  return undefined;
+}
+export const signInNeed = (machine: string, s: { name: string; command: string }): Need => ({ id: `sign-in/${machine}/${s.name}`, kind: 'sign-in', where: machine, title: `Sign in to ${s.name} again`, signIn: s });

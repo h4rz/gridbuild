@@ -1,0 +1,184 @@
+// What the "Gridbuild needs you" page shows and does, and who opens it: `gridbuild watch`, through its alert, and
+// `gridbuild needs-you`.
+import { readFile } from 'node:fs/promises';
+import { userInfo } from 'node:os';
+import { join } from 'node:path';
+import { dropKeys, keepKeys, readiness, savedAt } from '../app-keys.ts';
+import { requestApproval } from '../approval.ts';
+import { CONFIG_FILE, type Config } from '../config.ts';
+import type { Exec } from '../exec.ts';
+import { readFleet, type Machine } from '../fleet.ts';
+import { keyProblem } from '../machines/app-keys.ts';
+import { overSsh } from '../machines/here.ts';
+import { addressOf } from '../machines/setup.ts';
+import { connect, lookUp, plain } from '../machines/ssh.ts';
+import { fileQueue, workedBy } from '../queue.ts';
+import { hideKeys, hideValues } from '../redact.ts';
+import { dueAlerts, openLink, showAlert } from './alert.ts';
+import { endedSignIn, jobNeeds, requestSkip, runningJobs, signInNeed, stateFolders, type Need } from './jobs.ts';
+import { Say, serveNeeds, type Actions, type NeedsPage } from './server.ts';
+
+interface Step { state: 'ok' | 'no' | 'wait'; text: string; note?: string }
+
+export interface NeedsOptions {
+  exec: Exec;
+  /** The project this was started for. */
+  config?: Config;
+  /** A key was saved, a plan approved or a job told to go on: look for work now. */
+  poke: (need: Need) => void;
+}
+
+const minutes = (since: string) => { const m = Math.floor((Date.now() - Date.parse(since)) / 60_000); return m < 1 ? 'just started' : `${m} min so far`; };
+const text = (err: unknown) => hideKeys(plain(err instanceof Error ? err.message : String(err)));
+
+export function needsActions(o: NeedsOptions): Actions {
+  /** Keys saved on this page, so it can show how each goes after the job has left the list. */
+  const saved = new Map<string, { need: Need; others: Map<string, Step[]> }>();
+  let signIns: { at: number; needs: Promise<Need[]> } | undefined;
+
+  const all = async () => (await Promise.all((await stateFolders(o.config?.stateDir)).map(jobNeeds))).flat();
+  const find = async (id: unknown, kind: Need['kind']) => {
+    const need = (await all()).find((n) => n.id === id && n.kind === kind);
+    if (!need) throw new Say('That is settled already. Go back to the list.');
+    return need;
+  };
+  /** The other machines that do this app's jobs and that this one has an address for. */
+  const others = async (repo: string): Promise<{ self: string; machines: (Machine & { ssh: string })[] }> => {
+    const fleet = await readFleet();
+    const works = fleet.repos.some((r) => r.toLowerCase() === repo.toLowerCase());
+    const machines = works ? fleet.machines.filter((m) => m.name !== fleet.thisMachine).flatMap((m) => { const ssh = addressOf(m, fleet); return ssh ? [{ ...m, ssh }] : []; }) : [];
+    return { self: fleet.thisMachine ?? 'this Mac', machines };
+  };
+  const on = async <T>(m: { ssh: string }, work: (here: ReturnType<typeof overSsh>) => Promise<T>): Promise<T> => {
+    const c = await connect(o.exec, await lookUp(o.exec, m.ssh));
+    try { return await work(overSsh(c.run)); } finally { await c.close(); }
+  };
+  const lookAtSignIns = async (): Promise<Need[]> => {
+    const agent = o.config?.agent;
+    if (!agent) return [];
+    const fleet = await readFleet();
+    const here = await endedSignIn(o.exec, agent);
+    const there = await Promise.all(fleet.machines.filter((m) => m.name !== fleet.thisMachine).map(async (m) => {
+      const ssh = addressOf(m, fleet);
+      if (!ssh) return [];
+      try {
+        const c = await on({ ssh }, (h) => h('check', {}, 180_000));
+        return c[agent.provider].text === 'signed out' ? [signInNeed(m.name, agent.provider === 'claude' ? { name: 'Claude', command: 'claude auth login' } : { name: 'Codex', command: 'codex login' })] : [];
+      } catch { return []; }
+    }));
+    return [...(here ? [signInNeed(fleet.thisMachine ?? 'this Mac', here)] : []), ...there.flat()];
+  };
+  const soon = <T>(p: Promise<T>, otherwise: T) => Promise.race([p, new Promise<T>((done) => { setTimeout(() => done(otherwise), 1500).unref(); })]);
+
+  return {
+    async list() {
+      if (!signIns || Date.now() - signIns.at > 5 * 60_000) signIns = { at: Date.now(), needs: lookAtSignIns().catch(() => []) };
+      const jobs = await all();
+      const running = (await Promise.all((await stateFolders(o.config?.stateDir)).map(runningJobs))).reduce((a, b) => a + b, 0);
+      const goesTo: Record<string, string[]> = {};
+      for (const n of jobs) if (n.key) { const t = await others(n.key.repo); goesTo[n.id] = [t.self, ...t.machines.map((m) => m.name)]; }
+      // The other machines take a while: they show up at the next look.
+      return { needs: [...jobs, ...await soon(signIns.needs, [])], running, goesTo };
+    },
+
+    async save({ id, value }) {
+      const need = await find(id, 'key');
+      const k = need.key!;
+      const key = typeof value === 'string' ? value.trim() : '';
+      if (key) hideValues([key]);
+      const problem = keyProblem(k.name, key);
+      if (problem) throw new Say(problem);
+      try { await keepKeys(o.exec, k.repo, { [k.name]: key }); } catch (err) { throw new Say(text(err)); }
+      const steps = new Map<string, Step[]>();
+      saved.set(need.id, { need, others: steps });
+      for (const m of (await others(k.repo)).machines) {
+        steps.set(m.name, [{ state: 'wait', text: `Saving on ${m.name}` }]);
+        void (async () => {
+          const done: Step[] = [];
+          const show = (...now: Step[]) => steps.set(m.name, [...done, ...now]);
+          try {
+            await on(m, async (here) => {
+              await here('takeKeys', { repo: k.repo, keys: { [k.name]: key } });
+              done.push({ state: 'ok', text: `Saved on ${m.name}` });
+              const began = new Date().toISOString();
+              const ticking = setInterval(() => show({ state: 'wait', text: `Opening app on ${m.name}`, note: minutes(began) }), 5000);
+              show({ state: 'wait', text: `Opening app on ${m.name}`, note: minutes(began) });
+              try {
+                const config = JSON.parse(await readFile(join(k.repoDir, CONFIG_FILE), 'utf8')) as object;
+                const tried = await here('build', { repo: k.repo, config }, 2 * 3600_000);
+                const bad = tried.find((t) => t.result !== 'opened');
+                show(bad ? { state: 'no', text: `App didn't open on ${m.name}`, note: bad.detail } : { state: 'ok', text: `App opened on ${m.name}` });
+              } finally { clearInterval(ticking); }
+            });
+          } catch (err) { show({ state: 'no', text: done.length ? `App wasn't tried on ${m.name}` : `Not saved on ${m.name}`, note: text(err) }); }
+        })();
+      }
+      o.poke(need);
+      return {};
+    },
+
+    async job({ id }) {
+      const known = typeof id === 'string' ? saved.get(id) : undefined;
+      const need = known?.need ?? await find(id, 'key');
+      const { stateDir, task, since } = need.at!;
+      const k = need.key!;
+      const item = (await fileQueue(stateDir).list()).find((i) => i.task.id === task);
+      const app = readiness(k.repo);
+      const { self } = await others(k.repo);
+      const waits = item?.state === 'needs-key' && item.waitingSince === since;
+      // The job tried again with this key, and stopped for one again.
+      if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: item.needsKey!.why };
+      if (waits && app.state === 'failed') return { need, wrong: `The app didn't open with it: ${app.why}` };
+      const working = workedBy(stateDir) !== undefined;
+      const steps: Step[] = [
+        (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
+        app.state === 'ready' || !waits ? { state: 'ok', text: `App opened on ${self}` }
+          : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
+          : { state: 'wait', text: `Opening app on ${self}`, note: working ? 'After the job that runs now' : 'Starts soon' },
+        ...[...(known?.others.values() ?? [])].flat(),
+      ];
+      const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`.`;
+      const next = working || item?.state === 'done' ? 'You can close this page.' : `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`gridbuild once ${item?.task.source === 'github' ? item.task.ref : task}\`.`;
+      return { steps, job, next };
+    },
+
+    async skip({ id }) {
+      const need = await find(id, 'key');
+      const k = need.key!;
+      // Left in place, a key the app doesn't open with would hold up the app's other jobs too.
+      if (k.saved && k.app.state === 'failed') await dropKeys(o.exec, k.repo, [k.name]);
+      await requestSkip(need.at!.stateDir, need.at!.task);
+      o.poke(need);
+    },
+
+    async approve({ id }) {
+      const need = await find(id, 'plan');
+      await requestApproval(need.at!.stateDir, need.at!.task, `${userInfo().username} (Gridbuild needs you)`);
+      o.poke(need);
+    },
+  };
+}
+
+/** For `gridbuild watch`: tells you once when something waits, and has the page ready when you want it. */
+export function watchNeeds(o: NeedsOptions & { config: Config; log: (type: string, data: Record<string, unknown>) => Promise<void> }): { look(): Promise<void>; close(): Promise<void> } {
+  let page: Promise<NeedsPage> | undefined;
+  let asking = false;
+  return {
+    /** Never holds up the work: the alert waits for you on its own. */
+    async look() {
+      if (asking) return;
+      const signIn = await endedSignIn(o.exec, o.config.agent);
+      const needs = [...await jobNeeds(o.config.stateDir), ...(signIn ? [signInNeed((await readFleet()).thisMachine ?? 'this Mac', signIn)] : [])].filter((n) => !n.key?.saved || n.key.app.state === 'failed');
+      const due = await dueAlerts(needs);
+      if (!due.length) return;
+      await o.log('needs.alert', { count: due.length });
+      asking = true;
+      void (async () => {
+        if (!await showAlert(o.exec, due)) return;
+        page ??= serveNeeds(needsActions(o));
+        await openLink(o.exec, (await page).link());
+      })().catch((err: Error) => o.log('needs.failed', { error: err.message })).finally(() => { asking = false; });
+    },
+    async close() { await (await page?.catch(() => undefined))?.close(); },
+  };
+}

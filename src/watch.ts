@@ -10,6 +10,12 @@ import { checkApprovals } from './approval.ts';
 import { checkBusy } from './busy.ts';
 import { firstLine, type RunResult } from './exec.ts';
 import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
+import { jobKeys, mayUseKeys } from './app-keys.ts';
+import { missingAppSettings } from './doctor.ts';
+import { endedSignIn, resumeJobs } from './needs/jobs.ts';
+import { watchNeeds } from './needs/needs.ts';
+import { dropKeyed, hasKeys, refuseKeyInCommits } from './proof/keyed.ts';
+import { makeReady } from './trial.ts';
 import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
 import { prTitle, taskTrailer } from './pr/body.ts';
@@ -68,15 +74,22 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
   }
   const { label, minutes } = d.config.watch;
   await d.activity.log('watch.started', { repo: github.repo, label, minutes });
+  let poked = false;
+  let wakeUp = () => {};
+  // Settled on the page: look again now, not in a few minutes.
+  const needs = watchNeeds({ exec: d.exec, config: d.config, log: (type, data) => d.activity.log(type, data), poke: () => { poked = true; wakeUp(); } });
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((done) => {
+    if (poked) return done();
     const wake = () => { clearTimeout(timer); d.signal?.removeEventListener('abort', wake); done(); };
     const timer = setTimeout(wake, ms);
+    wakeUp = wake;
     d.signal?.addEventListener('abort', wake, { once: true });
   }));
   let last = '';
   while (!d.signal?.aborted) {
     let did: string;
     let finished = false;
+    poked = false;
     try {
       did = await watchStep(d, github);
       const id = /^(?:worked|reviewed) (\S+)$/.exec(did)?.[1];
@@ -87,12 +100,14 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
     // Waiting is logged once, not every few minutes.
     if (did !== last) await d.activity.log('watch.step', { did });
     last = did;
+    await needs.look().catch((err) => d.activity.log('needs.failed', { error: message(err) }));
     if (o.once || d.signal?.aborted) return;
     // More may be waiting, so look again now. Only after finished work: a done task isn't picked up
     // again and a review is handled once. Anything that failed waits, so it can't spend in a tight loop.
     if (finished) continue;
     await sleep(minutes * 60_000);
   }
+  await needs.close();
 }
 
 /** One look for work, and that work done. Returns what it did, such as "idle" or "worked github-5". */
@@ -102,6 +117,12 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   if (capped) return `waiting: ${capped}`;
   const busy = await checkBusy(d.exec, d.config.watch.busy);
   if (busy) return `waiting: ${busy}`;
+  const signIn = await endedSignIn(d.exec, d.config.agent);
+  if (signIn) return `waiting: sign in to ${signIn.name} again with \`${signIn.command}\``;
+  // Only a machine where the app opens with its keys takes its jobs.
+  const notReady = await makeReady({ ...d, locked: true });
+  await resumeJobs(d);
+  if (notReady) return `waiting: ${notReady}`;
 
   // This Mac's own unfinished tasks first: one stopped by Ctrl-C or a crash, or a plan just approved.
   const items = await d.queue.list();
@@ -151,7 +172,7 @@ async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[]): Pro
     if (issue.labels?.some((l) => [WORKING, FAILED, BLOCKED].includes(l.name))) continue;
     const task: Task = { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body: '' };
     const known = items.find((i) => i.task.id === task.id);
-    if (known?.state === 'done' || known?.state === 'plan-proposed') continue;
+    if (known?.state === 'done' || known?.state === 'plan-proposed' || known?.state === 'needs-key') continue;
     withPrs ??= await tasksWithPrs(github);
     if (withPrs.has(task.id)) continue;
     // About to claim it, so ask about this one issue: the list may be incomplete or minutes old.
@@ -190,7 +211,7 @@ async function work(d: RunnerDeps, github: GitHub, task: Task): Promise<string> 
   const state = (await d.queue.list()).find((i) => i.task.id === task.id)?.state;
   if (state === 'done') {
     await labels(github, task, [], [WORKING]);
-  } else if (state !== 'plan-proposed' && state !== 'queued' && state !== 'claimed') {
+  } else if (state !== 'plan-proposed' && state !== 'needs-key' && state !== 'queued' && state !== 'claimed') {
     // It needs a person (not reproduced, a limit reached, changes left behind), or it failed:
     // give the issue back. A person removing the label lets a Mac try again.
     await releaseClaim(d, github, task);
@@ -227,6 +248,8 @@ interface Review {
   at: string;
   by: string;
   round: number;
+  /** Everyone whose words are in `feedback`. */
+  from: string[];
 }
 
 /** How many times each pull request was updated after a review, and the newest review handled. */
@@ -275,7 +298,7 @@ async function nextReview(d: RunnerDeps, github: GitHub, items: QueueItem[]): Pr
       ...said.map((r) => ({ at: r.submittedAt ?? '', text: `${r.author?.login}: ${r.body!.trim()}` })),
       ...inline.map((c) => ({ at: c.created_at ?? '', text: `${c.author?.login} on ${c.path}${c.line ? `:${c.line}` : ''}: ${c.body!.trim()}` })),
     ].sort((a, b) => a.at.localeCompare(b.at)).map((f) => f.text).join('\n\n');
-    return { item, pr, feedback: feedback || `${latest.author?.login} asked for changes without saying which.`, at: latest.submittedAt ?? '', by: latest.author?.login ?? 'a reviewer', round: seen.rounds + 1 };
+    return { item, pr, feedback: feedback || `${latest.author?.login} asked for changes without saying which.`, at: latest.submittedAt ?? '', by: latest.author?.login ?? 'a reviewer', round: seen.rounds + 1, from: [...new Set([latest, ...said, ...inline].map((x) => x.author?.login ?? ''))] };
   }
   return undefined;
 }
@@ -309,7 +332,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     await discardChanges(exec, wt.path);
     const prompt = fixPrompt({ task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch, review: r.feedback });
     await activity.log('agent.started', { task: task.id, step: 'review', agent: d.agent.name });
-    const result = await budget.agent.run({ prompt, cwd: wt.path, timeoutMs: config.agent.minutes * 60_000, schema: FIX_SCHEMA });
+    const result = await budget.agent.run({ prompt, cwd: wt.path, timeoutMs: config.agent.minutes * 60_000, schema: FIX_SCHEMA, keyedApp: true });
     await writePrivate(join(runDir, `review-${r.round}.txt`), result.text || result.error || '');
     await activity.log('agent.finished', agentEvent(task.id, 'review', result));
     if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
@@ -317,11 +340,17 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
       throw new Error(`The AI engineer made no changes. It said: ${firstLine(result.text) || '(nothing)'}`);
     }
     await discardChanges(exec, wt.path);
-    const ctx = { ...d, agent: budget.agent };
+    // Write access itself: `approval.allowedUsers` may ask for changes, but not use the app's keys.
+    const writes = steeringCheck(exec, async () => github.repo);
+    const allowed = async () => await mayUseKeys(d.sources, task) && (await Promise.all(r.from.map(writes))).every(Boolean);
+    const keys = await jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed });
+    // No one is asked for a key here: the pull request is open, and the comment says what wasn't filmed.
+    const ctx = { ...d, agent: budget.agent, keys: keys && { ...keys, skipped: keys.names }, workdir: hasKeys({ keys }) ? wt.path : undefined };
     // Again only if the change needs other packages.
     if (config.test) await installPackages(ctx, { task: task.id, dir: wt.path });
     const tests = await runTests(ctx, { worktree: wt.path, outDir });
     const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base, doubt: fixNotSeen }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
+    if (keys) await refuseKeyInCommits(exec, wt.path, progress.base);
     await d.host.push({ branch: wt.branch, worktree: wt.path });
     const links = await publishVideos(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { changed?: unknown };
@@ -340,6 +369,8 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     await activity.log('review.failed', { task: task.id, pr: r.pr.url, round: r.round, error: message(err) });
     await github.gh(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', `Gridbuild tried to make the changes @${r.by} asked for, but stopped. Over to a person for this one.`]);
     return `${task.id}, but stopped`;
+  } finally {
+    await dropKeyed(d, task.id);
   }
   return task.id;
 }

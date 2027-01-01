@@ -1,0 +1,180 @@
+// "Gridbuild needs you": the page on this Mac, its link, and its alert. Every key is made up.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { request } from 'node:http';
+import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { keepKeys, readiness, savedKeys, tried } from '../src/app-keys.ts';
+import { parseConfig } from '../src/config.ts';
+import { defaultStateDir } from '../src/config.ts';
+import { dueAlerts, openLink, showAlert } from '../src/needs/alert.ts';
+import { endedSignIn, jobNeeds, resumeJobs, type Need } from '../src/needs/jobs.ts';
+import { needsActions } from '../src/needs/needs.ts';
+import { PAGE } from '../src/needs/page.ts';
+import { serveNeeds } from '../src/needs/server.ts';
+import { fileActivity } from '../src/activity.ts';
+import { fileQueue } from '../src/queue.ts';
+import { writeState } from '../src/state-file.ts';
+import { fakeExec, tempDir } from './fakes.ts';
+import { pretendMac } from './pretend-mac.ts';
+
+Object.defineProperty(process, 'platform', { value: 'darwin' });
+const KEY = 'EXPO_PUBLIC_PURCHASES_KEY';
+const GOOD = 'made-up-page-key';
+
+/** As any program can, with any headers: a browser wouldn't let a page set Host or Origin. */
+function call(link: string, path: string, o: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ code: number; text: string; headers: Record<string, unknown> }> {
+  const url = new URL(path, link);
+  return new Promise((done, fail) => {
+    const r = request({ host: url.hostname, port: url.port, path, method: o.method ?? 'POST', headers: { host: url.host, origin: url.origin, 'content-type': 'application/json', ...o.headers } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8').on('data', (c) => { text += c; }).on('end', () => done({ code: res.statusCode!, text, headers: res.headers }));
+    });
+    r.on('error', fail);
+    r.end(o.body ?? '{}');
+  });
+}
+const tokenOf = (link: string) => new URL(link).hash.slice(1);
+const open = async (link: string) => JSON.parse((await call(link, '/api/open', { body: JSON.stringify({ token: tokenOf(link) }) })).text).session as string;
+
+test('needs you: a link works once and runs out, and only this page\'s own requests are answered', async () => {
+  let now = Date.now();
+  const done: string[] = [];
+  const page = await serveNeeds({ list: async () => ({ ok: 1 }), skip: async () => { done.push('skip'); } }, { now: () => now });
+  try {
+    const link = page.link();
+    assert.match(link, /^http:\/\/127\.0\.0\.1:\d+\/#[\w-]{43}$/);
+    const html = await call(link, '/', { method: 'GET' });
+    assert.equal(html.code, 200);
+    assert.match(String(html.headers['content-security-policy']), /default-src 'none'; script-src 'sha256-[^']+'; .*frame-ancestors 'none'/);
+    assert.equal(html.headers['set-cookie'], undefined);
+
+    const session = await open(link);
+    assert.match(session, /^[\w-]{43}$/);
+    assert.equal(await open(link), undefined, 'a used link is over');
+    const late = page.link();
+    now += 11 * 60_000;
+    assert.equal(await open(late), undefined, 'and so is an old one');
+
+    const mine = { 'x-gridbuild': session };
+    assert.equal((await call(link, '/api/list', { headers: mine })).code, 200);
+    const host = new URL(link).host;
+    const refused: [string, Parameters<typeof call>[2]][] = [
+      ['no session', {}], ['a made-up session', { headers: { 'x-gridbuild': 'x'.repeat(43) } }],
+      ['another website', { headers: { ...mine, origin: 'https://evil.example' } }], ['a page of no site', { headers: { ...mine, origin: 'null' } }],
+      ['another program\'s page on this Mac', { headers: { ...mine, origin: 'http://127.0.0.1:3000' } }],
+      ['a name pointed at this Mac', { headers: { ...mine, host: `evil.example:${host.split(':')[1]}`, origin: `http://evil.example:${host.split(':')[1]}` } }],
+      ['localhost', { headers: { ...mine, host: `localhost:${host.split(':')[1]}` } }],
+      ['what the browser calls another site', { headers: { ...mine, 'sec-fetch-site': 'cross-site' } }],
+      ['a form', { headers: { ...mine, 'content-type': 'application/x-www-form-urlencoded' } }], ['a link', { method: 'GET', headers: mine }],
+      ['too much', { headers: mine, body: JSON.stringify({ x: 'x'.repeat(70_000) }) }],
+    ];
+    for (const [who, o] of refused) assert.ok([400, 401, 403].includes((await call(link, '/api/skip', o)).code), who);
+    for (const path of ['/api/constructor', '/api/toString', '/api/nope', '/../etc', '/x']) assert.equal((await call(link, path, { headers: mine })).code, 404, path);
+    assert.deepEqual(done, []);
+    now += 13 * 3600_000;
+    assert.equal((await call(link, '/api/list', { headers: mine })).code, 401, 'a session ends too');
+  } finally { await page.close(); }
+});
+
+/** A project with one job that needs a key and one with a plan. */
+async function project() {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const stateDir = defaultStateDir('github.com/octo/pocket-budget');
+  const config = parseConfig({ stateDir }, tempDir());
+  const queue = fileQueue(stateDir);
+  await queue.add({ id: 'github-42', source: 'github', ref: '42', title: 'Secret title', body: '' });
+  await queue.add({ id: 'github-38', source: 'github', ref: '38', title: 'Big', body: '', url: 'https://github.com/octo/pocket-budget/issues/38' });
+  await queue.claim('github-42');
+  await queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: config.repoDir, name: KEY, why: 'The upgrade screen can\'t load.', wrong: false });
+  await queue.claim('github-38');
+  await queue.awaitPlanApproval('github-38', 'a plan');
+  await writeState(join(stateDir, 'runs/github-38/progress.json'), { plan: { plan: '1. Do <b>it</b>.', estimatedLines: 340 } });
+  const mac = pretendMac();
+  const exec = fakeExec((cmd, args, o) => mac.handle(cmd, args, o.input));
+  const poked: string[] = [];
+  const actions = needsActions({ exec, config, poke: (n) => poked.push(n.kind) });
+  const list = async () => (await actions.list({})) as { needs: Need[]; goesTo: Record<string, string[]>; running: number };
+  const d = { queue, activity: fileActivity(stateDir), config };
+  return { stateDir, queue, exec, actions, list, poked, d };
+}
+
+test('needs you: paste, save, a live check, and a clear word when the key is wrong', async () => {
+  const t = await project();
+  const { needs, goesTo } = await t.list();
+  assert.deepEqual(needs.map((n) => [n.kind, n.job, n.where]), [['key', 'Job 42', 'Pocket Budget'], ['plan', 'Job 38', 'Pocket Budget']]);
+  const { id } = needs[0];
+  assert.deepEqual(goesTo[id], ['this Mac']);
+  await assert.rejects(async () => t.actions.save({ id, value: 'abc' }), (e: Error) => /too short/.test(e.message) && !e.message.includes('abc'));
+  await assert.rejects(async () => t.actions.save({ id, value: '-----BEGIN PRIVATE KEY-----' }), /signing/);
+  await assert.rejects(async () => t.actions.save({ id: 'other', value: GOOD }), /settled already/);
+  assert.deepEqual(savedKeys('octo/pocket-budget'), []);
+
+  await new Promise((r) => setTimeout(r, 5));
+  await t.actions.save({ id, value: ` ${GOOD}\n` });
+  assert.deepEqual([savedKeys('octo/pocket-budget'), t.poked], [[KEY], ['key']]);
+  const job = async () => (await t.actions.job({ id })) as { steps: { state: string; text: string }[]; job: string; next: string; wrong?: string };
+  assert.deepEqual((await job()).steps.map((s) => [s.state, s.text]), [['ok', 'Saved on this Mac'], ['wait', 'Opening app on this Mac']]);
+  await resumeJobs(t.d);
+  assert.equal((await t.queue.list())[0].state, 'needs-key', 'not before the app was seen open with it');
+
+  await tried('octo/pocket-budget', new Date().toISOString(), 'it closed');
+  assert.match((await job()).wrong!, /didn't open with it: it closed/);
+  await tried('octo/pocket-budget', new Date().toISOString());
+  assert.equal(readiness('octo/pocket-budget').state, 'ready');
+  await resumeJobs(t.d);
+  await t.queue.claim('github-42');
+  assert.match((await job()).job, /Job 42 is running again/);
+  await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'It says "Invalid API key".', wrong: true });
+  assert.equal((await job()).wrong, 'It says "Invalid API key".');
+  const files = ['queue.json', 'activity.jsonl'].map((f) => readFileSync(join(t.stateDir, f), 'utf8')).join();
+  assert.ok(!files.includes(GOOD) && !JSON.stringify(await t.list()).includes(GOOD));
+});
+
+test('needs you: going on without a key, and approving a plan, are left for the process that does the work', async () => {
+  const t = await project();
+  const [key, plan] = (await t.list()).needs;
+  assert.equal(plan.plan!.text, '1. Do <b>it</b>.');
+  await t.actions.skip({ id: key.id });
+  await t.actions.approve({ id: plan.id });
+  assert.deepEqual([(await t.list()).needs, t.poked, (await t.queue.list()).map((i) => i.state)], [[], ['key', 'plan'], ['needs-key', 'plan-proposed']]);
+  await resumeJobs(t.d);
+  assert.deepEqual([(await t.queue.list())[0].state, (await t.queue.list())[0].skippedKeys], ['queued', [KEY]]);
+
+  // A key the app doesn't open with would stop its other jobs, so going on without it takes it away.
+  await t.queue.claim('github-42');
+  await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.exec, 'octo/pocket-budget', { [KEY]: GOOD });
+  await tried('octo/pocket-budget', new Date().toISOString(), 'it closed');
+  await t.actions.skip({ id: (await t.list()).needs[0].id });
+  assert.deepEqual(savedKeys('octo/pocket-budget'), []);
+});
+
+test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {
+  const t = await project();
+  const needs = await jobNeeds(t.stateDir);
+  const now = Date.now();
+  const due = async (h: number) => (await dueAlerts(needs, now + h * 3600_000)).length;
+  assert.deepEqual([await due(0), await due(1), await due(25), await due(26), await due(80)], [2, 0, 2, 0, 0]);
+
+  const calls: { args: string[]; input?: string }[] = [];
+  const exec = fakeExec((cmd, args, o) => { assert.equal(cmd, 'osascript'); calls.push({ args, input: o.input }); return { stdout: 'button returned:Open, gave up:false\n' }; });
+  assert.equal(await showAlert(exec, [needs[0]]), true);
+  assert.match(calls[0].input!, /with title "Job 42 needs 1 key"/);
+  await openLink(exec, 'http://127.0.0.1:1/#secret');
+  assert.ok(calls.every((c) => c.args.join() === '-'), 'nothing in the arguments');
+  assert.ok(!JSON.stringify(calls).includes(KEY) && !JSON.stringify(calls).includes('Secret title'));
+});
+
+test('needs you: a sign-in counts as ended only when the tool says so', async () => {
+  const claude = parseConfig({}, '/x').agent;
+  const says = (r: object) => endedSignIn(fakeExec(() => r), claude, {});
+  assert.equal((await says({ code: 1, stdout: '{"loggedIn": false}' }))?.command, 'claude auth login');
+  for (const r of [{ stdout: '{"loggedIn": true}' }, { code: 127 }, { code: 1, stderr: 'network down' }]) assert.equal(await says(r), undefined);
+});
+
+test('needs you: the page puts no text from a job in as HTML, and loads nothing from elsewhere', () => {
+  assert.doesNotMatch(PAGE, /innerHTML|outerHTML|insertAdjacent|document\.write|eval\(|https?:\/\/|<link|src=/);
+  new Function(/<script>([\s\S]*)<\/script>/.exec(PAGE)![1]); // it parses
+});

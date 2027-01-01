@@ -8,6 +8,16 @@ import { fileActivity, formatEvent } from './activity.ts';
 import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
+import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
+import { dropAllKeys, dropKeys, keepKeys, keysRepo, MAC_ONLY, readiness, savedKeys } from './app-keys.ts';
+import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
+import { openLink } from './needs/alert.ts';
+import { keyMessage } from './needs/jobs.ts';
+import { needsActions } from './needs/needs.ts';
+import { serveNeeds } from './needs/server.ts';
+import { isMac } from './platform.ts';
+import { makeReady } from './trial.ts';
+import { missingAppSettings } from './doctor.ts';
 import { approve, isWaiting, requestApproval } from './approval.ts';
 import { checkChange, checkErrorJson, checkExitCode, checkJson, findTarget, formatCheck } from './check.ts';
 import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig, type Config } from './config.ts';
@@ -24,7 +34,7 @@ import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
 import { hideKeys, hideKeysIn, redact } from './redact.ts';
 import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
-import { fileQueue, LockError, lockStateDir } from './queue.ts';
+import { fileQueue, LockError, lockStateDir, workedBy } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
 import { runOnce, type RunnerDeps } from './runner.ts';
 import { watch } from './watch.ts';
@@ -63,6 +73,10 @@ Commands:
                  this machine is free, and update its pull requests when a review asks
                  for changes. Several machines can watch one repo (--once: look one time and stop)
   approve <id>   Let a bigger task's plan go ahead
+  needs-you      Open the page with everything that waits for you: keys, plans and sign-ins
+  secret         List the names of the keys this app's builds get (Macs only). Never a value
+  secret add [name...]  Save keys: paste each one without it showing, or --keys-file <file>
+  secret remove <name>  Delete one (--all: every key Gridbuild keeps on this machine)
   status         Show tasks, pull requests, AI spend and recent activity
 
 Options:
@@ -90,6 +104,8 @@ Answers for machines add, which with --yes asks nothing:
   --first-bug <n>          An issue of this folder's repo to fix now, on this machine, or none.
                            --yes alone never starts one
   --watch                  Then keep working this repo's issues, like gridbuild watch
+  --keys-file <file>       The app's settings file, such as .env: sends the keys its builds miss,
+                           and nothing else from it. Also for secret add
 
 Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --agent <name>           claude or codex
@@ -128,9 +144,14 @@ const cleanups: (() => Promise<void> | void)[] = [];
 export function buildAgent(config: Config): Agent {
   const a = config.agent;
   const opts = { command: a.command, args: a.args, model: a.models.write, env: a.env, stateDir: config.stateDir };
-  const agent = a.provider === 'codex' ? codexAgent({ ...opts, companyAccountOnly: a.companyAccountOnly }) : claudeAgent(opts);
+  const agent = (keyedApp = false) => {
+    // Once this Mac keeps keys, it works where it can't open them. macOS allows no second sandbox in there.
+    const args = keysAreKept() && a.provider === 'claude' && !a.args.includes('--settings') ? [...a.args, '--settings', '{"sandbox":{"enabled":false}}'] : a.args;
+    const exec = fenced(run, keyedApp);
+    return a.provider === 'codex' ? codexAgent({ ...opts, args, companyAccountOnly: a.companyAccountOnly }, exec) : claudeAgent({ ...opts, args }, exec);
+  };
   // The app's keys stay out of what it is asked, and out of all that is made from its answer.
-  return { ...agent, run: async (job) => hideKeysIn(await agent.run({ ...job, prompt: hideKeys(job.prompt) })) };
+  return { name: agent().name, run: async (job) => hideKeysIn(await agent(job.keyedApp).run({ ...job, prompt: hideKeys(job.prompt) })) };
 }
 
 export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
@@ -157,7 +178,7 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
   const { problem, fork } = await checkRepo(run, config.repoDir, config.github.repo);
   if (problem) throw new ConfigError(problem);
   if (fork) config = { ...config, github: { ...config.github, fork } };
-  const problems = agentProblems(config.agent);
+  const problems = [...agentProblems(config.agent), ...fenceProblems(config.agent)];
   if (problems.length) throw new ConfigError(`Gridbuild won't start: ${problems.join('. ')}`);
   const lock = lockStateDir(config.stateDir);
   try {
@@ -291,6 +312,8 @@ async function fixOne(repoDir: string, dryRun: boolean, task: string, usage: Usa
     usage.pr = !!pr;
     if (stop.signal.aborted) return 130;
     if (!pr) {
+      const waits = (await deps.queue.list()).find((i) => i.state === 'needs-key' && (i.task.id === task || i.task.ref === task || i.task.ref === resolve(task)));
+      if (waits) { err(`\n${keyMessage(waits)} Its work is saved.`); return 1; }
       err(`\nThe task did not finish. See \`gridbuild status\` and ${join(deps.config.stateDir, 'runs')}.`);
       return 1;
     }
@@ -307,6 +330,75 @@ async function keepWatching(repoDir: string, dryRun: boolean, usage: Usage, once
     await watch(deps, { once });
     return stop.signal.aborted ? 130 : 0;
   });
+}
+
+/** `gridbuild secret`: the keys this app's builds get on this machine. */
+async function secret(repoDir: string, [action = 'list', ...names]: string[], o: { file?: string; all: boolean; yes: boolean }): Promise<number> {
+  // Said without repeating it: what was typed may be the key itself.
+  if (!['add', 'list', 'remove'].includes(action)) { err('Use `gridbuild secret add`, `gridbuild secret list` or `gridbuild secret remove <name>`.'); return 2; }
+  if (names.some((n) => !KEY_NAME.test(n))) {
+    err('Give only the names of keys, like EXPO_PUBLIC_MAPS_KEY. Never put a value in a command: other programs and your shell\'s history can see it. If you just did, replace that key. Nothing was changed.');
+    return 2;
+  }
+  if (action === 'remove' && o.all) {
+    if (names.length) { err('Give names or --all, not both. Nothing was changed.'); return 2; }
+    out(`Deleted ${await dropAllKeys(run)} keys from this machine.`);
+    return 0;
+  }
+  const repo = await keysRepo(run, repoDir);
+  if (!repo) { err('This folder has no GitHub address (`origin`), so Gridbuild can\'t tell which app the keys are for.'); return 1; }
+  if (action === 'list') {
+    const saved = savedKeys(repo);
+    const state = readiness(repo);
+    out(saved.length ? `${repo} has these keys on this machine:\n${saved.map((n) => `  ${n}`).join('\n')}\n${state.state === 'ready' ? 'The app opened here with them.' : state.state === 'failed' ? `The app didn't open with them: ${state.why}` : 'The app wasn\'t opened with them yet. Gridbuild does that before its next job.'}` : `${repo} has no keys on this machine.`);
+    return 0;
+  }
+  if (action === 'remove') {
+    if (!names.length) { err('Which one? For example: gridbuild secret remove EXPO_PUBLIC_MAPS_KEY'); return 2; }
+    const gone = await dropKeys(run, repo, names);
+    const not = names.filter((n) => !gone.includes(n));
+    if (gone.length) out(`Deleted ${gone.join(', ')} from this machine.`);
+    if (not.length) err(`${repo} has no ${not.join(', ')} here.`);
+    return not.length ? 1 : 0;
+  }
+  if (!isMac()) { err(MAC_ONLY); return 1; }
+  const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !o.yes;
+  if (!interactive && !o.file) { err('No one is at the terminal to paste a key. Give a settings file: --keys-file <file>. Nothing was changed.'); return 2; }
+  const config = names.length ? undefined : await loadConfig(repoDir);
+  const wanted = config ? (await missingAppSettings(run, repoDir, config)).filter((n) => KEY_NAME.test(n) && !savedKeys(repo).includes(n)) : names;
+  if (!wanted.length) { out('This app\'s builds miss no key Gridbuild can tell of. To add or change one, name it: gridbuild secret add EXPO_PUBLIC_MAPS_KEY'); return 0; }
+  const left = await sendAppKeys({
+    screen: interactive ? terminalScreen(out) : quietScreen(defaultAsk, out), interactive, write: out, repo, file: o.file, dir: process.cwd(),
+    machines: [{ name: 'this machine', missing: wanted, here: async (_action: string, body: any) => { await keepKeys(run, body.repo, body.keys); return true as any; } }],
+  });
+  if (left.length) err(left.join('\n'));
+  if (savedKeys(repo).length) out('Before its next job, Gridbuild opens the app once with its keys.');
+  return left.length ? 1 : 0;
+}
+
+/** `gridbuild needs-you`: opens the page, and stays until Ctrl-C. */
+async function needsYou(repoDir: string): Promise<number> {
+  const config = existsSync(join(repoDir, CONFIG_FILE)) ? await jobConfig(repoDir) : undefined;
+  const page = await serveNeeds(needsActions({
+    exec: run, config,
+    // When `gridbuild watch` runs, it sees to this itself. If not, a new key is tried here, so you know whether it works.
+    poke: (need) => {
+      if (!need.key || workedBy(need.at!.stateDir)) return;
+      void loadConfig(need.key.repoDir).then(async (c) => {
+        const lock = lockStateDir(c.stateDir);
+        const deps = buildDeps(c, true);
+        try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true }); } finally {
+          for (const device of deps.devices) await device.release?.();
+          lock.release();
+        }
+      }).catch((e: Error) => err(redact(e.message)));
+    },
+  }));
+  const link = page.link();
+  out(await openLink(run, link) ? 'The page is open in your browser. Keep this running while you use it. Ctrl-C stops it.' : `Open this on this machine. It works once, for ten minutes:\n${link}\nCtrl-C stops it.`);
+  await new Promise<void>((done) => { if (stop.signal.aborted) done(); stop.signal.addEventListener('abort', () => done(), { once: true }); });
+  await page.close();
+  return 130;
 }
 
 /** `gridbuild approve <task id>`: applied now, or by the next `gridbuild once` if one is running. */
@@ -368,13 +460,14 @@ async function status(config: Config): Promise<number> {
   const items = await fileQueue(config.stateDir).list();
   const events = await fileActivity(config.stateDir).read();
   const count = (state: string) => items.filter((i) => i.state === state).length;
-  out(`Tasks (${join(config.stateDir, 'queue.json')}): ${count('queued')} queued, ${count('claimed')} working, ${count('done')} done, ${count('failed')} failed, ${count('needs-attention')} need attention, ${count('not-reproduced')} not reproduced, ${count('plan-proposed')} waiting for approval`);
+  out(`Tasks (${join(config.stateDir, 'queue.json')}): ${count('queued')} queued, ${count('claimed')} working, ${count('done')} done, ${count('failed')} failed, ${count('needs-attention')} need attention, ${count('not-reproduced')} not reproduced, ${count('plan-proposed')} waiting for approval, ${count('needs-key')} waiting for a key`);
   const waiting = items.filter(isWaiting);
   if (waiting.length) {
     out('\nWaiting for approval (run `gridbuild approve <id>`):');
     for (const i of waiting) out(`  ${'plan'.padEnd(15)} ${i.task.id.padEnd(24)} ${i.task.title.slice(0, 50)}${i.task.url ? `  ${i.task.url}` : ''}`);
     out('');
   }
+  for (const i of items.filter((x) => x.state === 'needs-key')) out(keyMessage(i));
   for (const i of items.slice(-20)) {
     const detail = i.pr?.url ?? i.error ?? '';
     out(`  ${i.state.padEnd(15)} ${i.task.id.padEnd(24)} ${i.task.title.slice(0, 50)}${detail ? `  ${detail.slice(0, 120)}` : ''}`);
@@ -398,7 +491,7 @@ const CHECK_OPTIONS = {
   'allow-fork': { type: 'boolean' },
 } as const;
 
-const COMMANDS = ['init', 'machines', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'help'];
+const COMMANDS = ['init', 'machines', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'secret', 'needs-you', 'help'];
 
 /** What this run reports to anonymous usage counts; `main` fills it in. */
 export type Usage = Partial<UsageEvent> & { off?: boolean };
@@ -415,7 +508,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { ...ANSWER_OPTIONS, ...MACHINE_OPTIONS, ...CHECK_OPTIONS, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { ...ANSWER_OPTIONS, ...MACHINE_OPTIONS, ...CHECK_OPTIONS, 'keys-file': { type: 'string' }, all: { type: 'boolean' }, json: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, once: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' }, 'no-telemetry': { type: 'boolean' }, repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
     if (argv.includes('check')) return checkFailed((e as Error).message);
@@ -431,7 +524,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
     out(HELP);
     return 0;
   }
-  const goesWith = (name: string) => (name === 'json' ? ['doctor', 'check'] : name in CHECK_OPTIONS ? ['check'] : /^(no-)?try-build$/.test(name) ? ['init', 'machines'] : name in MACHINE_OPTIONS ? ['machines'] : name in ANSWER_OPTIONS ? ['init'] : undefined);
+  const goesWith = (name: string) => (name === 'json' ? ['doctor', 'check'] : name === 'keys-file' ? ['machines', 'secret'] : name === 'all' ? ['secret'] : name in CHECK_OPTIONS ? ['check'] : /^(no-)?try-build$/.test(name) ? ['init', 'machines'] : name in MACHINE_OPTIONS ? ['machines'] : name in ANSWER_OPTIONS ? ['init'] : undefined);
   const misplaced = Object.keys(values).find((name) => goesWith(name)?.includes(command) === false);
   if (misplaced && COMMANDS.includes(command)) {
     const why = `--${misplaced} only works with ${goesWith(misplaced)!.map((c) => `\`gridbuild ${c}\``).join(' and ')}.`;
@@ -494,6 +587,10 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           return checkFailed((e as Error).message);
         }
       }
+      case 'secret':
+        return await secret(repoDir, rest, { file: values['keys-file'], all: !!values.all, yes: !!values.yes });
+      case 'needs-you':
+        return await needsYou(repoDir);
       case 'watch':
         return await keepWatching(repoDir, dryRun, usage, !!values.once);
       default:
