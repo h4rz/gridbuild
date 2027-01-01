@@ -24,6 +24,7 @@ import { recordPhase, runTests, agentEvent, stillBroken, testLine } from './proo
 import { openPrCap } from './public-repo.ts';
 import { redact, writePrivate } from './redact.ts';
 import { filmFix, fixNotSeen, publishVideos, runOnce, type Progress, type RunnerDeps } from './runner.ts';
+import { noteWatch } from './queue.ts';
 import { readState, writeState } from './state-file.ts';
 import type { QueueItem, Task } from './types.ts';
 import { baseCommit, branchFor, commitCode, createWorktree, discardChanges, git, hasChanges } from './worktree.ts';
@@ -74,6 +75,7 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
   }
   const { label, minutes } = d.config.watch;
   await d.activity.log('watch.started', { repo: github.repo, label, minutes });
+  if (!o.once) noteWatch(d.config.stateDir);
   let poked = false;
   let wakeUp = () => {};
   const others: Need[] = [];
@@ -358,6 +360,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     await discardChanges(exec, wt.path);
     const allowed = async () => !noKeys && await mayUseKeys(d.sources, task);
     const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed, skipped: r.item.skippedKeys }));
+    await refuseKeyInCommits(exec, { worktree: wt.path, base: progress.base, runDir, keys });
     if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
     // No one is asked for a key here: the pull request is open, and the comment says what wasn't filmed.
     const ctx = { ...d, agent: budget.agent, keys: keys && { ...keys, skipped: keys.names }, workdir: hasKeys({ keys }) ? wt.path : undefined };
@@ -365,7 +368,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     if (config.test) await installPackages(ctx, { task: task.id, dir: wt.path });
     const tests = await runTests(ctx, { worktree: wt.path, outDir });
     const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base, doubt: fixNotSeen }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
-    if (keys) await refuseKeyInCommits(exec, wt.path, progress.base);
+    await refuseKeyInCommits(exec, { worktree: wt.path, base: progress.base, runDir, keys });
     await d.host.push({ branch: wt.branch, worktree: wt.path });
     const links = await publishVideos(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { changed?: unknown };

@@ -23,6 +23,14 @@ export function workedBy(stateDir: string): number | undefined {
   try { const pid = Number(readFileSync(join(stateDir, 'gridbuild.lock'), 'utf8').trim()); return alive(pid) ? pid : undefined; } catch { return undefined; }
 }
 
+const watchFile = (stateDir: string) => join(stateDir, 'watch.pid');
+export const noteWatch = (stateDir: string): void => writeFileSync(watchFile(stateDir), String(process.pid));
+/** Whether that process is `gridbuild watch`, which goes on with the jobs that wait. `gridbuild once` doesn't. */
+export function watched(stateDir: string): boolean {
+  const pid = workedBy(stateDir);
+  try { return pid !== undefined && Number(readFileSync(watchFile(stateDir), 'utf8')) === pid; } catch { return false; }
+}
+
 export class LockError extends Error {}
 
 /**

@@ -1,9 +1,9 @@
 // Builds that need the app's keys. Gridbuild does them itself, in a folder the AI engineer's processes can't open
 // (see agent/fence.ts), and hands back what the build printed without the keys. The AI engineer's own worktree
 // never gets a build with keys in it. Packages are installed and tests run without the keys.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { keyedDir } from '../agent/fence.ts';
@@ -12,6 +12,7 @@ import type { Config } from '../config.ts';
 import { CUT, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
 import { hideKeys } from '../redact.ts';
+import { readState, writeState } from '../state-file.ts';
 import type { Activity, DeviceProvider, KeyNeeded } from '../types.ts';
 import { createDetachedWorktree, discardChanges, git, hasChanges, head, onlyCodeChanged, removeDetachedWorktree, stopServers } from '../worktree.ts';
 import { BuildFailed, buildAndOpen } from './proof.ts';
@@ -40,10 +41,13 @@ export function canAsk(keys: JobKeys, name: string): { ok: boolean; why: string 
 const folder = (config: Config, task: string) => join(keyedDir(), `${basename(config.stateDir)}-${createHash('sha256').update(config.stateDir).digest('hex').slice(0, 8)}`, task);
 
 /** The task's closed checkout, at `commit`. It is kept between builds, so each one only redoes what changed. */
-export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec'>, task: string, commit: string, fresh = false): Promise<string> {
+export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec' | 'keys'>, task: string, commit: string, fresh = false): Promise<string> {
   const { config, exec } = ctx;
   const path = join(folder(config, task), 'app');
-  if (!fresh && existsSync(join(path, '.git'))) {
+  // What was built with another value may still have it in a file the next build takes over.
+  const [stamp, now] = [join(folder(config, task), 'keys'), createHash('sha256').update(JSON.stringify(ctx.keys?.values ?? {})).digest('hex')];
+  const same = (await readFile(stamp, 'utf8').catch(() => '')) === now;
+  if (!fresh && same && existsSync(join(path, '.git'))) {
     await stopServers(exec, path);
     const before = await head(exec, path).catch(() => undefined);
     if (before === commit && !(await hasChanges(exec, path))) return path;
@@ -55,6 +59,7 @@ export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec'>, task: str
   }
   await dropKeyed(ctx, task);
   await mkdir(folder(config, task), { recursive: true, mode: 0o700 });
+  await writeFile(stamp, now, { mode: 0o600 });
   await createDetachedWorktree(exec, { repoDir: config.repoDir, path, commit });
   // The AI engineer can't see this folder, so its own git would take the checkout for a deleted one and forget it.
   await exec('git', ['worktree', 'lock', path], { cwd: config.repoDir, timeoutMs: 30_000 });
@@ -200,10 +205,19 @@ export async function withBuilds<T>(
 }
 
 /** A key in a commit would be published with it. */
-export async function refuseKeyInCommits(exec: Exec, worktree: string, base: string): Promise<void> {
-  const r = await exec('git', ['log', '-p', '-m', '--no-textconv', '--no-ext-diff', '--text', '--format=%B', `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
+export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; runDir: string; keys?: JobKeys }): Promise<void> {
+  const { worktree, base } = o;
+  // Remembered: once the key was changed or removed here, nothing could tell that the old one is in there.
+  const file = join(o.runDir, 'commits-with-keys.json');
+  const known = ((await readState(file)) as string[] | undefined) ?? [];
+  if (!o.keys && !known.length) return;
+  const mark = `commit-${randomUUID()} `;
+  const r = await exec('git', ['log', '-p', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
   if (r.code !== 0 || r.stdout.includes(CUT)) throw new Error('The commits couldn\'t be searched for the app\'s keys, so nothing was pushed.');
-  if (hideKeys(r.stdout) !== r.stdout) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
+  const commits = r.stdout.split(mark).slice(1).map((text) => ({ id: text.slice(0, text.indexOf('\n')), text }));
+  const found = commits.filter((c) => hideKeys(c.text) !== c.text).map((c) => c.id);
+  if (found.some((id) => !known.includes(id))) await writeState(file, [...new Set([...known, ...found])]);
+  if (found.length || commits.some((c) => known.includes(c.id))) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }
 
 /** The lines of a build's output that name this setting, without the ones that only quote code. */

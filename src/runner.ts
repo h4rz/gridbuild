@@ -428,12 +428,14 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     const findKeys = async () => {
       const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys }));
       d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
+      // Now, while the keys it was written with are still known.
+      await refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, runDir, keys });
       return keys;
     };
     const keys = await findKeys();
     if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
     const push = async () => {
-      if (d.keys) await refuseKeyInCommits(exec, wt.path, p.base);
+      await refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, runDir, keys: d.keys });
       await d.host.push({ branch: wt.branch, worktree: wt.path });
     };
 

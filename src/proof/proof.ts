@@ -276,12 +276,16 @@ export async function filmOnce(
     if (clean) await discardChanges(ctx.exec, cwd);
     try {
       recorded = await recording.finish();
+    } catch (err) {
+      // A recorder that fails can still leave a video. What the AI engineer saw counts either way.
+      if (!keyOnScreen && !needsKey) throw err;
+      recorded = false;
     } finally {
+      if (keyOnScreen) await rm(o.file, { force: true });
       // Also when the recording failed: that is often what the lesson is about.
       await saveProcessLesson(ctx, o.task, step, lesson);
     }
   }
-  if (keyOnScreen) await rm(o.file, { force: true });
   if (needsKey) throw needsKey;
   if (keyOnScreen) throw new Error(shown.why);
   if (recorded) {
