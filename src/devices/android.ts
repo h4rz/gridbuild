@@ -175,7 +175,11 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       // Every step prepares one again. Without a name in gridbuild.json that can be another one than before.
       const mine = changed.get(serial) ?? {};
       changed.set(serial, mine);
-      if (started) mine.started = started;
+      if (started) {
+        mine.started = started;
+        // Once it is gone, another emulator can get its serial, and that one isn't ours to stop or change.
+        void started.done.then(() => { if (changed.get(serial) === mine) changed.delete(serial); });
+      }
       // An app someone left open must not pass for the one `run` opens.
       await adbRun(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_HOME']);
       if (opts.appearance) {

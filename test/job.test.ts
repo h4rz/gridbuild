@@ -138,6 +138,7 @@ test('a job: no room gives the machine back; a Mac stays awake until the job end
 
 test('android: an emulator Gridbuild started is stopped also when a later step used another one', async () => {
   let up: string[] = [];
+  let quit!: () => void;
   const killed: string[] = [];
   const exec = fakeExec((_cmd, args) => {
     if (args[0] === '-list-avds') return { stdout: 'Pixel_9\n' };
@@ -150,7 +151,7 @@ test('android: an emulator Gridbuild started is stopped also when a later step u
   const start = (): Proc => {
     up = ['emulator-5556'];
     const result = { code: 0, stdout: '', stderr: '', timedOut: false };
-    return { output: () => '', done: new Promise(() => {}), stop: async () => result };
+    return { output: () => '', done: new Promise((r) => { quit = () => r(result); }), stop: async () => result };
   };
   const android = androidEmulator({ platform: 'darwin', sdkDir: '/sdk', bootPollMs: 1, exec, start });
   assert.equal(await android.prepare(), 'emulator-5556');
@@ -158,6 +159,15 @@ test('android: an emulator Gridbuild started is stopped also when a later step u
   assert.equal(await android.prepare(), 'emulator-5554');
   await android.release!();
   assert.deepEqual(killed, ['emulator-5556']);
+
+  // It quit, and someone else's emulator got its serial.
+  up = [];
+  killed.length = 0;
+  await android.prepare();
+  quit();
+  await new Promise((r) => setTimeout(r, 1));
+  await android.release!();
+  assert.deepEqual(killed, []);
 });
 
 test('android: an emulator Gridbuild started is stopped when the job ends, and one that was running is not', async () => {
