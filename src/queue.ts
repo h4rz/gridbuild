@@ -4,7 +4,7 @@
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { PullRequest, Queue, QueueItem, Task } from './types.ts';
+import type { KeyNeeded, PullRequest, Queue, QueueItem, Task } from './types.ts';
 
 function alive(pid: number | undefined): boolean {
   if (!pid) return false;
@@ -15,6 +15,11 @@ function alive(pid: number | undefined): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/** The process working in this state folder now, such as `gridbuild watch`. */
+export function workedBy(stateDir: string): number | undefined {
+  try { const pid = Number(readFileSync(join(stateDir, 'gridbuild.lock'), 'utf8').trim()); return alive(pid) ? pid : undefined; } catch { return undefined; }
 }
 
 export class LockError extends Error {}
@@ -83,7 +88,7 @@ export function fileQueue(stateDir: string): Queue {
   return {
     async claim(id: string) {
       const items = await load();
-      const item = items.find((i) => i.task.id === id && i.state !== 'plan-proposed' && (i.state !== 'claimed' || !alive(i.pid)));
+      const item = items.find((i) => i.task.id === id && i.state !== 'plan-proposed' && i.state !== 'needs-key' && (i.state !== 'claimed' || !alive(i.pid)));
       if (!item) return undefined;
       Object.assign(item, { state: 'claimed', pid: process.pid, claimedAt: new Date().toISOString(), attempts: item.attempts + 1 });
       delete item.error;
@@ -126,6 +131,25 @@ export function fileQueue(stateDir: string): Queue {
         delete i.pid;
         delete i.claimedAt;
         delete i.planApproved;
+      });
+    },
+
+    async awaitKey(id: string, key: KeyNeeded) {
+      await change(id, (i) => {
+        Object.assign(i, { state: 'needs-key', needsKey: key, error: `waiting for a key: ${key.name}`, waitingSince: new Date().toISOString(), attempts: Math.max(0, i.attempts - 1) });
+        delete i.pid;
+        delete i.claimedAt;
+      });
+    },
+
+    async keySettled(id: string, skip: boolean) {
+      await change(id, (i) => {
+        if (i.state !== 'needs-key' || !i.needsKey) return;
+        if (skip) i.skippedKeys = [...new Set([...(i.skippedKeys ?? []), i.needsKey.name])];
+        i.state = 'queued';
+        delete i.needsKey;
+        delete i.error;
+        delete i.waitingSince;
       });
     },
 

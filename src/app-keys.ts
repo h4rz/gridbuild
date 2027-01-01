@@ -1,0 +1,167 @@
+// Which app has which keys on this machine, and whether the app opened here with them. Names and dates only: the
+// values are in the Keychain (see keychain.ts). A job gets its app's keys only when people with write access wrote it.
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { join } from 'node:path';
+import { fenceHolds } from './agent/fence.ts';
+import { ConfigError, type Config } from './config.ts';
+import type { Exec } from './exec.ts';
+import { resolveRepo } from './github.ts';
+import { keysDir, readKeychain, removeFromKeychain, saveToKeychain } from './keychain.ts';
+import { isMac } from './platform.ts';
+import { writeState } from './state-file.ts';
+import type { Source, Task } from './types.ts';
+
+interface App {
+  /** Each key's name, and when it was saved. */
+  keys: Record<string, string>;
+  /** When the app was last seen open here with exactly these keys. */
+  openedAt?: string;
+  /** Why it didn't open with them, the last time it was tried. */
+  failed?: { at: string; why: string };
+  /** Being tried now, by this process. */
+  trying?: { at: string; pid: number };
+  /** Keys that jobs here stopped for: task id -> name. */
+  waiting?: Record<string, string>;
+}
+type Apps = Record<string, App>;
+
+const file = () => join(keysDir(), 'apps.json');
+const id = (repo: string) => repo.toLowerCase();
+
+function read(): Apps {
+  if (!existsSync(file())) return {};
+  try { return JSON.parse(readFileSync(file(), 'utf8')) as Apps; } catch { throw new ConfigError(`${file()} is damaged. Delete it, then add the keys again with \`gridbuild secret add\`.`); }
+}
+
+/** One change at a time, also across processes: the page, a job and `gridbuild secret` can all make one. */
+async function change(repo: string, fn: (app: App) => void): Promise<void> {
+  mkdirSync(keysDir(), { recursive: true, mode: 0o700 });
+  const lock = `${file()}.lock`;
+  for (let tries = 0; ; tries++) {
+    try { writeFileSync(lock, '', { flag: 'wx' }); break; } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      // Left by a process that was killed: a change takes milliseconds.
+      const age = (() => { try { return Date.now() - statSync(lock).mtimeMs; } catch { return 0; } })();
+      if (age > 10_000 || tries > 400) rmSync(lock, { force: true });
+      await sleep(25);
+    }
+  }
+  try {
+    const apps = read();
+    const app = (apps[id(repo)] ??= { keys: {} });
+    fn(app);
+    if (!Object.keys(app.keys).length && !Object.keys(app.waiting ?? {}).length) delete apps[id(repo)];
+    await writeState(file(), apps);
+  } finally { rmSync(lock, { force: true }); }
+}
+
+export const savedKeys = (repo: string): string[] => Object.keys(read()[id(repo)]?.keys ?? {}).sort();
+export const savedAt = (repo: string, name: string): string | undefined => read()[id(repo)]?.keys[name];
+export const appsWithKeys = (): string[] => Object.entries(read()).filter(([, a]) => Object.keys(a.keys).length).map(([repo]) => repo).sort();
+
+/** True when the app needs no keys from Gridbuild here, or has been seen open here with the ones it has. */
+export const isReady = (repo: string): boolean => { const app = read()[id(repo)]; return !app || !Object.keys(app.keys).length || !!app.openedAt; };
+/** True from when a job here stops for a key until the app opens with it, or a person says to go on without. */
+export const waitsForKey = (repo: string): boolean => Object.keys(read()[id(repo)]?.waiting ?? {}).length > 0;
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
+export type Readiness = { state: 'ready' | 'not tried' } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string };
+export function readiness(repo: string): Readiness {
+  const app = read()[id(repo)];
+  if (app?.trying && alive(app.trying.pid)) return { state: 'trying', since: app.trying.at };
+  if (app?.failed) return { state: 'failed', ...app.failed };
+  return isReady(repo) ? { state: 'ready' } : { state: 'not tried' };
+}
+
+const now = () => new Date().toISOString();
+export const startedTrying = (repo: string) => change(repo, (a) => { a.trying = { at: now(), pid: process.pid }; });
+/** Only for the keys it was tried with: one saved since starts over. */
+export const tried = (repo: string, began: string, why?: string) => change(repo, (a) => {
+  delete a.trying;
+  if (Object.values(a.keys).some((at) => at > began)) return;
+  delete a.openedAt;
+  delete a.failed;
+  if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why };
+});
+/** It couldn't be tried at all, such as with no simulator: nothing was learned about the keys. */
+export const notTried = (repo: string) => change(repo, (a) => { delete a.trying; });
+export const jobWaits = (repo: string, task: string, name: string) => change(repo, (a) => { (a.waiting ??= {})[task] = name; });
+export const jobGoesOn = (repo: string, task: string) => change(repo, (a) => { delete a.waiting?.[task]; });
+
+export const MAC_ONLY = 'Gridbuild can\'t keep keys on this machine yet: it stores them only in a Mac\'s Keychain. Nothing was saved.';
+
+/** Saves the keys of one app. Gridbuild then has to see the app open with them before it takes its jobs. */
+export async function keepKeys(exec: Exec, repo: string, keys: Record<string, string>, platform = process.platform): Promise<void> {
+  if (!isMac(platform)) throw new ConfigError(MAC_ONLY);
+  // Checked before anything is saved: on a Mac where it fails, the AI engineer could read them.
+  if (!await fenceHolds(exec)) throw new ConfigError('This Mac didn\'t keep a made-up file away from a sandboxed program, so the AI engineer could read the keys. Nothing was saved.');
+  await saveToKeychain(exec, repo, keys);
+  await change(repo, (a) => {
+    for (const name of Object.keys(keys)) a.keys[name] = now();
+    delete a.openedAt;
+    delete a.failed;
+  });
+}
+
+/** Returns the names it removed. Without `names`, all the keys of the app. */
+export async function dropKeys(exec: Exec, repo: string, names = savedKeys(repo)): Promise<string[]> {
+  const had = savedKeys(repo).filter((n) => names.includes(n));
+  await removeFromKeychain(exec, repo, had);
+  if (had.length) await change(repo, (a) => { for (const n of had) delete a.keys[n]; delete a.openedAt; delete a.failed; });
+  return had;
+}
+
+export async function dropAllKeys(exec: Exec): Promise<number> {
+  let count = 0;
+  for (const repo of appsWithKeys()) count += (await dropKeys(exec, repo)).length;
+  return count;
+}
+
+/** The repo whose keys a checkout gets: always the one it came from. What its gridbuild.json says isn't asked, or it could name another app's. */
+export const keysRepo = (exec: Exec, repoDir: string) => resolveRepo(exec, repoDir);
+
+/** The values. Throws when one that was saved can't be read, such as with the Keychain locked. */
+export async function readKeys(exec: Exec, repo: string): Promise<Record<string, string>> {
+  const names = savedKeys(repo);
+  if (!names.length) return {};
+  if (!await fenceHolds(exec)) throw new ConfigError('The sandbox that keeps the AI engineer away from the app\'s keys doesn\'t work on this Mac now, so no job gets them.');
+  const keys = await readKeychain(exec, repo, names);
+  const gone = names.filter((n) => !keys[n]);
+  if (gone.length) throw new ConfigError(`The Keychain no longer has ${gone.join(', ')}. Add it again: \`gridbuild secret add ${gone[0]}\`.`);
+  return keys;
+}
+
+/** True when everyone who wrote the task may change the app's code anyway. */
+export async function mayUseKeys(sources: Source[], task: Task): Promise<boolean> {
+  if (task.change) return false; // `check` decides by where the code comes from
+  if (task.source === 'file') return true;
+  try { return !!(await sources.find((s) => s.name === task.source)?.onlyWriters?.(task)); } catch { return false; }
+}
+
+export const STRANGER = 'Gridbuild gives an app\'s keys only to jobs written by people with write access to the repo';
+
+/** What a job has to do with its app's keys. Nothing for an app without any. */
+export interface JobKeys {
+  repo: string;
+  repoDir: string;
+  /** What its builds get. Empty when the app has none here, or the job may not have them. */
+  values: Record<string, string>;
+  /** The keys the app reads that aren't in its code: the only ones a job can ask for. */
+  names: string[];
+  /** Why this job can't have any. */
+  refused?: string;
+  /** What a person said to go on without. */
+  skipped: string[];
+}
+
+export async function jobKeys(o: { exec: Exec; config: Config; names: string[]; allowed: () => Promise<boolean>; refusal?: string; skipped?: string[] }): Promise<JobKeys | undefined> {
+  const repo = await keysRepo(o.exec, o.config.repoDir);
+  if (!repo) return undefined;
+  const names = [...new Set([...savedKeys(repo), ...o.names])].sort();
+  if (!names.length) return undefined;
+  const app = { repo, repoDir: o.config.repoDir, names, skipped: o.skipped ?? [] };
+  if (!isMac()) return { ...app, values: {}, refused: 'Gridbuild can\'t keep keys on this machine yet' };
+  if (!await o.allowed()) return { ...app, values: {}, refused: o.refusal ?? STRANGER };
+  return { ...app, values: await readKeys(o.exec, repo) };
+}

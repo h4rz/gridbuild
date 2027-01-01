@@ -18,9 +18,14 @@ import { toClip, videoLink } from './proof/clip.ts';
 import { deviceSession, devicesEnv, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, startDeviceSession, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { installPackages } from './packages.ts';
+import { jobKeys, jobWaits, mayUseKeys, type JobKeys } from './app-keys.ts';
+import { missingAppSettings } from './doctor.ts';
+import { keyMessage, resumeJobs } from './needs/jobs.ts';
+import { makeReady } from './trial.ts';
+import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
-import type { Activity, Agent, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
+import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
 
 export interface RunnerDeps {
@@ -39,6 +44,9 @@ export interface RunnerDeps {
   /** Where tasks come from: GitHub issues. */
   sources: Source[];
   dryRun: boolean;
+  /** The keys this job's builds get, and the folder its AI engineer works in. */
+  keys?: JobKeys;
+  workdir?: string;
   /** Aborted on Ctrl-C. Work stops without failing the task, and resumes on the next start. */
   signal?: AbortSignal;
 }
@@ -112,6 +120,12 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   const { exec, config } = d;
   const film = (worktree: string) => recordPhase(d, { task, worktree, outDir: join(runDir, 'proof'), phase: 'before' });
   if (!films(d)) return film(wt.path);
+  if (hasKeys(d)) {
+    const before = await film(await keyedCheckout(d, task.id, p.base));
+    // The fix builds on this one, so only when it went well.
+    if (before.buildFailed || before.lockChanged) await dropKeyed(d, task.id);
+    return before;
+  }
   /** A new checkout of the base, dropping all the build left. */
   const startOver = async () => {
     await git(exec, wt.path, ['reset', '--hard', '-q', p.base]);
@@ -142,7 +156,11 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   }
   p.filmingBefore = true;
   await persist();
-  const before = await film(wt.path);
+  const before = await film(wt.path).catch(async (err) => {
+    // It starts again from here with the key, in another folder: nothing of this build may look like a fix.
+    if (err instanceof NeedsKey) { await stopServers(exec, wt.path); await startOver(); delete p.filmingBefore; await persist(); }
+    throw err;
+  });
   if (d.signal?.aborted) throw new Stopped();
   await stopServers(exec, wt.path);
   // The build is kept only for a fix to build on, and only when it left the checkout as it was.
@@ -170,6 +188,13 @@ export async function filmFix<T>(
 ): Promise<T> {
   const { exec, config } = d;
   if (!films(d)) return film(o.worktree);
+  if (hasKeys(d)) {
+    const commit = await head(exec, o.worktree);
+    const filmed = await film(await keyedCheckout(d, o.task.id, commit, o.clean && !o.reuse));
+    if (d.signal?.aborted || !o.doubt?.(filmed)) return filmed;
+    await d.activity.log('proof.clean-build', { task: o.task.id, reason: 'the fix was not seen in a build on top of an older one' });
+    return film(await keyedCheckout(d, o.task.id, commit, true));
+  }
   await stopServers(exec, o.worktree);
   if (!o.clean && (await onlyCodeChanged(exec, o.worktree, o.base))) {
     const filmed = await film(o.worktree);
@@ -213,6 +238,13 @@ async function fixDevices(d: RunnerDeps, task: Task, step: string, worktree: str
     }
   }
   return devices;
+}
+
+/** Lets the AI engineer fix the task. An app that needs keys is built by Gridbuild, each time it asks. */
+async function fixOn(d: RunnerDeps, o: { task: Task; worktree: string; runDir: string; devices: FixDevice[] }, work: (devices: FixDevice[]) => Promise<AgentResult>): Promise<AgentResult> {
+  if (!hasKeys(d) || !o.devices.length) return work(o.devices);
+  const devices = o.devices.map((x) => ({ device: d.devices.find((y) => y.platform === x.platform)!, id: x.id, run: x.run }));
+  return withBuilds(d, { task: o.task.id, worktree: o.worktree, runDir: o.runDir, devices }, (ask) => work(o.devices.map((x) => ({ ...x, ask: ask[x.platform], env: {} }))));
 }
 
 /** No device reproduced the problem, and at least one said so plainly. A failed build or recording proves nothing either way. */
@@ -392,6 +424,14 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     await activity.log('worktree.ready', { task: task.id, branch: wt.branch, path: wt.path, base: p.base });
     if (!saved) await save('started');
 
+    const keys = await jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys });
+    d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
+    if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
+    const push = async () => {
+      if (keys) await refuseKeyInCommits(exec, wt.path, p.base);
+      await d.host.push({ branch: wt.branch, worktree: wt.path });
+    };
+
     // Something that would stop the pull request at the end stops the task now, before the filming and the AI spend.
     if (d.host.refusal && !finished('checked-devices')) {
       const films = d.devices.some((x) => config.proof[x.platform] && !x.unsupported);
@@ -464,18 +504,19 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         // Nothing the install left behind may reach the fix.
         await discardChanges(exec, wt.path);
         const devices = await fixDevices(d, task, 'fix', wt.path);
-        const prompt = fixPrompt({
+        const [rules, skills, lessons] = [await readRepoRules(wt.path), await readRepoSkills(wt.path), await d.lessons.read(wt.path)];
+        const prompt = (devices: FixDevice[]) => fixPrompt({
           task,
-          rules: await readRepoRules(wt.path),
-          skills: await readRepoSkills(wt.path),
-          lessons: await d.lessons.read(wt.path),
+          rules,
+          skills,
+          lessons,
           test: config.test,
           branch: wt.branch,
           plan: p.plan?.plan,
           devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
         });
         await activity.log('agent.started', { task: task.id, step: 'fix', agent: d.agent.name });
-        const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) }).finally(() => endSessions(devices, 'fix'));
+        const result = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, 'fix'));
         await writePrivate(join(runDir, 'agent.txt'), result.text || result.error || '');
         await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
         if (d.signal?.aborted) throw new Stopped();
@@ -536,12 +577,13 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       p.retries = (p.retries ?? 0) + 1;
       await persist();
       const devices = await fixDevices(d, task, `fix-again-${p.retries}`, wt.path);
-      const prompt = fixPrompt({
-        task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
+      const [rules, skills, lessons] = [await readRepoRules(wt.path), await readRepoSkills(wt.path), await d.lessons.read(wt.path)];
+      const prompt = (devices: FixDevice[]) => fixPrompt({
+        task, rules, skills, lessons, test: config.test, branch: wt.branch,
         plan: p.plan?.plan, retry: seen.join('\n'), devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
       });
       await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
-      const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) }).finally(() => endSessions(devices, `fix-again-${p.retries}`));
+      const result = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, `fix-again-${p.retries}`));
       await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), result.text || result.error || '');
       await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, result));
       if (d.signal?.aborted) throw new Stopped();
@@ -562,7 +604,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     }
 
     if (!finished('pushed')) {
-      await d.host.push({ branch: wt.branch, worktree: wt.path });
+      await push();
       await save('pushed');
       await activity.log('branch.pushed', { task: task.id, branch: wt.branch, dryRun: d.dryRun || undefined });
     }
@@ -604,6 +646,13 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   } catch (err) {
     // Ctrl-C: the claim is given back and the next start resumes from the last finished phase.
     if (err instanceof Stopped || d.signal?.aborted) return undefined;
+    // Parked with its progress saved, so it goes on from here once the key is there. Other tasks go on.
+    if (err instanceof NeedsKey) {
+      await d.queue.awaitKey(task.id, err.key);
+      await jobWaits(err.key.repo, task.id, err.key.name);
+      await activity.log('task.needs-key', { task: task.id, key: err.key.name, wrong: err.key.wrong });
+      return undefined;
+    }
     // The spending limit: parked with its progress saved, so `once` goes on after the limit is raised.
     const capHit = budget.hit();
     if (capHit) {
@@ -623,6 +672,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     await d.queue.fail(task.id, message(err));
     await activity.log('task.failed', { task: task.id, error: message(err) });
     return undefined;
+  } finally {
+    await dropKeyed(d, task.id);
   }
 }
 
@@ -678,6 +729,12 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   const existing = (await d.queue.list()).find((i) => i.task.id === task.id);
   if (existing?.state === 'done') throw new Error(`Task ${task.id} is already done: ${existing.pr?.url}`);
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
+  // Only a machine where the app opens with its keys takes its jobs.
+  const notReady = await makeReady({ ...d, locked: true });
+  await resumeJobs(d);
+  const waits = (await d.queue.list()).find((i) => i.task.id === task.id && i.state === 'needs-key');
+  if (waits && !notReady) throw new Error(keyMessage(waits));
+  if (notReady) throw new Error(`${notReady.replace(/\.$/, '')}. Nothing was started.`);
   if (!existing) await refuseDuplicate(d, task);
   if (await d.queue.add(task)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
   const capped = monthCapMessage(d.config, await d.activity.read());

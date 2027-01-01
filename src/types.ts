@@ -38,8 +38,21 @@ export interface Source {
  * `needs-attention`: stopped so a person can look, such as a fix interrupted with uncommitted changes.
  * `plan-proposed`: a bigger task whose plan is posted on the issue, waiting for approval before any code is written.
  * `not-reproduced`: the AI engineer could not make the bug happen, so it stopped without a fix.
+ * `needs-key`: stopped until a person adds a key the app needs, or says to go on without it.
  */
-export type TaskState = 'queued' | 'claimed' | 'done' | 'failed' | 'needs-attention' | 'plan-proposed' | 'not-reproduced';
+export type TaskState = 'queued' | 'claimed' | 'done' | 'failed' | 'needs-attention' | 'plan-proposed' | 'not-reproduced' | 'needs-key';
+
+/** The key a task stopped for. */
+export interface KeyNeeded {
+  /** "owner/name" of the app, and its folder on this machine. */
+  repo: string;
+  repoDir: string;
+  name: string;
+  /** What the AI engineer saw, in its words. */
+  why: string;
+  /** The app had this key, and it didn't work. */
+  wrong: boolean;
+}
 
 /** Who approved a waiting plan, and when. */
 export interface Approval {
@@ -68,6 +81,10 @@ export interface QueueItem {
   waitingSince?: string;
   /** The approval of a bigger task's plan. */
   planApproved?: Approval;
+  /** With `needs-key`: which one, since `waitingSince`. */
+  needsKey?: KeyNeeded;
+  /** Keys a person said to go on without. */
+  skippedKeys?: string[];
 }
 
 /** The tasks on this machine and where each one stands. */
@@ -86,6 +103,10 @@ export interface Queue {
   awaitPlanApproval(id: string, reason: string): Promise<void>;
   /** Queues a `plan-proposed` task again, recording who approved it. */
   approve(id: string, by: string): Promise<QueueItem>;
+  /** Parks a claimed task until the key is there. The attempt does not count. */
+  awaitKey(id: string, key: KeyNeeded): Promise<void>;
+  /** Queues a `needs-key` task again: the key is there, or `skip` says to go on without it. */
+  keySettled(id: string, skip: boolean): Promise<void>;
   /** Ends the task: the bug could not be reproduced. `gridbuild once` tries again. */
   notReproduced(id: string, reason: string): Promise<void>;
   list(): Promise<QueueItem[]>;
@@ -125,6 +146,8 @@ export interface AgentJob {
   model?: string;
   /** Extra environment variables, such as the device agent-device is held to. */
   env?: Record<string, string>;
+  /** Its app was built with keys: the development server that hands out that app is closed to this run too. */
+  keyedApp?: boolean;
   /** Stop the run once it has cost this many US dollars, where the coding agent can (Claude Code can). */
   maxUsd?: number;
 }

@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deviceVariable, NO_DEVICE_TOOLS, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Task } from '../types.ts';
+import { keysAreKept } from './fence.ts';
 
 const MAX_FILE_CHARS = 15_000;
 
@@ -131,6 +132,8 @@ export interface FixDevice {
   id: string;
   /** The `run` command from gridbuild.json: builds, installs and opens the app. */
   run: string;
+  /** For an app with keys: the command that asks Gridbuild for a build instead. */
+  ask?: string;
   /** What Gridbuild sets for that command. */
   env: Record<string, string>;
   /** The agent-device session for this device. */
@@ -158,12 +161,13 @@ export function fixPrompt(o: {
       '## How to work',
       '- Find the cause first, then make the smallest change that fixes it. Match the code around it.',
       o.test ? `- Run the tests (\`${o.test}\`) and fix anything you broke.` : '- Run whatever tests the repo has and fix anything you broke.',
+      keysAreKept() ? '- You work inside a macOS sandbox, and macOS can\'t start a second one in it. If a Swift or Xcode command stops with `sandbox_apply: Operation not permitted`, run `swift build` and `swift test` with `--disable-sandbox`, and `xcodebuild` with `-IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES ENABLE_USER_SCRIPT_SANDBOXING=NO`. Don\'t put these in the project.' : '',
       '- Add or update a regression test that fails on the base without the fix and passes with the fix. Keep test-only changes in separate files from the fix.',
       '- Make sure the test command discovers the test and prints its unique name on failure and success. For Gradle its JUnit reports are enough: do not change the build to print more. On the base the test must fail a check, not stop with an error. Return that exact name and all changed test-only paths in regression. If you cannot add the test, leave regression empty and explain why in notChecked.',
       '- Do not commit, push or open a pull request. Gridbuild does that, and films the app before and after, so don\'t list running the app on a device under what you could not check.',
       '- If the task is unclear or you cannot fix it, change nothing and say why.',
       '- Finish with a short summary: what was wrong, what you changed, how you tested it, and what you could not check.',
-    ].join('\n'),
+    ].filter(Boolean).join('\n'),
   ].filter(Boolean).join('\n\n');
 }
 
@@ -208,6 +212,12 @@ export const DRIVE_SCHEMA = {
     reason: { type: 'string', description: 'Before the fix, when reproduced is false: why you think the problem did not happen. After the fix, when reproduced is true: what still went wrong' },
     steps: { type: 'array', items: { type: 'string' }, description: 'What you did on the device, step by step' },
     processLesson: { type: 'string', description: 'Only if a tool went wrong while filming (the recording, the simulator or emulator, a tap tool): one short rule, under 200 characters, that helps in every other project too, such as "This emulator needs a cold start". Never about this app, repo or task, and never naming them, their screens or their code.' },
+    missingKey: {
+      type: 'object',
+      properties: { name: { type: 'string' }, seen: { type: 'string' } },
+      required: ['name', 'seen'],
+      description: 'Only when the instructions list app keys, and one of them is why the screen can\'t be shown: its name from that list, and in one sentence what the app showed.',
+    },
   },
   required: ['shown', 'note'],
 };
@@ -231,6 +241,8 @@ export function drivePrompt(o: {
   /** Why no app is open. */
   problem?: string;
   skills?: RepoSkill[];
+  /** The names of the keys the app reads. Never a value. */
+  keys?: string[];
 }): string {
   const tools = driveTools(o.platform, o.deviceId, o.tools ?? NO_DEVICE_TOOLS);
   const open = o.problem
@@ -248,6 +260,7 @@ export function drivePrompt(o: {
     taskSection(o.task),
     ...(o.task.change ? [changeSection(o.task.change, o.phase)] : []),
     ['## Tools', ...tools].join('\n'),
+    ...(o.keys?.length ? [`## App keys\n\nThe app reads these keys: ${o.keys.join(', ')}. Gridbuild builds the app with the ones it has; don't look for their values. If the app can't open, or the screen this task is about can't load, because one is missing or doesn't work (it says so, or shows an error such as "invalid API key"), stop, answer \`shown: false\`, and put that key in \`missingKey\`. Don't do that for a screen the task isn't about, or when you only guess.`] : []),
     ...(o.skills?.length ? [skillsSection(o.skills, true)] : []),
     ...(o.lessons?.trim() ? [notesSection(o.lessons)] : []),
     '## Rules\n- Do not edit, create or delete any files in this repo.\n- If you cannot reach the screen in time, stop and say what got in the way.\n- Answer `shown: false` unless the video really shows it.\n- List the steps you took on the device. Your answer may be published: say "signed in", never the email, name, password or code you used.' +
@@ -271,16 +284,18 @@ function changeSection(change: NonNullable<Task['change']>, phase: 'before' | 'a
 
 /** Lets the AI engineer build the app with its change and look, instead of finding out from the after video. */
 function checkOnDevice(devices: FixDevice[], tools: DeviceTools, buildMinutes: number): string {
+  const keyed = devices.some((d) => d.ask);
   return [
     '## Check your fix on the device',
     'Gridbuild films the app after your fix, and a fix that only passes tests often fails there. Before you finish, build the app with your change and look:',
-    ...devices.map((d) => `- ${d.name} (${d.id}): from this worktree, with \`${Object.entries(d.env).map(([k, v]) => `${k}=${v}`).join(' ')}\` set, run:\n\n\`\`\`sh\n${d.run}\n\`\`\`\n\n  It builds, installs and opens the app, and can take up to ${buildMinutes} minutes: give the command that long.`),
+    ...devices.map((d) => d.ask ? `- ${d.name} (${d.id}): run \`${d.ask}\`.` : `- ${d.name} (${d.id}): from this worktree, with \`${Object.entries(d.env).map(([k, v]) => `${k}=${v}`).join(' ')}\` set, run:\n\n\`\`\`sh\n${d.run}\n\`\`\`\n\n  It builds, installs and opens the app, and can take up to ${buildMinutes} minutes: give the command that long.`),
+    ...(keyed ? [`- The app needs keys that only Gridbuild has, so that command asks Gridbuild to build your worktree as it is now, in a folder you can't open. It installs and opens the app and prints how that went, with the keys taken out. Give it the longest time a command can have (10 minutes): a build can take up to ${buildMinutes}. If it says it is still building, run it again. Don't build or start the app yourself, and don't look for the keys.`] : []),
     '- Go to the screen from the task and check that the problem is gone. If it isn\'t, find out why, change the code, build and check again.',
     '- If the app won\'t build for a reason that has nothing to do with your change, say so in notChecked and finish.',
-    '- This worktree may hold the build of the app from before your fix, so a build only redoes what changed. After you change dependencies, app config or native project settings, delete that build first (`git clean -ffdXq` removes only what git ignores) and install the packages again, or you may still see the old app.',
+    keyed ? '' : '- This worktree may hold the build of the app from before your fix, so a build only redoes what changed. After you change dependencies, app config or native project settings, delete that build first (`git clean -ffdXq` removes only what git ignores) and install the packages again, or you may still see the old app.',
     '- Gridbuild commits every file git doesn\'t ignore: delete anything the build created that isn\'t part of your fix.',
     ...devices.flatMap((d) => driveTools(d.platform, d.id, tools, { pick: devices.length > 1 }).map((l) => devices.length > 1 ? `${l} (${d.name})` : l)),
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 /** The tools section of the filming prompt: agent-device to drive the app, Argent to look behind the screen, else simctl or adb. */

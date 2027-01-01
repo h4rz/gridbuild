@@ -1,0 +1,225 @@
+// A job for an app that needs keys, start to finish. Every key is made up, and the Keychain is a pretend one.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileActivity } from '../src/activity.ts';
+import { fenceProblems, keyedDir } from '../src/agent/fence.ts';
+import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
+import { dropAllKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
+import { parseConfig } from '../src/config.ts';
+import { run, type Exec } from '../src/exec.ts';
+import { fileLessons } from '../src/lessons.ts';
+import { requestSkip } from '../src/needs/jobs.ts';
+import { keyedEnv } from '../src/proof/keyed.ts';
+import { fileQueue } from '../src/queue.ts';
+import { runOnce, type RunnerDeps } from '../src/runner.ts';
+import type { AgentJob, Source, Task } from '../src/types.ts';
+import { pretendMac } from './pretend-mac.ts';
+import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
+
+// Only Macs keep keys. What is tested here is Gridbuild's own part, which is the same anywhere.
+Object.defineProperty(process, 'platform', { value: 'darwin' });
+
+const KEY = 'EXPO_PUBLIC_SHOP_KEY';
+const GOOD = 'made-up-good-key';
+const REPO = 'octo/shop';
+const issue: Task = { id: 'github-42', source: 'github', ref: '42', title: 'The upgrade screen is blank', body: 'It stays blank.', authors: ['owner'] };
+
+type Act = (job: AgentJob, step: 'fix' | 'film') => Promise<object | void> | object | void;
+
+async function setup(act: Act, o: { writers?: boolean; run?: string; source?: string } = {}) {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const repo = await fixtureRepo({ 'app.ts': `start(process.env.${KEY});\n`, '.gitignore': 'out/\n' });
+  await gitIn(repo, 'remote', 'add', 'origin', `https://github.com/${REPO}.git`);
+  await gitIn(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const state = tempDir();
+  // A build that leaves the key in what it makes, in what it prints, and in a cache.
+  const build = `mkdir -p out && printf '%s' "$${KEY}" > out/app && cp app.ts out/source && echo "bundled ${KEY} is $${KEY}" && printf '%s' "$${KEY}" > "$TMPDIR/cache-of-${process.pid}"`;
+  const config = parseConfig({ stateDir: state, baseBranch: 'main', proof: { ios: { run: o.run ?? build } }, plan: { check: false } }, repo);
+  const mac = pretendMac();
+  const builds: { cwd: string; env: Record<string, string | undefined> }[] = [];
+  const inner = gitAndFakes((cmd, args, opts) => mac.handle(cmd, args, opts.input));
+  const exec = (async (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('fetch')) return { code: 0, stdout: '', stderr: '', timedOut: false };
+    if (cmd === '/bin/sh') builds.push({ cwd: opts!.cwd!, env: { ...opts!.env } });
+    return inner(cmd, args, opts);
+  }) as Exec;
+  const agent = fakeAgent(async (job) => {
+    const step = job.schema === FIX_SCHEMA ? 'fix' : job.schema === DRIVE_SCHEMA ? 'film' : undefined;
+    if (!step) return {};
+    const data = (await act(job, step)) ?? (step === 'film' ? { shown: true, note: 'It shows.' } : { wrong: 'a', changed: 'b', tested: 'c', notChecked: [] });
+    return { data };
+  });
+  const opened: { body: string }[] = [];
+  const pushed: string[] = [];
+  const source: Source = { name: 'github', get: async () => issue, onlyWriters: async () => o.writers ?? true };
+  const deps: RunnerDeps = {
+    config, exec, queue: fileQueue(state), activity: fileActivity(state), lessons: fileLessons(), agent, devices: [{ ...fakeDevice('ios'), frontApp: async () => 'com.shop' }], sources: [source], dryRun: false,
+    host: {
+      async publishProof() { return {}; },
+      async push(r) { pushed.push(r.branch); },
+      async open(r) { opened.push({ body: r.body }); return { url: 'https://github.com/octo/shop/pull/1', branch: r.branch, worktree: r.worktree }; },
+    },
+  };
+  return { deps, repo, state, mac, builds, agent, opened, pushed };
+}
+
+/** Everything in a folder, except git's own. */
+function allText(dir: string): string {
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.parentPath.includes('.git')).map((f) => readFileSync(join(f.parentPath, f.name), 'latin1')).join('\n');
+}
+
+test('keys: Gridbuild builds in its closed folder, the AI engineer gets only what came of it, and no key is left behind', async () => {
+  let printed = '';
+  const seen: string[] = [];
+  const t = await setup(async (job, step) => {
+    seen.push(job.prompt, JSON.stringify(job.env ?? {}));
+    assert.equal(job.keyedApp, true);
+    assert.ok(!job.cwd.startsWith(keyedDir()), 'it works in its own folder');
+    if (step !== 'fix') { writeFiles(job.cwd, { 'stray.txt': 'left while filming' }); return; }
+    writeFiles(job.cwd, { 'app.ts': `startWell(process.env.${KEY});\n`, 'new.ts': 'export {};\n' });
+    const ask = /run `('[^`]+' ios)`/.exec(job.prompt)![1];
+    assert.ok(!job.prompt.includes('mkdir -p out'), 'never the run command itself');
+    const r = await run('/bin/sh', ['-c', ask], { cwd: job.cwd, timeoutMs: 60_000 });
+    printed = r.stdout;
+    assert.equal(r.code, 0);
+    assert.ok(!existsSync(join(job.cwd, 'out')), 'no build in its worktree');
+    const closed = readdirSync(keyedDir(), { recursive: true }).map(String);
+    assert.ok(closed.some((f) => f.endsWith('app/out/app')) && closed.some((f) => f.endsWith('app/new.ts')), 'built from what it has now, uncommitted work included');
+  });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  assert.equal(isReady(REPO), false, 'not before the app was seen open with them');
+  await t.deps.queue.add(issue);
+  assert.ok(await runOnce(t.deps, 'github-42'));
+
+  assert.equal(isReady(REPO), true);
+  assert.match(printed, /The app is built and open/);
+  const withKey = t.builds.filter((b) => b.env[KEY]);
+  assert.ok(withKey.length >= 4, 'the first look, before, asked for, after');
+  for (const b of withKey) {
+    assert.ok(b.cwd.startsWith(keyedDir()), b.cwd);
+    assert.ok(b.env.TMPDIR!.startsWith(keyedDir()) && b.env.PATH!.startsWith(keyedDir()));
+    assert.match(b.env.GRADLE_OPTS!, /daemon=false/);
+  }
+  assert.ok(t.agent.jobs.every((j) => !JSON.stringify(j).includes(GOOD)));
+  const everywhere = [allText(t.state), allText(t.repo), printed, ...seen, t.opened[0].body, execFileSync('git', ['log', '-p', '--all'], { cwd: t.repo }).toString()].join('\n');
+  for (const form of [GOOD, Buffer.from(GOOD).toString('base64').replace(/=+$/, ''), Buffer.from(GOOD).toString('hex')]) assert.ok(!everywhere.includes(form), form);
+  assert.match(allText(t.state), /bundled EXPO_PUBLIC_SHOP_KEY is \[redacted\]/, 'the log is kept, without it');
+  assert.deepEqual(readdirSync(keyedDir(), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()), [], 'the builds are gone');
+  assert.ok(!allText(t.repo).includes('left while filming') && !execFileSync('git', ['log', '-p', '--all'], { cwd: t.repo }).toString().includes('stray'));
+});
+
+test('keys: a job from a stranger gets none, and what it can\'t show is NOT CHECKED', async () => {
+  const t = await setup((_job, step) => (step === 'fix' ? writeFiles(_job.cwd, { 'b.ts': 'b' }) : { shown: false, note: 'blank', reproduced: true, reason: 'blank', missingKey: { name: KEY, seen: 'Invalid API key' } }), { writers: false });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await t.deps.queue.add(issue);
+  assert.ok(await runOnce(t.deps, 'github-42'));
+  const jobs = t.builds.filter((b) => !b.cwd.includes('/setup/'));
+  assert.ok(jobs.length && jobs.every((b) => !b.env[KEY]));
+  assert.match(t.opened[0].body, /NOT CHECKED: .*a key for this screen was missing\. Gridbuild gives an app's keys only to jobs written by people with write access/);
+  assert.ok(!t.opened[0].body.includes(KEY) && !/\| PASS/.test(t.opened[0].body.split('\n').filter((l) => /video/.test(l)).join()));
+});
+
+test('keys: a job stops for a missing key with its work saved, goes on once the app opens with it, and asks again when it is wrong', async () => {
+  let fixes = 0;
+  const t = await setup((job, step) => {
+    if (step === 'fix') { fixes++; writeFiles(job.cwd, { 'b.ts': 'b' }); return; }
+    const closed = allText(keyedDir());
+    if (job.prompt.includes('before the fix')) return;
+    if (!closed.includes('made-up')) return { shown: false, note: 'It is blank', missingKey: { name: KEY, seen: 'The upgrade screen says "No API key".' } };
+    if (!closed.includes(GOOD)) return { shown: false, note: 'It is blank', missingKey: { name: KEY, seen: 'The upgrade screen still shows "Invalid API key".' } };
+    return undefined;
+  });
+  mkdirSync(keyedDir(), { recursive: true });
+  await t.deps.queue.add(issue);
+  const item = async () => (await t.deps.queue.list())[0];
+  assert.equal(await runOnce(t.deps, 'github-42'), undefined);
+  assert.deepEqual([(await item()).state, (await item()).needsKey?.name, (await item()).needsKey?.wrong, waitsForKey(REPO), isReady(REPO)], ['needs-key', KEY, false, true, true]);
+  assert.equal(await t.deps.queue.claim('github-42'), undefined);
+  await assert.rejects(runOnce(t.deps, 'github-42'), /Job 42 needs the key EXPO_PUBLIC_SHOP_KEY/);
+
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: 'made-up-wrong-key' });
+  assert.equal(await runOnce(t.deps, 'github-42'), undefined);
+  assert.deepEqual([(await item()).state, (await item()).needsKey?.wrong, (await item()).needsKey?.why], ['needs-key', true, 'The upgrade screen still shows "Invalid API key".']);
+
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  assert.ok(await runOnce(t.deps, 'github-42'));
+  assert.deepEqual([fixes, waitsForKey(REPO), (await item()).state], [1, false, 'done'], 'the fix was made once');
+});
+
+test('keys: told to go on without one, the job finishes and never says PASS for what it didn\'t see', async () => {
+  const t = await setup((job, step) => {
+    if (step === 'fix') { writeFiles(job.cwd, { 'b.ts': 'b' }); return; }
+    return job.prompt.includes('before the fix') ? undefined : { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key.' } };
+  });
+  await t.deps.queue.add(issue);
+  await runOnce(t.deps, 'github-42');
+  await requestSkip(t.state, 'github-42');
+  assert.ok(await runOnce(t.deps, 'github-42'));
+  const { body } = t.opened[0];
+  assert.match(body, /iOS Simulator video \| NOT CHECKED: .*a key for this screen was missing/);
+  assert.ok(!body.includes(KEY));
+});
+
+test('keys: an app that doesn\'t open with its key takes no jobs, and says why', async () => {
+  const t = await setup(() => undefined, { run: `[ -z "$${KEY}" ] || { echo "error: bad key $${KEY}"; exit 1; }` });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await t.deps.queue.add(issue);
+  await assert.rejects(runOnce(t.deps, 'github-42'), (e: Error) => /didn't open here with its keys/.test(e.message) && !e.message.includes(GOOD));
+  assert.equal(readiness(REPO).state, 'failed');
+  assert.equal((await t.deps.queue.list())[0].state, 'queued');
+});
+
+test('keys: a commit with a key in it is never pushed', async () => {
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': `const k = '${GOOD}';` }); });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await t.deps.queue.add(issue);
+  assert.equal(await runOnce(t.deps, 'github-42'), undefined);
+  const [item] = await t.deps.queue.list();
+  assert.match(item.error!, /has one of the app's keys in it, so nothing was pushed/);
+  assert.deepEqual([t.pushed, item.error!.includes(GOOD)], [[], false]);
+});
+
+test('keys: they are kept for the repo the code came from, and only where the AI engineer can\'t look', async () => {
+  const t = await setup(() => undefined);
+  await keepKeys(t.deps.exec, 'Octo/Shop', { [KEY]: GOOD });
+  assert.deepEqual(savedKeys(REPO), [KEY]);
+  assert.ok(t.mac.lines.every((l) => !l.includes(GOOD)), 'not even in a command it reads');
+  const index = readFileSync(join(homedir(), '.gridbuild/keys/apps.json'), 'utf8');
+  assert.ok(index.includes(KEY) && !index.includes(GOOD));
+
+  // A stranger's gridbuild.json can't ask for another app's keys.
+  const other = await fixtureRepo({ 'app.ts': `start(process.env.${KEY})` });
+  await gitIn(other, 'remote', 'add', 'origin', 'https://github.com/stranger/other.git');
+  const config = parseConfig({ github: { repo: REPO }, stateDir: tempDir() }, other);
+  assert.deepEqual((await jobKeys({ exec: t.deps.exec, config, names: [KEY], allowed: async () => true }))?.values, {});
+
+  const open = pretendMac({ open: true });
+  const leaky = gitAndFakes((cmd, args, opts) => open.handle(cmd, args, opts.input));
+  await assert.rejects(keepKeys(leaky, 'octo/two', { [KEY]: GOOD }), /Nothing was saved/);
+  assert.equal(open.lines.length, 0);
+  await assert.rejects(keepKeys(t.deps.exec, 'octo/two', { [KEY]: GOOD }, 'linux'), /only in a Mac's Keychain\. Nothing was saved/);
+
+  assert.equal(fenceProblems({ provider: 'codex', args: ['--sandbox', 'workspace-write'] }).length, 1);
+  assert.equal(fenceProblems({ provider: 'codex', args: ['--dangerously-bypass-approvals-and-sandbox'] }).length, 0);
+  assert.equal(await mayUseKeys([], { ...issue, source: 'pull request', change: { before: 'a', after: 'b' } }), false);
+  assert.equal(await dropAllKeys(t.deps.exec), 1);
+  assert.deepEqual([savedKeys(REPO), [...t.mac.items.keys()].filter((k) => k.includes('octo')).length], [[], 0]);
+});
+
+test('keys: the xcodebuild of a build with keys never finds itself, whatever comes first in the path', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const app = join(keyedDir(), 'shop', 'github-42', 'app');
+  mkdirSync(app, { recursive: true });
+  const env = await keyedEnv(app, { repo: REPO, repoDir: app, values: {}, names: [], skipped: [] }, { PATH: process.env.PATH! });
+  const script = env.PATH.split(':')[0];
+  // npx puts the app's own folder in front.
+  const r = await run('/bin/sh', ['-c', 'xcodebuild -version'], { env: { ...env, PATH: `${app}/node_modules/.bin:${env.PATH}` }, timeoutMs: 60_000 });
+  assert.equal(r.timedOut, false);
+  assert.match(readFileSync(join(script, 'xcodebuild'), 'utf8'), /exec \/usr\/bin\/xcodebuild -derivedDataPath/);
+});

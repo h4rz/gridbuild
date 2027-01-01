@@ -3,15 +3,17 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileActivity } from './activity.ts';
+import { isReady, keysRepo, notTried, readiness, readKeys, startedTrying, tried as triedWith, type JobKeys } from './app-keys.ts';
 import type { Config } from './config.ts';
-import { usefulEnd, type Exec } from './exec.ts';
+import { firstLine, usefulEnd, type Exec } from './exec.ts';
 import { opensAndroidApp } from './find-app.ts';
 import { checkRepo } from './github.ts';
 import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
+import { dropKeyed, hasKeys, keyedCheckout } from './proof/keyed.ts';
 import { lockStateDir } from './queue.ts';
 import { redact } from './redact.ts';
-import type { DeviceProvider } from './types.ts';
+import type { Activity, DeviceProvider } from './types.ts';
 import { baseCommit, createDetachedWorktree, discardChanges, removeDetachedWorktree, withoutHooks } from './worktree.ts';
 
 const TASK = 'setup';
@@ -24,7 +26,13 @@ export interface Tried {
 }
 
 /** Tries `proof.<platform>.run` on each device, one device at a time. */
-export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void }): Promise<Tried[]> {
+export async function tryBuilds(o: {
+  config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void;
+  /** The app's keys. It is then built where the AI engineer can't look. */
+  keys?: JobKeys;
+  /** The caller has the state folder's lock. */
+  locked?: boolean;
+}): Promise<Tried[]> {
   const { config, write } = o;
   const exec = withoutHooks(o.exec);
   const devices = o.devices.filter((d) => config.proof[d.platform]);
@@ -33,9 +41,9 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     return devices.map((d) => ({ platform: d.platform, result: 'not tried', detail }));
   };
   const outDir = join(config.stateDir, 'runs', TASK);
-  const worktree = join(config.stateDir, 'worktrees', TASK);
-  let lock;
-  try { lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
+  let worktree = join(config.stateDir, 'worktrees', TASK);
+  let lock: { release(): void } | undefined;
+  try { if (!o.locked) lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
   try {
     await mkdir(outDir, { recursive: true });
     try {
@@ -49,7 +57,8 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
           if (fork) throw err; // the local branch is the fork's, not what a task builds
           return baseCommit(exec, config.repoDir, config.baseBranch, false);
         });
-      await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
+      if (hasKeys(o)) worktree = await keyedCheckout({ config, exec }, TASK, commit, true);
+      else await createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
     } catch (err) {
       return none(`a fresh checkout of ${config.baseBranch} couldn't be made: ${(err as Error).message}`);
     }
@@ -63,8 +72,8 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     }
     return tried;
   } finally {
-    await removeDetachedWorktree(exec, config.repoDir, worktree).catch((err: Error) => write(`Could not remove ${worktree}: ${err.message}`));
-    lock.release();
+    await (hasKeys(o) ? dropKeyed({ config, exec }, TASK) : removeDetachedWorktree(exec, config.repoDir, worktree)).catch((err: Error) => write(`Could not remove ${worktree}: ${err.message}`));
+    lock?.release();
   }
 
   async function tryOne(device: DeviceProvider): Promise<Tried> {
@@ -79,7 +88,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     try {
       let deviceId: string;
       try { deviceId = await device.prepare(); } catch (err) { return { platform, result: 'not tried', detail: (err as Error).message }; }
-      const built = await buildAndOpen({ config, exec }, { device, deviceId, run, worktree, outDir, step: platform });
+      const built = await buildAndOpen({ config, exec, keys: o.keys }, { device, deviceId, run, worktree, outDir, step: platform });
       const { app, problem } = await built.check();
       const id = opensAndroidApp(run);
       if (app && id && app !== id) return { platform, result: 'failed', detail: `The command finished, but ${app} is open, not ${id}. Leave the device alone while it builds, then try again.\nCommand: ${run}` };
@@ -110,4 +119,40 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     advice.push(`If your app builds another way, give your own command with --${platform}-run.`);
     return `What to change: ${advice.join(' ')}`;
   }
+}
+
+/** A failed try with the same keys is worth another one after this: the app's code may have changed. */
+const TRY_AGAIN_MS = 6 * 3600_000;
+
+/**
+ * Sees the app open here with its keys, once for each set of them. Until then this machine takes none of its jobs.
+ * Returns why it isn't ready; undefined when it is, or when the app has no keys here.
+ */
+export async function makeReady(o: { config: Config; exec: Exec; devices: DeviceProvider[]; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean }): Promise<string | undefined> {
+  const repo = await keysRepo(o.exec, o.config.repoDir);
+  if (!repo || isReady(repo)) return undefined;
+  return (await openWithKeys({ ...o, repo })).why;
+}
+
+/** The same, telling how each device went. */
+export async function openWithKeys(o: { config: Config; exec: Exec; devices: DeviceProvider[]; repo: string; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean }): Promise<{ why?: string; tried?: Tried[] }> {
+  const { repo } = o;
+  const last = readiness(repo);
+  if (last.state === 'trying') return { why: `another Gridbuild is opening ${repo} with its keys` };
+  if (last.state === 'failed' && !o.now && Date.now() - Date.parse(last.at) < TRY_AGAIN_MS) return { why: `${repo} didn't open here with its keys: ${last.why}` };
+  const began = new Date().toISOString();
+  const values = await readKeys(o.exec, repo);
+  await startedTrying(repo);
+  await o.activity?.log('app.opening', { repo, note: 'once with its keys, before its first job. This can take minutes' });
+  try {
+    const all = await tryBuilds({ ...o, write: o.write ?? (() => {}), keys: { repo, repoDir: o.config.repoDir, values, names: [], skipped: [] } });
+    const failed = all.find((t) => t.result === 'failed');
+    if (failed) {
+      const why = firstLine(failed.detail);
+      await triedWith(repo, began, why);
+      return { why: `${repo} didn't open here with its keys: ${why}`, tried: all };
+    }
+    if (all.some((t) => t.result === 'opened')) { await triedWith(repo, began); await o.activity?.log('app.opened', { repo }); return { tried: all }; }
+    return { why: `${repo} couldn't be tried here with its keys: ${firstLine(all[0]?.detail ?? 'no proof.ios or proof.android in gridbuild.json')}`, tried: all };
+  } finally { await notTried(repo); }
 }

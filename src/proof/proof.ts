@@ -10,7 +10,9 @@ import { installPackages } from '../packages.ts';
 import { hideKeys, redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Source, Task } from '../types.ts';
-import { discardChanges } from '../worktree.ts';
+import type { JobKeys } from '../app-keys.ts';
+import { discardChanges, hasChanges } from '../worktree.ts';
+import { canAsk, hasKeys, keyedEnv, keyItNames, NeedsKey } from './keyed.ts';
 import { clearReports, readReports } from './native-results.ts';
 import { checkVideo, recordWhenAsked, RecordingFailed, waitForApp } from './recording.ts';
 
@@ -55,6 +57,10 @@ export interface ProofContext {
   sources?: Source[];
   /** agent-device and Argent, when installed; found once at start. */
   deviceTools?: DeviceTools;
+  /** The keys the app's builds get, for an app that reads any. */
+  keys?: JobKeys;
+  /** Where the AI engineer works when the app is built in a folder it can't open. */
+  workdir?: string;
 }
 
 export function videoName(platform: string, phase: string, label?: string): string {
@@ -87,14 +93,16 @@ export class BuildFailed extends Error {
 
 /** Runs the platform's `run` command in a checkout. `check` then waits until the app is open and stays open. */
 export async function buildAndOpen(
-  ctx: Pick<ProofContext, 'config' | 'exec'>,
+  ctx: Pick<ProofContext, 'config' | 'exec' | 'keys'>,
   o: { device: DeviceProvider; deviceId: string; run: string; worktree: string; outDir: string; step: string },
 ): Promise<{ check(): ReturnType<typeof waitForApp> }> {
   const since = Date.now();
+  const own = commandEnv(ctx, await deviceEnv(ctx.config, o.device, o.deviceId, o.worktree));
   const build = await shell(ctx.exec, o.run, {
     cwd: o.worktree,
     timeoutMs: ctx.config.proof.buildMinutes * 60_000,
-    ...commandEnv(ctx, await deviceEnv(ctx.config, o.device, o.deviceId, o.worktree)),
+    ...own,
+    ...(hasKeys(ctx) ? { env: { ...own.env, ...(await keyedEnv(o.worktree, ctx.keys!, own.env)) } } : {}),
   });
   await writePrivate(join(o.outDir, `build-${o.step}.log`), build.stdout + build.stderr);
   if (build.code !== 0) {
@@ -107,6 +115,7 @@ export async function buildAndOpen(
  * Records one phase (before or after the fix) on every device. Problems become "not checked" notes.
  * Discards uncommitted changes in `worktree` afterwards: pass a throwaway worktree, or one with no uncommitted work.
  * `label` keeps the recordings of each device in `proof.devices` apart.
+ * Throws `NeedsKey` when a person can add the key it can't go on without.
  */
 export async function recordPhase(
   ctx: ProofContext,
@@ -145,6 +154,8 @@ export async function recordPhase(
       if (pinned.problem) await ctx.activity.log('device.tools', { task: o.task.id, step, problem: pinned.problem });
       const opened = await buildAndOpen(ctx, { device, deviceId, run: setup.run, worktree: o.worktree, outDir: o.outDir, step }).catch((err) => {
         if (!(err instanceof BuildFailed)) throw err;
+        const key = keyItNames(ctx.keys, err.output);
+        if (key) throw new NeedsKey(key);
         buildFailed.push(device.platform);
         throw new Error(`${noPackages ? `${noPackages}. Then ` : ''}${err.message}`);
       });
@@ -177,6 +188,7 @@ export async function recordPhase(
         await ctx.activity.log('proof.failed', { task: o.task.id, step, file, reason: shown.why });
       }
     } catch (err) {
+      if (err instanceof NeedsKey) { await discardChanges(ctx.exec, o.worktree); throw err; }
       const why = (err as Error).message;
       notChecked.push(`${device.name} ${o.phase} video: ${why}`);
       await ctx.activity.log('proof.skipped', { task: o.task.id, step, reason: why });
@@ -205,6 +217,9 @@ export async function filmOnce(
   const recording = await recordWhenAsked(device, deviceId, o.file);
   let recorded: boolean;
   let lesson: string | undefined;
+  let needsKey: NeedsKey | undefined;
+  const cwd = ctx.workdir ?? o.worktree;
+  const clean = cwd !== o.worktree && !(await hasChanges(ctx.exec, cwd));
   try {
     const prompt = drivePrompt({
       task: o.task,
@@ -219,9 +234,10 @@ export async function filmOnce(
       startFilming: recording.command,
       problem: o.problem,
       skills: await readRepoSkills(o.worktree),
+      keys: ctx.keys?.names,
     });
     // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
-    const result = await ctx.agent.run({ prompt, cwd: o.worktree, timeoutMs: (READY_SECONDS + ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA, env: o.env });
+    const result = await ctx.agent.run({ prompt, cwd, keyedApp: hasKeys(ctx), timeoutMs: (READY_SECONDS + ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA, env: o.env });
     await ctx.activity.log('agent.finished', agentEvent(o.task.id, `drive-${step}`, result));
     const answer = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
     const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
@@ -242,7 +258,19 @@ export async function filmOnce(
       : tried.reproduced === false ? { ok: false, why: `it could not reproduce the problem: ${tried.reason}` }
       : o.phase === 'after' && tried.reproduced ? { ok: false, why: `the problem still happens: ${tried.reason}` }
       : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
+    const missing = (answer.missingKey && typeof answer.missingKey === 'object' ? answer.missingKey : {}) as Record<string, unknown>;
+    const name = text(missing.name);
+    if (result.ok && answer.shown === false && name && ctx.keys?.names.includes(name)) {
+      // What it saw came from the missing key, so it says nothing about the problem or the fix.
+      delete tried.reproduced;
+      delete tried.reason;
+      const ask = canAsk(ctx.keys, name);
+      if (ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: (text(missing.seen) ?? note ?? 'The app can\'t get past this screen without it.').slice(0, 300), wrong: name in ctx.keys.values });
+      shown = { ok: false, why: ask.why || 'a key for this screen was missing' };
+    }
   } finally {
+    // It may only look: what it changed next to the app goes, as it does when it works in the app's own folder.
+    if (clean) await discardChanges(ctx.exec, cwd);
     try {
       recorded = await recording.finish();
     } finally {
@@ -250,6 +278,7 @@ export async function filmOnce(
       await saveProcessLesson(ctx, o.task, step, lesson);
     }
   }
+  if (needsKey) throw needsKey;
   if (recorded) {
     await checkVideo(ctx.exec, o.file);
     return { tried, shown };

@@ -1,0 +1,211 @@
+// Builds that need the app's keys. Gridbuild does them itself, in a folder the AI engineer's processes can't open
+// (see agent/fence.ts), and hands back what the build printed without the keys. The AI engineer's own worktree
+// never gets a build with keys in it. Packages are installed and tests run without the keys.
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join, sep } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { keyedDir } from '../agent/fence.ts';
+import type { JobKeys } from '../app-keys.ts';
+import type { Config } from '../config.ts';
+import { CUT, type Exec } from '../exec.ts';
+import { installPackages } from '../packages.ts';
+import { hideKeys } from '../redact.ts';
+import type { Activity, DeviceProvider, KeyNeeded } from '../types.ts';
+import { createDetachedWorktree, discardChanges, git, hasChanges, head, onlyCodeChanged, removeDetachedWorktree, stopServers } from '../worktree.ts';
+import { BuildFailed, buildAndOpen } from './proof.ts';
+
+type Ctx = { config: Config; exec: Exec; activity: Activity; keys?: JobKeys };
+
+/** Whether this job's builds get any keys. */
+export const hasKeys = (ctx: { keys?: JobKeys }): boolean => Object.keys(ctx.keys?.values ?? {}).length > 0;
+
+/** The job stops here until a person adds a key, or says to go on without it. */
+export class NeedsKey extends Error {
+  key: KeyNeeded;
+  constructor(key: KeyNeeded) {
+    super(`it needs the key ${key.name}`);
+    this.key = key;
+  }
+}
+
+/** Whether a person can be asked for this key. If not, `why` is what the pull request says, without naming it. */
+export function canAsk(keys: JobKeys, name: string): { ok: boolean; why: string } {
+  if (keys.refused) return { ok: false, why: `a key for this screen was missing. ${keys.refused}` };
+  return keys.skipped.includes(name) ? { ok: false, why: 'a key for this screen was missing' } : { ok: true, why: '' };
+}
+
+const folder = (config: Config, task: string) => join(keyedDir(), basename(config.stateDir), task);
+
+/** The task's closed checkout, at `commit`. It is kept between builds, so each one only redoes what changed. */
+export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec'>, task: string, commit: string, fresh = false): Promise<string> {
+  const { config, exec } = ctx;
+  const path = join(folder(config, task), 'app');
+  if (!fresh && existsSync(join(path, '.git'))) {
+    await stopServers(exec, path);
+    const before = await head(exec, path).catch(() => undefined);
+    if (before === commit && !(await hasChanges(exec, path))) return path;
+    if (before) {
+      await discardChanges(exec, path);
+      await git(exec, path, ['checkout', '-q', '--detach', commit], 120_000);
+      if (before === commit || await onlyCodeChanged(exec, path, before)) return path;
+    }
+  }
+  await dropKeyed(ctx, task);
+  await mkdir(folder(config, task), { recursive: true, mode: 0o700 });
+  await createDetachedWorktree(exec, { repoDir: config.repoDir, path, commit });
+  // The AI engineer can't see this folder, so its own git would take the checkout for a deleted one and forget it.
+  await exec('git', ['worktree', 'lock', path], { cwd: config.repoDir, timeoutMs: 30_000 });
+  return path;
+}
+
+/** Deletes everything built with keys for this task. */
+export async function dropKeyed(ctx: Pick<Ctx, 'config' | 'exec'>, task: string): Promise<void> {
+  const dir = folder(ctx.config, task);
+  if (!existsSync(dir)) return;
+  await ctx.exec('git', ['worktree', 'unlock', join(dir, 'app')], { cwd: ctx.config.repoDir, timeoutMs: 30_000 });
+  await removeDetachedWorktree(ctx.exec, ctx.config.repoDir, join(dir, 'app')).catch(() => {});
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** Xcode keeps what it builds in a folder every program can read, unless it is told otherwise. */
+const XCODEBUILD = `#!/bin/sh
+scheme=
+for a in "$@"; do
+  case "$a" in
+    -derivedDataPath) exec /usr/bin/xcodebuild "$@" ;;
+    -scheme) scheme=yes ;;
+  esac
+done
+[ -n "$scheme" ] && exec /usr/bin/xcodebuild -derivedDataPath "$(dirname "$0")/../derived" "$@"
+# By its full path: npx and others put their own folders in front, so a search could find this script again.
+exec /usr/bin/xcodebuild "$@"
+`;
+
+/** What a build with keys gets on top of its usual environment: the keys, and its own places for what tools keep between builds. */
+export async function keyedEnv(worktree: string, keys: JobKeys, env: Record<string, string>): Promise<Record<string, string>> {
+  // Anywhere else the AI engineer could read the app that comes out.
+  if (!worktree.startsWith(keyedDir() + sep)) throw new Error('a build with keys was started outside its closed folder');
+  const dir = join(worktree, '..');
+  const [bin, tmp] = [join(dir, 'bin'), join(dir, 'tmp')];
+  for (const d of [bin, tmp]) await mkdir(d, { recursive: true, mode: 0o700 });
+  await writeFile(join(bin, 'xcodebuild'), XCODEBUILD);
+  await chmod(join(bin, 'xcodebuild'), 0o700);
+  return {
+    ...keys.values,
+    PATH: `${bin}:${env.PATH ?? '/usr/bin:/bin'}`,
+    // Metro keeps the app's code here, with the keys filled in.
+    TMPDIR: tmp,
+    // A Gradle that stays running, or its shared cache, would outlive the build.
+    GRADLE_OPTS: `${env.GRADLE_OPTS ?? ''} -Dorg.gradle.daemon=false -Dorg.gradle.caching=false`.trim(),
+  };
+}
+
+/** The AI engineer's worktree as it is now, uncommitted work included, as a commit no branch has. */
+async function snapshot(exec: Exec, worktree: string, index: string): Promise<string> {
+  const env = { GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: 'gridbuild', GIT_AUTHOR_EMAIL: 'gridbuild@localhost', GIT_COMMITTER_NAME: 'gridbuild', GIT_COMMITTER_EMAIL: 'gridbuild@localhost' };
+  const run = async (args: string[]) => {
+    const r = await exec('git', args, { cwd: worktree, timeoutMs: 120_000, env });
+    if (r.code !== 0) throw new Error(`git ${args[0]} failed`);
+    return r.stdout.trim();
+  };
+  try {
+    await run(['read-tree', 'HEAD']);
+    await run(['add', '-A']);
+    return await run(['commit-tree', await run(['write-tree']), '-p', 'HEAD', '-m', 'A build to try']);
+  } finally { await rm(index, { force: true }); }
+}
+
+/** Shorter than the 10 minutes a coding agent lets one command take. */
+const WAIT_SECONDS = 540;
+
+/** What the AI engineer runs to ask for a build. It only leaves a note and waits for the answer. */
+const ASK = `#!/bin/sh
+# Asks Gridbuild to build the app as it is now, and open it. Usage: build ios, or build android
+cd "$(dirname "$0")" || exit 1
+case "$1" in ios|android) ;; *) echo "Say what to build for: ios or android" >&2; exit 2 ;; esac
+[ -e "$1.asked" ] || { rm -f "$1.code" "$1.log"; : > "$1.asked"; }
+i=0
+while [ ! -e "$1.code" ]; do
+  i=$((i + 1))
+  [ "$i" -gt ${WAIT_SECONDS} ] && { echo "Still building. Run this command again to wait for it."; exit 75; }
+  sleep 1
+done
+code=$(cat "$1.code")
+cat "$1.log"
+rm -f "$1.code" "$1.asked"
+exit "$code"
+`;
+
+/** As much of a build's output as is worth reading. */
+const end = (text: string) => text.split('\n').slice(-200).join('\n').slice(-30_000);
+
+/** While `work` runs, builds the app each time the AI engineer asks. `commands` are what it runs, by platform. */
+export async function withBuilds<T>(
+  ctx: Ctx,
+  o: { task: string; worktree: string; runDir: string; devices: { device: DeviceProvider; id: string; run: string }[] },
+  work: (commands: Record<string, string>) => Promise<T>,
+): Promise<T> {
+  const dir = join(o.runDir, 'builds');
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const script = join(dir, 'build');
+  await writeFile(script, ASK);
+  await chmod(script, 0o700);
+  let over = false;
+
+  const build = async ({ device, id, run }: (typeof o.devices)[number]): Promise<{ code: number; text: string }> => {
+    try {
+      const commit = await snapshot(ctx.exec, o.worktree, join(dir, `index-${process.pid}`));
+      const worktree = await keyedCheckout(ctx, o.task, commit);
+      const noPackages = await installPackages(ctx, { task: o.task, dir: worktree });
+      const opened = await buildAndOpen(ctx, { device, deviceId: id, run, worktree, outDir: o.runDir, step: `${device.platform}-try` }).catch((err: Error) => {
+        throw noPackages && !(err instanceof BuildFailed) ? new Error(`${noPackages}. Then ${err.message}`) : err;
+      });
+      const { app, problem } = await opened.check();
+      return { code: problem ? 1 : 0, text: problem ? `The app built, but ${problem}.` : `The app is built and open${app ? `: ${app}` : ''}.` };
+    } catch (err) {
+      const output = err instanceof BuildFailed ? `${end(err.output)}\n` : '';
+      return { code: 1, text: `${output}${(err as Error).message}` };
+    }
+  };
+
+  const answering = (async () => {
+    while (!over) {
+      for (const d of o.devices) {
+        const [asked, code] = ['asked', 'code'].map((x) => join(dir, `${d.device.platform}.${x}`));
+        if (over || !existsSync(asked) || existsSync(code)) continue;
+        await ctx.activity.log('build.asked', { task: o.task, platform: d.device.platform });
+        const r = await build(d);
+        await ctx.activity.log('build.answered', { task: o.task, platform: d.device.platform, ok: r.code === 0 });
+        if (!existsSync(dir)) return;
+        await writeFile(join(dir, `${d.device.platform}.log`), hideKeys(`${r.text}\n`));
+        // Whole at once: the script looks for this one.
+        await writeFile(`${code}.part`, String(r.code));
+        await rename(`${code}.part`, code);
+      }
+      await sleep(250);
+    }
+  })();
+  try {
+    return await work(Object.fromEntries(o.devices.map((d) => [d.device.platform, `'${script.replace(/'/g, `'\\''`)}' ${d.device.platform}`])));
+  } finally {
+    over = true;
+    // A build it no longer waits for still has to end before the device is used again.
+    await answering.catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** A key in a commit would be published with it. */
+export async function refuseKeyInCommits(exec: Exec, worktree: string, base: string): Promise<void> {
+  const r = await exec('git', ['log', '-p', '-m', '--no-textconv', '--no-ext-diff', '--text', '--format=%B', `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
+  if (r.code !== 0 || r.stdout.includes(CUT)) throw new Error('The commits couldn\'t be searched for the app\'s keys, so nothing was pushed.');
+  if (hideKeys(r.stdout) !== r.stdout) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
+}
+
+/** For a build that stopped: the key it says is missing, when a person can still add it. */
+export function keyItNames(keys: JobKeys | undefined, output: string): KeyNeeded | undefined {
+  const name = keys?.names.find((n) => !keys.values[n] && canAsk(keys, n).ok && new RegExp(`\\b${n}\\b`).test(output));
+  return name ? { repo: keys!.repo, repoDir: keys!.repoDir, name, why: 'The app didn\'t build without it.', wrong: false } : undefined;
+}
