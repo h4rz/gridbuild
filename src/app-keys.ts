@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fenceHolds, openFiles } from './agent/fence.ts';
 import { ConfigError, type Config } from './config.ts';
 import type { Exec } from './exec.ts';
@@ -76,10 +77,12 @@ export function readiness(repo: string): Readiness {
 
 const now = () => new Date().toISOString();
 export const startedTrying = (repo: string) => change(repo, (a) => { a.trying = { at: now(), pid: process.pid }; });
-/** Only for the keys it was tried with: one saved since starts over. */
-export const tried = (repo: string, began: string, why?: string, needs?: string) => change(repo, (a) => {
+/** Which keys the app has, and since when. */
+export const keyTimes = (repo: string): Record<string, string> => read()[id(repo)]?.keys ?? {};
+/** Only for the keys it was tried `withKeys`: after one was added, changed or removed, it starts over. */
+export const tried = (repo: string, withKeys: Record<string, string>, why?: string, needs?: string) => change(repo, (a) => {
   delete a.trying;
-  if (Object.values(a.keys).some((at) => at > began)) return;
+  if (!isDeepStrictEqual(a.keys, withKeys)) return;
   delete a.openedAt;
   delete a.failed;
   if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why, ...(needs ? { needs } : {}) };

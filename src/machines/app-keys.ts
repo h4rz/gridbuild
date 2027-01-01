@@ -35,7 +35,7 @@ export function keyProblem(name: string, value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return `${name} is empty.`;
   if (forSigning(value)) return `${name} holds a signing key or a service account. ${SIGNING}`;
   if (/\p{Cc}/u.test(value)) return `${name} has more than one line, or characters no key has.`;
-  if (value.length < SHORTEST) return `${name} is too short: a key has at least ${SHORTEST} characters. Gridbuild couldn't hide a shorter one in its logs.`;
+  if (value.trim().length < SHORTEST) return `${name} is too short: a key has at least ${SHORTEST} characters. Gridbuild couldn't hide a shorter one in its logs.`;
   if (value.length > LONGEST_KEY) return `${name} is too long for a key.`;
   return undefined;
 }

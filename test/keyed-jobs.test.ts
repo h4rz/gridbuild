@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { fenceProblems, keyedDir } from '../src/agent/fence.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
-import { dropAllKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
+import { dropAllKeys, dropKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
@@ -256,6 +256,27 @@ test('keys: one changed while the app was opening isn\'t taken for one that work
   assert.match((await makeReady({ ...t.deps, devices: [ios] }))!, /changed while it was opened/);
   assert.equal(isReady(REPO), false);
   assert.equal(await makeReady({ ...t.deps, devices: [ios] }), undefined);
+
+  // Taking one away counts as a change too.
+  await keepKeys(t.deps.exec, REPO, { EXPO_PUBLIC_MAPS_KEY: 'made-up-maps-key' });
+  let dropped = false;
+  const other = { ...ios, frontApp: async () => { if (!dropped) { dropped = true; await dropKeys(t.deps.exec, REPO, [KEY]); } return 'com.shop'; } };
+  assert.match((await makeReady({ ...t.deps, devices: [other] }))!, /changed while it was opened/);
+});
+
+test('keys: one changed while a job runs isn\'t used before the app opened with it', async () => {
+  let opened = 0;
+  const t = await setup(async (job, step) => {
+    if (step !== 'fix') return;
+    writeFiles(job.cwd, { 'b.ts': 'b' });
+    await new Promise((r) => setTimeout(r, 5));
+    await keepKeys(t.deps.exec, REPO, { [KEY]: 'made-up-new-key' });
+    opened = (await t.deps.activity.read()).filter((e) => e.type === 'app.opened').length;
+  });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  assert.ok(await runOnce(t.deps, '42'));
+  assert.equal((await t.deps.activity.read()).filter((e) => e.type === 'app.opened').length, opened + 1);
+  assert.equal(isReady(REPO), true);
 });
 
 test('keys: a fix that reads a new setting is asked for its key', async () => {

@@ -15,7 +15,7 @@ import { missingAppSettings } from './doctor.ts';
 import { endedSignIn, resumeJobs } from './needs/jobs.ts';
 import { watchNeeds } from './needs/needs.ts';
 import { dropKeyed, hasKeys, refuseKeyInCommits } from './proof/keyed.ts';
-import { makeReady } from './trial.ts';
+import { makeReady, readyKeys } from './trial.ts';
 import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
 import { prTitle, taskTrailer } from './pr/body.ts';
@@ -259,7 +259,7 @@ interface Review {
 }
 
 /** How many times each pull request was updated after a review, and the newest review handled. */
-type Reviewed = Record<string, { at: string; rounds: number }>;
+type Reviewed = Record<string, { at: string; rounds: number; /** Someone without write access asked for a change, so no build of it gets the app's keys. */ noKeys?: true }>;
 const reviewedFile = (d: RunnerDeps) => join(d.config.stateDir, 'reviews.json');
 
 interface GhReview {
@@ -317,7 +317,11 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
   const outDir = join(runDir, 'proof', `review-${r.round}`);
   // Counted before the work, so a crash can't loop on the same review.
   const reviewed = ((await readState(reviewedFile(d))) as Reviewed | undefined) ?? {};
-  reviewed[task.id] = { at: r.at, rounds: r.round };
+  // Write access itself: `approval.allowedUsers` may ask for changes, but not use the app's keys. What one of them asked
+  // for stays in the code, so it counts for later rounds too.
+  const writes = steeringCheck(exec, async () => github.repo);
+  const noKeys = !!reviewed[task.id]?.noKeys || !(await Promise.all(r.from.map(writes))).every(Boolean);
+  reviewed[task.id] = { at: r.at, rounds: r.round, ...(noKeys ? { noKeys } : {}) };
   await writeState(reviewedFile(d), reviewed);
   await activity.log('review.started', { task: task.id, pr: r.pr.url, by: r.by, round: r.round });
   try {
@@ -346,10 +350,9 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
       throw new Error(`The AI engineer made no changes. It said: ${firstLine(result.text) || '(nothing)'}`);
     }
     await discardChanges(exec, wt.path);
-    // Write access itself: `approval.allowedUsers` may ask for changes, but not use the app's keys.
-    const writes = steeringCheck(exec, async () => github.repo);
-    const allowed = async () => await mayUseKeys(d.sources, task) && (await Promise.all(r.from.map(writes))).every(Boolean);
-    const keys = await jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed });
+    const allowed = async () => !noKeys && await mayUseKeys(d.sources, task);
+    const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed, skipped: r.item.skippedKeys }));
+    if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
     // No one is asked for a key here: the pull request is open, and the comment says what wasn't filmed.
     const ctx = { ...d, agent: budget.agent, keys: keys && { ...keys, skipped: keys.names }, workdir: hasKeys({ keys }) ? wt.path : undefined };
     // Again only if the change needs other packages.

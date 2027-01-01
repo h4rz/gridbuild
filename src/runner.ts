@@ -21,7 +21,7 @@ import { installPackages } from './packages.ts';
 import { hideSavedKeys, jobKeys, jobWaits, mayUseKeys, type JobKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
 import { keyMessage, resumeJobs } from './needs/jobs.ts';
-import { makeReady } from './trial.ts';
+import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
 import { redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
@@ -426,7 +426,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
 
     /** Looked up again after each fix: it may read a setting the app didn't read before. */
     const findKeys = async () => {
-      const keys = await jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys });
+      const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys }));
       d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
       return keys;
     };

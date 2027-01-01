@@ -15,7 +15,9 @@ import { fileQueue } from '../src/queue.ts';
 import type { RunnerDeps } from '../src/runner.ts';
 import type { Source, Task } from '../src/types.ts';
 import { BLOCKED, connect, FAILED, watch, watchStep, WORKING } from '../src/watch.ts';
-import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, tempDir, writeFiles } from './fakes.ts';
+import { keepKeys } from '../src/app-keys.ts';
+import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
+import { pretendMac } from './pretend-mac.ts';
 
 test('busy: builds, CI jobs and named processes count; Gridbuild\'s own builds and idle daemons don\'t', () => {
   const ps = (lines: string[]) => parsePs(lines.join('\n'));
@@ -256,6 +258,39 @@ test('watch: makes the changes a reviewer with write access asked for, once per 
   assert.match(third.comments[0], /already updated this pull request 1 time/);
   assert.equal(await watchStep(e, await connect(e)), 'idle');
   assert.equal(third.comments.length, 1);
+});
+
+test('watch: once someone without write access had a change made, no later round builds with the app\'s keys', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const mac = pretendMac();
+  const review = (login: string, at: string) => ({ author: { login }, state: 'CHANGES_REQUESTED', body: `${at} please`, submittedAt: at });
+  const t = await setup(fakeGitHub({ issues: [issues[2]] }), fakeAgent((job) => {
+    if (job.schema === FIX_SCHEMA) { writeFiles(job.cwd, { 'a.txt': job.prompt }); return { data: { wrong: 'a', changed: 'b', tested: 'c', notChecked: [] } }; }
+    return { data: job.schema === PLAN_SCHEMA ? { plan: 'x', files: [], estimatedLines: 1 } : { shown: true, reproduced: true } };
+  }));
+  const { repoDir } = t.deps.config;
+  await gitIn(repoDir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  t.deps.config.approval.allowedUsers = ['sam'];
+  const source = { ...t.deps.sources[0], onlyWriters: async () => true };
+  const using = (gh: ReturnType<typeof fakeGitHub>): RunnerDeps => ({ ...t.deps, sources: [source], devices: [{ ...fakeDevice('android'), frontApp: async () => 'com.app' }], exec: async (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('get-url')) return { code: opts?.cwd === repoDir ? 0 : 2, stdout: 'https://github.com/example/app.git\n', stderr: '', timedOut: false };
+    if (cmd === 'git' && args.includes('fetch')) return { code: 0, stdout: '', stderr: '', timedOut: false };
+    const r = mac.handle(cmd, args, opts?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : gh.exec(cmd, args, opts);
+  } });
+  const first = using(fakeGitHub({ issues: [issues[2]] }));
+  await keepKeys(first.exec, 'example/app', { EXPO_PUBLIC_SHOP_KEY: 'made-up-watch-key' });
+  assert.equal(await watchStep(first, await connect(first)), 'worked github-2');
+  const reviews: unknown[] = [];
+  for (const [login, at] of [['maya', '2026-12-04T00:00:00Z'], ['sam', '2026-12-05T00:00:00Z'], ['maya', '2026-12-06T00:00:00Z']]) {
+    reviews.push(review(login, at));
+    const d = using(fakeGitHub({ writers: ['maya'], prs: [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [...reviews] }] }));
+    d.config = { ...d.config, watch: { ...d.config.watch, reviewRounds: 9 } };
+    assert.equal(await watchStep(d, await connect(d)), 'reviewed github-2');
+  }
+  const given = (await t.deps.activity.read()).filter((e) => e.type === 'keys.checked').map((e) => e.given);
+  assert.deepEqual(given, [1, 1, 0, 0]);
 });
 
 /** Runs `watch` on a pretend clock, stopping at `sleeps` waits. Returns the tasks fixed before each wait. */

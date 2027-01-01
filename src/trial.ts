@@ -3,7 +3,7 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileActivity } from './activity.ts';
-import { isReady, keysRepo, notTried, readiness, readKeys, startedTrying, tried as triedWith, type JobKeys } from './app-keys.ts';
+import { isReady, keysRepo, keyTimes, notTried, readiness, readKeys, startedTrying, tried as triedWith, type JobKeys } from './app-keys.ts';
 import type { Config } from './config.ts';
 import { missingAppSettings } from './doctor.ts';
 import { firstLine, usefulEnd, type Exec } from './exec.ts';
@@ -143,13 +143,25 @@ export async function makeReady(o: { config: Config; exec: Exec; devices: Device
   return why ?? (isReady(repo) ? undefined : `the keys of ${repo} changed while it was opened here, so it has to open again`);
 }
 
+/** What a job's builds get, read by `get`. When a key changed while the job ran, the app has to open with it first. */
+export async function readyKeys(d: Parameters<typeof makeReady>[0], get: () => Promise<JobKeys | undefined>): Promise<JobKeys | undefined> {
+  for (;;) {
+    const keys = await get();
+    if (!keys || !hasKeys({ keys }) || isReady(keys.repo)) return keys;
+    const notReady = await makeReady({ ...d, locked: true, skipped: keys.skipped });
+    if (notReady) throw new Error(notReady);
+    // Told to go on without the one it needs: that is as ready as it gets.
+    if (!isReady(keys.repo)) return keys;
+  }
+}
+
 /** The same, telling how each device went. */
 export async function openWithKeys(o: { config: Config; exec: Exec; devices: DeviceProvider[]; repo: string; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean }): Promise<{ why?: string; tried?: Tried[] }> {
   const { repo } = o;
   const last = readiness(repo);
   if (last.state === 'trying') return { why: `another Gridbuild is opening ${repo} with its keys` };
   if (last.state === 'failed' && !o.now && Date.now() - Date.parse(last.at) < TRY_AGAIN_MS) return { why: `${repo} didn't open here with its keys: ${last.why}` };
-  const began = new Date().toISOString();
+  const withKeys = keyTimes(repo);
   const values = await readKeys(o.exec, repo);
   await startedTrying(repo);
   await o.activity?.log('app.opening', { repo, note: 'once with its keys, before its first job. This can take minutes' });
@@ -158,10 +170,10 @@ export async function openWithKeys(o: { config: Config; exec: Exec; devices: Dev
     const failed = all.find((t) => t.result === 'failed');
     if (failed) {
       const why = firstLine(failed.detail);
-      await triedWith(repo, began, why, all.find((t) => t.needs)?.needs);
+      await triedWith(repo, withKeys, why, all.find((t) => t.needs)?.needs);
       return { why: `${repo} didn't open here with its keys: ${why}`, tried: all };
     }
-    if (all.some((t) => t.result === 'opened')) { await triedWith(repo, began); await o.activity?.log('app.opened', { repo }); return { tried: all }; }
+    if (all.some((t) => t.result === 'opened')) { await triedWith(repo, withKeys); await o.activity?.log('app.opened', { repo }); return { tried: all }; }
     return { why: `${repo} couldn't be tried here with its keys: ${firstLine(all[0]?.detail ?? 'no proof.ios or proof.android in gridbuild.json')}`, tried: all };
   } finally { await notTried(repo); }
 }

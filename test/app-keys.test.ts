@@ -41,6 +41,8 @@ test('app keys: a settings file gives only the names asked for, and a problem wi
   assert.match(await rejected(readKeysFile('link.env', [STORE], dir)), /signing file/);
   writeFileSync(join(dir, 'short.env'), `${STORE}=abc12`);
   assert.doesNotMatch(await rejected(readKeysFile('short.env', [STORE], dir)), /abc12/);
+  writeFileSync(join(dir, 'padded.env'), `${STORE}="   abc1   "`);
+  assert.match(await rejected(readKeysFile('padded.env', [STORE], dir)), /too short/);
   assert.match(await rejected(readKeysFile('none.env', [STORE], dir)), /There is no file/);
   assert.match(await rejected(readKeysFile('.', [STORE], dir)), /can't be read/);
 });

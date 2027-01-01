@@ -154,8 +154,7 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   if (o.testName !== undefined && !config.test) throw new ConfigError('--test-name needs a "test" command in gridbuild.json.');
   const capped = monthCapMessage(config, await activity.read());
   if (capped) throw new ConfigError(capped);
-  // A change that gets no keys is checked also when they can't be read.
-  await hideSavedKeys(exec, config.repoDir).catch(() => {});
+  await hideSavedKeys(exec, config.repoDir);
   const started = new Date().toISOString();
   d = { ...d, agent: taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: { usd: 0, runs: 0, unknown: 0 }, next: 'run the check again' }).agent };
   const goOn = () => { if (d.signal?.aborted) throw new Error('Stopped.'); };

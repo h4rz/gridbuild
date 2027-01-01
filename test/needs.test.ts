@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { keepKeys, readiness, savedKeys, tried } from '../src/app-keys.ts';
+import { keepKeys, keyTimes, readiness, savedKeys, tried } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
 import { writeFleet } from '../src/fleet.ts';
@@ -119,9 +119,9 @@ test('needs you: paste, save, a live check, and a clear word when the key is wro
   await resumeJobs(t.d);
   assert.equal((await t.queue.list())[0].state, 'needs-key', 'not before the app was seen open with it');
 
-  await tried('octo/pocket-budget', new Date().toISOString(), 'it closed');
+  await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it closed');
   assert.match((await job()).wrong!, /didn't open with it: it closed/);
-  await tried('octo/pocket-budget', new Date().toISOString());
+  await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'));
   assert.equal(readiness('octo/pocket-budget').state, 'ready');
   await resumeJobs(t.d);
   await t.queue.claim('github-42');
@@ -160,7 +160,7 @@ test('needs you: going on without a key, and approving a plan, are left for the 
   await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
   await new Promise((r) => setTimeout(r, 5));
   await keepKeys(t.exec, 'octo/pocket-budget', { [KEY]: GOOD });
-  await tried('octo/pocket-budget', new Date().toISOString(), 'it closed');
+  await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it closed');
   await t.actions.skip({ id: (await t.list()).needs[0].id });
   assert.deepEqual(savedKeys('octo/pocket-budget'), []);
 });
