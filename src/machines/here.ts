@@ -61,7 +61,7 @@ export type Action = keyof Actions;
 /** Asks one machine. */
 export type Here = <A extends Action>(action: A, body: Actions[A][0], timeoutMs?: number) => Promise<Actions[A][1]>;
 
-const VERSION = 1;
+const VERSION = 2;
 /** Starts the reply's line: a shell's startup files may print lines of their own before it. */
 const MARK = 'gridbuild-here ';
 /** These need the Keychain or a screen. */

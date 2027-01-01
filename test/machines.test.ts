@@ -2,7 +2,7 @@
 // pretend ssh runs commands there, so keys, settings and the forced command are the real files and the real code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -226,12 +226,18 @@ test('machines: Gridbuild is installed where it is missing, and the app is tried
     assert.ok(existsSync(join(net.homes.studio, '.gridbuild/repos/octo/shop/gridbuild.json')));
     assert.match(said.join('\n'), /studio, Android: adb is not installed/);
     assert.deepEqual((await fleetOf(net, 'studio')).repos, ['octo/shop']);
+
+    // One that can't tell which keys its builds miss is never taken for one that misses none.
+    script(join(bin, 'gh'), 'echo "no access" >&2; exit 1');
+    rmSync(join(net.homes.studio, '.gridbuild/repos'), { recursive: true });
+    await addMachines({ ...options(net), repoDir, machines: ['me@studio'], answers: readMachineAnswers({ trust: [net.codes.studio], 'try-build': true }) });
+    assert.match(said.join('\n'), /studio: couldn't tell which keys your app's builds miss there: .*no access/);
   });
 });
 
 test('machines: a reply can\'t change the screen, and one that makes no sense is refused', async () => {
   const check = (extra: object) => ({ ...Object.fromEntries(['ios', 'android', 'memory', 'disk', 'github', 'claude', 'codex'].map((p) => [p, { state: 'ok', text: 'a\x1b[2Jb\r\nc' }])), ...extra });
-  const answer = (value: object) => overSsh(async () => ok(`gridbuild-here ${JSON.stringify({ v: 1, ok: true, value })}\n`))('check', {});
+  const answer = (value: object) => overSsh(async () => ok(`gridbuild-here ${JSON.stringify({ v: 2, ok: true, value })}\n`))('check', {});
   assert.equal((await answer(check({}))).ios.text, 'ab c');
   await assert.rejects(answer(check({ ios: { state: 'odd', text: 'x' } })), /makes no sense/);
   await assert.rejects(answer(check({ ios: undefined })), /makes no sense/);

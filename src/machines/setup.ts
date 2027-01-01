@@ -384,11 +384,12 @@ async function giveKeys(o: AddOptions, team: Member[]): Promise<string[]> {
   // Looking makes a copy of the repo on each machine, so only for an app that will be built there.
   if (!repo || o.answers.tryBuild === false && !o.answers.keysFile) return [];
   const named = o.machines.map((m) => parseMachine(m).name);
+  const left: string[] = [];
   const machines = (await Promise.all(team.map(async (m) => {
-    const missing = await m.here('missingKeys', { repo, config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000).catch(() => []);
+    const missing = await m.here('missingKeys', { repo, config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000).catch((err): string[] => { left.push(`${m.name}: couldn't tell which keys your app's builds miss there: ${why(err)}`); return []; });
     return { name: m.name, here: m.here, missing, bystander: m.ssh !== undefined && !named.includes(m.name) };
   }))).filter((m) => m.missing.length);
-  return sendAppKeys({ screen: o.screen, interactive: o.interactive, write: o.write, repo, machines, file: o.answers.keysFile, dir: process.cwd() });
+  return [...left, ...await sendAppKeys({ screen: o.screen, interactive: o.interactive, write: o.write, repo, machines, file: o.answers.keysFile, dir: process.cwd() })];
 }
 
 type Built = Map<string, Tried[]>;

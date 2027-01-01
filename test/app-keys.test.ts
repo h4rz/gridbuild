@@ -136,9 +136,9 @@ test('app keys: over SSH they go through standard input only, and no error bring
   assert.doesNotMatch([...left, ...t.said].join('\n'), /made-up/);
 
   // What the other machine itself replies: it may never have seen this value before.
-  const quoted = await answerHere(broken, 'takeKeys', `{"v":1,"body":{"keys":{"A":"unseen-one"}`);
+  const quoted = await answerHere(broken, 'takeKeys', `{"v":2,"body":{"keys":{"A":"unseen-one"}`);
   assert.doesNotMatch(quoted, /unseen/);
-  const ask = (body: object, here = broken) => answerHere(here, 'takeKeys', JSON.stringify({ v: 1, body }));
+  const ask = (body: object, here = broken) => answerHere(here, 'takeKeys', JSON.stringify({ v: 2, body }));
   assert.doesNotMatch(await ask({ repo: 'octo/shop', keys: { [STORE]: 'unseen-two' } }), /unseen/);
   for (const [repo, name, v] of [['../x', STORE, 'unseen-3'], ['octo/shop', 'PATH', 'unseen-4'], ['octo/shop', STORE, 'a\nunseen-5'], ['octo/shop', STORE, ACCOUNT]]) {
     const reply = await ask({ repo, keys: { [name]: v } });
@@ -160,7 +160,7 @@ test('app keys: on a Mac over SSH, they reach its login session through a pipe, 
       const dir = dirname(args[2]);
       assert.ok(statSync(join(dir, 'in')).isFIFO());
       // What launchd starts: it reads the pipe, and looks at what is in files meanwhile.
-      void run('/bin/sh', ['-c', `cat "$0/in" > /dev/null; cat "$0"/job.plist "$0"/out "$0"/err > "$0/seen" 2>/dev/null; cp "$0/seen" "${dir}.seen"; echo 'gridbuild-here {"v":1,"ok":true,"value":true}' > "$0/out"; echo 0 > "$0/code"`, dir]);
+      void run('/bin/sh', ['-c', `cat "$0/in" > /dev/null; cat "$0"/job.plist "$0"/out "$0"/err > "$0/seen" 2>/dev/null; cp "$0/seen" "${dir}.seen"; echo 'gridbuild-here {"v":2,"ok":true,"value":true}' > "$0/out"; echo 0 > "$0/code"`, dir]);
       onDisk = `${dir}.seen`;
     }
     return { code: 0, stdout: '', stderr: '', timedOut: false };
@@ -175,7 +175,7 @@ test('app keys: a machine names what its builds won\'t have, without a value', a
   const dir = await fixtureRepo({ 'gridbuild.json': JSON.stringify({ proof: { ios: { run: 'build' } } }), 'a.ts': `use(process.env.${STORE}, process.env.${MAPS});\n`, '.env': `${MAPS}=made-up-maps\n` });
   const here = thisMachine({ exec: gitAndFakes(), env: {} });
   assert.deepEqual(await here('missingKeys', { repo: 'octo/shop', config: null, dir }), [STORE]);
-  const odd = overSsh(async () => ({ code: 0, stdout: 'gridbuild-here {"v":1,"ok":true,"value":["PATH"]}\n', stderr: '', timedOut: false }));
+  const odd = overSsh(async () => ({ code: 0, stdout: 'gridbuild-here {"v":2,"ok":true,"value":["PATH"]}\n', stderr: '', timedOut: false }));
   assert.match(await rejected(odd('missingKeys', { repo: 'octo/shop', config: null })), /makes no sense/);
   assert.equal(existsSync(join(dir, 'keys')), false);
 });
