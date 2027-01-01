@@ -4,11 +4,12 @@
 import { firstLine, run, type Exec } from './exec.ts';
 import type { Source, Task } from './types.ts';
 
-const FIELDS = 'number,title,body,url,labels,comments';
+const FIELDS = 'number,title,body,url,labels,author,comments';
 /** The newest comments the AI engineer reads, each cut to a length that keeps the prompt small. */
 const MAX_COMMENTS = 30;
 const MAX_COMMENT_CHARS = 2_000;
-const WRITE_ROLES = new Set(['admin', 'maintain', 'write']);
+/** GitHub's own levels: it reports maintain, and custom roles that can write, as write. */
+const WRITE_LEVELS = new Set(['admin', 'write']);
 
 interface GhIssue {
   number: number;
@@ -16,8 +17,12 @@ interface GhIssue {
   body?: string;
   url?: string;
   labels?: { name: string }[];
+  author?: { login?: string };
   comments?: { author?: { login?: string }; body?: string; createdAt?: string }[];
 }
+
+/** Everyone who wrote part of an issue, blank and cut comments included. '' when GitHub doesn't say who. */
+const issueAuthors = (issue: Pick<GhIssue, 'author' | 'comments'>) => [...new Set([issue, ...(issue.comments ?? [])].map((x) => x.author?.login ?? ''))];
 
 export function issueToTask(issue: GhIssue): Task {
   const labels = (issue.labels ?? []).map((l) => l.name);
@@ -28,7 +33,7 @@ export function issueToTask(issue: GhIssue): Task {
   });
   const thread = comments.length ? `Comments, oldest first (a newer comment overrides older ones and the description):\n\n${comments.join('\n\n')}` : '';
   const body = [issue.body?.trim() ?? '', labels.length ? `Labels: ${labels.join(', ')}` : '', thread].filter(Boolean).join('\n\n');
-  return { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body, url: issue.url };
+  return { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body, url: issue.url, authors: issueAuthors(issue) };
 }
 
 /** "owner/repo" from a GitHub remote, including SSH host aliases such as `git@github.com-work:owner/repo.git`. */
@@ -58,10 +63,10 @@ export function steeringCheck(exec: Exec, repo: () => Promise<string>, allowedUs
     if (allowed.has(login.toLowerCase())) return true;
     const known = cache.get(login);
     if (known !== undefined) return known;
-    const r = await exec('gh', ['api', `repos/${await repo()}/collaborators/${encodeURIComponent(login)}/permission`, '--jq', '[.permission // "", .role_name // ""] | join(" ")'], { timeoutMs: 30_000 });
+    const r = await exec('gh', ['api', `repos/${await repo()}/collaborators/${encodeURIComponent(login)}/permission`, '--jq', '.permission'], { timeoutMs: 30_000 });
     // 404 means not a collaborator; other failures are not cached, so the next poll asks again.
     if (r.code !== 0 && !/HTTP 404/.test(r.stderr)) return false;
-    const ok = r.code === 0 && r.stdout.trim().split(/\s+/).some((role) => WRITE_ROLES.has(role));
+    const ok = r.code === 0 && WRITE_LEVELS.has(r.stdout.trim());
     cache.set(login, ok);
     return ok;
   };
@@ -165,6 +170,15 @@ export function githubSource(opts: { repoDir: string; repo?: string; allowedUser
       ];
       for (const c of candidates) if (c.login && (await canSteer(c.login))) return c.login;
       return undefined;
+    },
+    async onlyWriters(task) {
+      if (!task.authors) return false;
+      // Asked again too: the AI engineer can open the issue's link and read what was added since.
+      const now = JSON.parse(await gh(['issue', 'view', task.ref, '--json', 'author,comments', '--repo', await repoName()])) as GhIssue;
+      // Write access itself, asked now: approval.allowedUsers may approve plans, not teach every project.
+      const canWrite = steeringCheck(exec, repoName);
+      for (const login of new Set([...task.authors, ...issueAuthors(now)])) if (!(await canWrite(login))) return false;
+      return true;
     },
   };
 }

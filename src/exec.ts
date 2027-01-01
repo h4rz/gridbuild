@@ -12,6 +12,8 @@ export interface RunOptions {
   cleanEnv?: boolean;
   /** What asks this command to stop, at its timeout or on Ctrl-C. Defaults to SIGTERM. */
   stopSignal?: NodeJS.Signals;
+  /** Runs even while Gridbuild is stopping: for `atStop` only. */
+  whileStopping?: boolean;
 }
 
 export interface RunResult {
@@ -87,7 +89,7 @@ function collect() {
 }
 
 function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number | undefined) {
-  if (stopping) {
+  if (stopping && !opts.whileStopping) {
     const result = { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false };
     return { child: undefined, done: Promise.resolve(result), output: () => '' };
   }
@@ -108,7 +110,7 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     return { child: undefined, done: Promise.resolve(result), output: () => result.stderr };
   }
   const stopSignal = opts.stopSignal ?? 'SIGTERM';
-  live.set(child, stopSignal);
+  if (!opts.whileStopping) live.set(child, stopSignal);
   const done = new Promise<RunResult>((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
@@ -202,6 +204,19 @@ export function runDetached(cmd: string, args: string[], input: string, env: Rec
   }
 }
 
+const undos = new Set<() => Promise<void>>();
+
+/**
+ * For something that outlives this process unless it is undone, such as an open SSH connection. Returns what undoes
+ * it, once. On Ctrl-C `shutdown` does it and waits, so its commands need `whileStopping`.
+ */
+export function atStop(undo: () => Promise<void>): () => Promise<void> {
+  let done: Promise<void> | undefined;
+  const once = () => (done ??= undo().finally(() => { undos.delete(once); }));
+  undos.add(once);
+  return once;
+}
+
 /** Run a shell command line from gridbuild.json, such as the test or build command. */
 export function shell(exec: Exec, command: string, opts: RunOptions): Promise<RunResult> {
   return exec('/bin/sh', ['-c', command], opts);
@@ -209,7 +224,7 @@ export function shell(exec: Exec, command: string, opts: RunOptions): Promise<Ru
 
 /**
  * For Ctrl-C: start no new commands, ask every running command's process group to stop,
- * wait up to `graceMs` for the groups to exit, then SIGKILL whatever is left.
+ * wait up to `graceMs` for the groups to exit, then SIGKILL whatever is left, and undo what `atStop` holds.
  */
 export async function shutdown(graceMs = 10_000): Promise<void> {
   stopping = true;
@@ -223,6 +238,7 @@ export async function shutdown(graceMs = 10_000): Promise<void> {
   for (const pid of groups.filter(groupAlive)) {
     try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
   }
+  await Promise.allSettled([...undos].map((undo) => undo()));
 }
 
 /** Whoever calls while `fn` is still running waits for that same run. */

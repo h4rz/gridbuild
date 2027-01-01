@@ -39,7 +39,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
   try { lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
   let job: Job | undefined;
   try {
-    try { job = await startJob({ job: `\`gridbuild init\` in ${config.repoDir}`, config, devices, exec: o.exec }); } catch (err) { return none((err as Error).message); }
+    try { job = await startJob({ job: `a trial build in ${config.repoDir}`, config, devices, exec: o.exec }); } catch (err) { return none((err as Error).message); }
     await mkdir(outDir, { recursive: true });
     try {
       const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);

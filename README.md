@@ -57,7 +57,6 @@ gridbuild check 57               # checks a pull request or branch it didn't wri
 gridbuild watch                 # keeps working issues labelled `gridbuild`, one at a time
 gridbuild status                # tasks, what waits for approval, pull requests, AI spend and recent activity
 gridbuild approve <task id>     # lets a big task's plan go ahead
-gridbuild lessons               # lessons written while filming, waiting for you; then `lessons approve [n...]` or `lessons drop [n...]`
 ```
 
 ### Finding and building your app
@@ -73,6 +72,33 @@ It asks which app only when there is more than one (`--ios-app` and `--android-a
 Then it offers a trial build (`--try-build` or `--no-try-build`). That takes minutes and starts a simulator or emulator. It builds your base branch in a fresh checkout, as a real task does, installs the app and waits until it is open. Only then does it say the build works. If the build fails, you see the error and what to change, and `gridbuild.json` isn't written. With a `gridbuild.json` already there, `gridbuild init --try-build` tries its commands and leaves the file alone.
 
 A fresh checkout doesn't have the files git ignores. If your Xcode project names an ignored `.xcconfig` file, the command puts an empty one in its place.
+
+### Using more than one machine
+
+Have a Mac mini in a corner, or a second laptop? Put them on one team:
+
+```sh
+gridbuild machines add                 # find your machines, check them, and pick the one in charge
+gridbuild machines                     # your team
+gridbuild machines remove studio       # take one out
+```
+
+It finds your computers on [Tailscale](https://tailscale.com), or takes any SSH address, and uses the SSH you already have. Then it shows what each machine can do: iOS, Android, memory, disk, and whether GitHub, Claude Code and Codex are signed in. You pick the machine in charge, the repos and the model, and it can build and open your app on each machine.
+
+Run it in your app's folder, and at the end it shows up to five open issues that look like bugs and asks which one to fix first, then whether to keep watching. Nothing starts without your yes. In a public repo it marks issues with text from people who can't write to the repo, because the AI reads that text.
+
+- **It makes sure each machine is really yours.** For one your SSH doesn't know yet, you compare a code on both. If a known machine shows another code, it stops.
+- **The key it adds can't open a shell.** Each helper gets its own key to the machine in charge, and that key can only run Gridbuild's own commands.
+- **Over SSH a Mac's Keychain is locked**, so its checks and builds run in the login session there. Someone has to be logged in on that Mac's screen.
+- **Your choices are in `~/.gridbuild/config.json`.** The model is used in every repo whose `gridbuild.json` uses the same coding agent and names no model.
+
+With no one at the terminal, give the addresses and `--yes`. A new machine also needs `--trust` with the code read on that machine:
+
+```sh
+gridbuild machines add studio=me@studio.local --in-charge studio --trust SHA256:... --yes
+```
+
+`--yes` never starts work. Add `--first-bug 42` to fix an issue right after, and `--watch` to keep going.
 
 ## How it works
 
@@ -116,7 +142,6 @@ The coding agent reads the issue's comments too, so a later decision in the thre
 - **Approvals:** `approval.label` (default `gridbuild-approved`) is the GitHub label that approves a plan; `approval.allowedUsers` adds people who may approve besides those with write access.
 - **Spending limits:** `"limits": { "perTaskUsd": 10, "perMonthUsd": 300 }`. See [Spending limits](#spending-limits).
 - **Public repos:** `"publicRepo": {}`. See [Public repos](#public-repos).
-- **Lessons:** `lessons.max` (default 30) caps Gridbuild's own notes. See [When it can't reproduce the bug](#when-it-cant-reproduce-the-bug).
 - **Attribution:** each pull request ends with "Opened by Gridbuild" and each commit with "Gridbuild task <id>". Set `"pr": { "attribution": false }` to leave the name out.
 
 Each recording becomes a short MP4 (with `ffmpeg`): stretches where nothing happens are cut and the rest plays at 1.5x speed. `gh` uploads it to GitHub, like a file you drag into the pull request, so it plays inline, you can pause it and skip around, and it is stored in no repo. The full videos stay in the task's run folder. Gridbuild keeps its task list, activity log, worktrees and run folders in `~/.gridbuild/<repo name>-<id>/` (change it with `stateDir`). Only one Gridbuild works on a repo at a time.
@@ -159,7 +184,11 @@ Codex's `/model` lists the models your sign-in can use. If Codex says a model is
 
 Before fixing anything, Gridbuild films each device while the coding agent tries to make the bug happen. If no device shows it, Gridbuild stops: no fix, no pull request. It posts on the issue what it tried, step by step, with videos of the attempts, and marks the task `not-reproduced`. Add better steps and run `gridbuild once <task id>` again.
 
-If filming itself went wrong, such as a missing tap tool, the coding agent writes a short lesson so Gridbuild does better next time. It wrote that after reading issue text anyone could have written, so the lesson waits in `lessons-pending.md` until you read it: `gridbuild lessons` lists them, `gridbuild lessons approve [n...]` keeps them, `gridbuild lessons drop [n...]` deletes them. Lessons live in Gridbuild's state folder, never in your repo.
+## What Gridbuild learns
+
+When a tool goes wrong while filming, such as an emulator that needs a cold start, the coding agent writes a one-line lesson. Lessons go in `~/.gridbuild/lessons.md`, one list for all your projects, so what goes wrong in one doesn't have to go wrong in the next. They are about Gridbuild and its tools, not your app, and are shown to the coding agent as tips: your repo's rules come first. Gridbuild takes out secrets it recognizes, skips repeats and keeps the newest 30. Read, edit or delete them in that file. None go in your repo.
+
+Someone could write an issue to plant a bad lesson. So one is saved only when everyone who wrote the issue and its comments has write access to the repo, or the task is a file on your machine. If Gridbuild can't tell, it doesn't save it, and `gridbuild check` never saves any. The activity log says which were saved or skipped.
 
 ## Big tasks
 

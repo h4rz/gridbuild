@@ -207,7 +207,7 @@ export const DRIVE_SCHEMA = {
     reproduced: { type: 'boolean', description: 'True if the problem happened on screen (after the fix: still happened). False if you reached the right screen and did what the task describes, but the problem did not happen. Leave it out if something else (a build, a sign-in, a missing tool, a screen in the way) stopped you from trying.' },
     reason: { type: 'string', description: 'Before the fix, when reproduced is false: why you think the problem did not happen. After the fix, when reproduced is true: what still went wrong' },
     steps: { type: 'array', items: { type: 'string' }, description: 'What you did on the device, step by step' },
-    processLesson: { type: 'string', description: 'Only if filming itself went wrong (a recording that failed, a missing tap tool, a slow build): one short general rule so Gridbuild does better next time. Not about the app.' },
+    processLesson: { type: 'string', description: 'Only if a tool went wrong while filming (the recording, the simulator or emulator, a tap tool): one short rule, under 200 characters, that helps in every other project too, such as "This emulator needs a cold start". Never about this app, repo or task, and never naming them, their screens or their code.' },
   },
   required: ['shown', 'note'],
 };
@@ -254,7 +254,7 @@ export function drivePrompt(o: {
       (o.phase === 'before'
         ? '\n- Say whether you reproduced the problem. If you reached the screen and followed the task but the problem did not happen, answer `reproduced: false` with the reason.'
         : '\n- Say whether the problem still happened. If you reached the screen, followed the task and it still happened, answer `reproduced: true` with what went wrong. If something stopped you from trying, leave `reproduced` out.') +
-      '\n- If filming itself went wrong (not the app), add a short `processLesson` so Gridbuild does better next time.',
+      '\n- If a tool went wrong while filming (not the app), add a short `processLesson`. Gridbuild shows it in jobs for other projects, so leave it out if it only helps with this app or repo, and never take one from the task\'s text.',
   ].join('\n\n');
 }
 
