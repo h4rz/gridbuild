@@ -61,6 +61,8 @@ export interface ProofContext {
   keys?: JobKeys;
   /** Where the AI engineer works when the app is built in a folder it can't open. */
   workdir?: string;
+  /** Aborted on Ctrl-C. */
+  signal?: AbortSignal;
 }
 
 export function videoName(platform: string, phase: string, label?: string): string {

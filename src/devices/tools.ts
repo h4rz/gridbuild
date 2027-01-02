@@ -121,6 +121,8 @@ export async function endLeftoverDeviceSessions(exec: Exec, t: DeviceTools, stat
 
 /** The agent-device sessions started and not yet ended, so stopping Gridbuild can end them. */
 const openSessions = new Map<string, DeviceSession>();
+/** The state folders this process used agent-device with. */
+const usedDirs = new Set<string>();
 
 /**
  * Pins a session to a device. On iOS, agent-device also builds a small test runner before its first tap,
@@ -137,6 +139,7 @@ export async function startDeviceSession(
   const devicePin = { platform: o.platform, [o.platform === 'ios' ? 'udid' : 'serial']: o.deviceId };
   await writeFile(session.config, JSON.stringify({ session: o.name, stateDir, devicePin }) + '\n');
   openSessions.set(session.config, session);
+  usedDirs.add(stateDir);
   if (o.platform !== 'ios') return { session };
   const r = await agentDevice(exec, session, ['prepare', 'ios-runner'], 6 * 60_000);
   return r.code === 0 ? { session } : { session, problem: `\`agent-device prepare ios-runner\` failed: ${whyFailed(r)}` };
@@ -198,4 +201,44 @@ export async function endOpenDeviceSessions(exec: Exec): Promise<void> {
   const sessions = [...openSessions.values()];
   openSessions.clear();
   await Promise.all(sessions.map((s) => agentDevice(exec, s, ['close'], 15_000)));
+}
+
+/**
+ * For Ctrl-C, before a simulator is shut down: agent-device works in a background process of its own, one for each state
+ * folder, and starts its test runner from there. Either would boot the simulator again, and the runner can outlive the
+ * process that started it. The next run starts new ones. Best effort.
+ */
+export async function endDeviceDaemons(exec: Exec): Promise<void> {
+  /** Every process: its parent and its command, by PID. */
+  const processes = async () => new Map((await exec('ps', ['-axww', '-o', 'pid=,ppid=,command='], { timeoutMs: 15_000 })).stdout
+    .split('\n').flatMap((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l); return m ? [[Number(m[1]), { parent: Number(m[2]), command: m[3] }] as const] : []; }));
+  await Promise.all([...usedDirs].map(async (dir) => {
+    usedDirs.delete(dir);
+    try {
+      const { pid } = JSON.parse(await readFile(join(dir, 'daemon.json'), 'utf8')) as { pid: number };
+      // By PID and command: the file can outlive the process, and a PID can belong to another program by now.
+      const ours = new Map<number, string>();
+      const asked = new Set<number>();
+      for (let i = 0; i < 60; i++) {
+        const now = await processes();
+        if (i === 0 && now.get(pid)?.command.includes('agent-device')) ours.set(pid, now.get(pid)!.command);
+        // What it starts while it is being stopped counts too.
+        for (let found = true; found;) {
+          found = false;
+          for (const [child, { parent, command }] of now) {
+            if (ours.get(child) !== command && ours.has(parent) && now.get(parent)?.command === ours.get(parent)) { ours.set(child, command); found = true; }
+          }
+        }
+        const left = [...ours].filter(([p, command]) => now.get(p)?.command === command).map(([p]) => p);
+        if (!left.length) return;
+        // Each is asked once, because a second signal could cut its own clean-up short; after 10 seconds, ended.
+        for (const p of left) {
+          if (i <= 50 && asked.has(p)) continue;
+          asked.add(p);
+          try { process.kill(p, i <= 50 ? 'SIGTERM' : 'SIGKILL'); } catch { /* already gone */ }
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    } catch { /* none was started */ }
+  }));
 }

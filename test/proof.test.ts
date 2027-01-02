@@ -135,6 +135,16 @@ test('device checks: a device without a proof command or with a problem is NOT C
   assert.deepEqual(deviceChecks(config, undefined, 'darwin').map((x) => [x.name, x.platform]), [['Dark', 'ios'], ['Tablet', 'android']]);
 });
 
+test('device checks: on Ctrl-C the device is left for the clean-up, which shuts it down once nothing can start it again', async () => {
+  const { d } = await deps({ proof: { ios: { run: 'true' } } });
+  const stop = new AbortController();
+  const ipad = withRelease(fakeDevice('ios'), 'iPad');
+  const prepare = ipad.prepare;
+  ipad.prepare = async () => { stop.abort(); return prepare(); };
+  await checkDevices({ ...d, signal: stop.signal }, { task: { id: 't', source: 'file', ref: 't', title: 'T', body: '' }, worktree: d.config.repoDir, outDir: join(d.config.stateDir, 'proof'), devices: [ipad] }).catch(() => {});
+  assert.deepEqual(ipad.released, []);
+});
+
 const SIMS = JSON.stringify({
   devices: {
     'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [{ udid: 'NEW', name: 'iPhone SE', state: 'Booted', isAvailable: true }],

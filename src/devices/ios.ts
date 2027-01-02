@@ -3,7 +3,7 @@
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { firstLine, oneRun, run, start, type Exec, type RunResult, type Start } from '../exec.ts';
+import { firstLine, oneRun, run, start, type Exec, type RunOptions, type RunResult, type Start } from '../exec.ts';
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
 import type { DeviceProvider } from '../types.ts';
 
@@ -87,8 +87,8 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
     return firstLine(r.stdout);
   }
 
-  async function simctl(args: string[], timeoutMs: number, whileStopping = false): Promise<void> {
-    const r = await exec('xcrun', ['simctl', ...args], { timeoutMs, whileStopping });
+  async function simctl(args: string[], timeoutMs: number, onStop: Pick<RunOptions, 'whileStopping' | 'letFinish'> = {}): Promise<void> {
+    const r = await exec('xcrun', ['simctl', ...args], { timeoutMs, ...onStop });
     if (r.code !== 0) throw new Error(`\`xcrun simctl ${args[0]}\` failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr)}`);
   }
 
@@ -119,9 +119,10 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       const mine = changed.get(device.udid) ?? { ui: [] };
       changed.set(device.udid, mine);
       if (device.state !== 'Booted') {
-        const boot = simctl(['boot', device.udid], 120_000);
+        // Cut short, it fails while the simulator still boots, so Ctrl-C waits for its answer.
+        const boot = simctl(['boot', device.udid], 120_000, { letFinish: true });
         // Noted before it is done: Ctrl-C can come first, and the wait for it to be ready can fail.
-        mine.booted = boot.then(() => true, () => false);
+        mine.booted = boot.then(() => true, (err: Error) => err.message.includes('(timed out)'));
         await boot;
         await simctl(['bootstatus', device.udid, '-b'], 300_000);
       }
@@ -149,7 +150,7 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
         for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', udid, setting, was], { timeoutMs: 30_000, whileStopping: true });
         // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
         if (!(await c.booted)) continue;
-        const shutdown = () => simctl(['shutdown', udid], 60_000, true).catch((err: Error) => {
+        const shutdown = () => simctl(['shutdown', udid], 60_000, { whileStopping: true }).catch((err: Error) => {
           if (!/current state: Shutdown/.test(err.message)) throw err;
         });
         await shutdown().catch(shutdown).catch((err: Error) => { failed = err; });

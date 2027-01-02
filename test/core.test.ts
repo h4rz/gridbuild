@@ -66,6 +66,27 @@ test('exec: on Ctrl-C a simulator whose turn comes after the clean-up is not boo
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['list']);
 });
 
+test('exec: on Ctrl-C a simulator that is booting is not cut short, so it is shut down again', async () => {
+  const dir = tempDir();
+  const log = join(dir, 'log.txt');
+  writeFileSync(join(dir, 'xcrun'), `#!/bin/sh\n[ "$2" = boot ] && { echo "boot asked" >> ${log}; sleep 1; }\necho "$2" >> ${log}\necho '${JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [{ udid: 'AAA', name: 'iPhone 17', state: 'Shutdown' }] } })}'\n`, { mode: 0o755 });
+  const at = (file: string) => JSON.stringify(new URL(`../src/${file}`, import.meta.url).href);
+  const script = `
+    import { readFileSync } from 'node:fs';
+    import { shutdown, startNothingNew } from ${at('exec.ts')};
+    import { iosSimulator } from ${at('devices/ios.ts')};
+    const ios = iosSimulator({ platform: 'darwin' });
+    const preparing = ios.prepare().catch(() => {});
+    while (true) { try { if (readFileSync('${log}', 'utf8').includes('boot asked')) break; } catch {} await new Promise((r) => setTimeout(r, 20)); }
+    startNothingNew();
+    await shutdown();
+    await ios.release();
+    await preparing;`;
+  const r = await run(process.execPath, ['--input-type=module', '-e', script], { timeoutMs: 40_000, env: { PATH: `${dir}:${process.env.PATH}` } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['list', 'boot asked', 'boot', 'shutdown']);
+});
+
 const gone = async (pid: number) => {
   for (let i = 0; i < 40; i++) {
     try { process.kill(pid, 0); } catch { return true; }
