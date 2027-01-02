@@ -335,6 +335,46 @@ test('needs you: the commands on the page say which project\'s folder they are f
   }
 });
 
+test('needs you: where `watch` runs, a dry run or a task file goes on once you stop it', async () => {
+  const t = await project();
+  await t.queue.add({ id: 'file-blank', source: 'file', ref: '/blank.md', title: 'x', body: '' });
+  await t.queue.keySettled('github-42', false);
+  for (const [id, dry] of [['github-42', true], ['file-blank', false]] as const) {
+    await t.queue.claim(id, dry);
+    await t.queue.awaitKey(id, { repo: 'octo/pocket-budget', repoDir: '/app', name: KEY, why: 'x', wrong: false });
+  }
+  // The page `watch` itself serves.
+  for (const f of ['gridbuild.lock', 'watch.pid']) writeFileSync(join(t.stateDir, f), `${process.pid}\n`);
+  for (const n of (await t.list()).needs.filter((x) => x.key)) {
+    const { next } = (await t.actions.skip({ id: n.id })) as { next: string };
+    assert.match(next, n.at!.task === 'file-blank' ? /once file-blank`, after you stop the `gridbuild watch`/ : /once 42 --dry-run`, after you stop the `gridbuild watch`/);
+  }
+});
+
+test('needs you: a job that waited for the same key can still be followed once both go on', async () => {
+  const t = await project();
+  await t.queue.add({ id: 'github-43', source: 'github', ref: '43', title: 'x', body: '' });
+  await t.queue.claim('github-43');
+  await t.queue.awaitKey('github-43', { repo: 'octo/pocket-budget', repoDir: '/app', name: KEY, why: 'x', wrong: false });
+  const { needs } = await t.list();
+  const id = (task: string) => needs.find((n) => n.at?.task === task)!.id;
+  await new Promise((r) => setTimeout(r, 5));
+  await t.actions.save({ id: id('github-42'), value: GOOD });
+  await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'));
+  await resumeJobs(t.d);
+  assert.match(((await t.actions.job({ id: id('github-43') })) as { job: string }).job, /Job 43 is next/);
+  await assert.rejects(async () => t.actions.skip({ id: id('github-43') }), /settled already/);
+});
+
+test('needs you: two apps with the same short name are told apart', async () => {
+  const t = await project();
+  const other = defaultStateDir('github.com/work/pocket-budget');
+  await fileQueue(other).add({ id: 'github-42', source: 'github', ref: '42', title: 'x', body: '' });
+  await fileQueue(other).awaitKey('github-42', { repo: 'work/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
+  const keys = (await t.list()).needs.filter((n) => n.key);
+  assert.deepEqual([keys.map((n) => n.where), keys.map((n) => n.at!.repo).sort()], [['Pocket Budget', 'Pocket Budget'], ['octo/pocket-budget', 'work/pocket-budget']]);
+});
+
 test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {
   const t = await project();
   const needs = await jobNeeds(t.stateDir);

@@ -37,6 +37,8 @@ const text = (err: unknown) => hideKeys(plain(err instanceof Error ? err.message
 export function needsActions(o: NeedsOptions): Actions {
   /** Keys saved on this page, so it can show how each goes after the job has left the list. */
   const saved = new Map<string, { need: Need; others: Map<string, Step[]>; trying: boolean }>();
+  /** Jobs the page has shown, for the same reason: a key saved for one job may be what another waited for. */
+  const listed = new Map<string, Need>();
   let signIns: { at: number; needs: Promise<Need[]> } | undefined;
 
   const all = async (): Promise<Need[]> => {
@@ -89,11 +91,12 @@ export function needsActions(o: NeedsOptions): Actions {
     // The page shows every project's jobs, and these commands work on the one they are run in.
     const there = folder ? ` Run it in ${folder}.` : '';
     const again = `gridbuild once ${item.task.source === 'github' ? item.task.ref : task}`;
-    if (item.dryRun) return `It was a dry run, so go on with \`${again} --dry-run\`.${there}`;
     // `watch` goes on with issues only.
-    const issue = item.task.source === 'github';
+    const issue = item.task.source === 'github' && !item.dryRun;
+    const first = watched(stateDir) ? ', after you stop the `gridbuild watch` that runs now' : busy(stateDir) ? ', once the Gridbuild that runs now has stopped' : '';
+    if (item.dryRun) return `It was a dry run, so go on with \`${again} --dry-run\`${first}.${there}`;
     if (issue && watched(stateDir)) return undefined;
-    if (busy(stateDir)) return `Go on with \`${again}\`, once the Gridbuild that runs now has stopped.${there}`;
+    if (first) return `Go on with \`${again}\`${first}.${there}`;
     return issue ? `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.${there}` : `Go on with \`${again}\`.${there}`;
   };
   const soon = <T>(p: Promise<T>, otherwise: T) => Promise.race([p, new Promise<T>((done) => { setTimeout(() => done(otherwise), 1500).unref(); })]);
@@ -108,7 +111,7 @@ export function needsActions(o: NeedsOptions): Actions {
       // This project's own is looked at live.
       const noted = (await Promise.all(projectFolders().filter((f) => !o.config || f !== resolve(o.config.stateDir)).map(notedSignIn))).flatMap((s) => (s ? [signInNeed(self, s)] : []));
       const goesTo: Record<string, string[]> = {};
-      for (const n of jobs) if (n.key) { const t = await others(n.key.repo); goesTo[n.id] = [t.self, ...t.machines.map((m) => m.name)]; }
+      for (const n of jobs) if (n.key) { listed.set(n.id, n); const t = await others(n.key.repo); goesTo[n.id] = [t.self, ...t.machines.map((m) => m.name)]; }
       // The other machines take a while: they show up at the next look.
       const ended = [...await soon(signIns.needs, []), ...noted];
       return { needs: [...jobs, ...ended.filter((n, i) => ended.findIndex((x) => x.id === n.id) === i)], running, goesTo };
@@ -159,7 +162,7 @@ export function needsActions(o: NeedsOptions): Actions {
 
     async job({ id }) {
       const known = typeof id === 'string' ? saved.get(id) : undefined;
-      const need = known?.need ?? await find(id, 'key');
+      const need = known?.need ?? (await all()).find((n) => n.id === id && n.kind === 'key') ?? listed.get(String(id)) ?? await find(id, 'key');
       const { stateDir, task, since } = need.at!;
       const k = need.key!;
       const item = (await fileQueue(stateDir).list()).find((i) => i.task.id === task);

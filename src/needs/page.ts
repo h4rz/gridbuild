@@ -62,7 +62,8 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
     const r = await ask('list');
     const open = { key: 'Add key', plan: 'Read plan', 'sign-in': 'See how' };
     const what = (n) => n.kind === 'key' ? (n.key.saved ? 'Checking a key' : n.key.wrong ? 'A key didn\\'t work' : 'Add a key') : n.kind === 'plan' ? 'Approve a plan' : n.title;
-    const about = (n) => n.kind === 'key' ? n.job + ', ' + n.where : n.kind === 'plan' ? n.job + ', about ' + n.plan.lines + ' lines' : 'On ' + n.where;
+    const app = (n) => r.needs.some((x) => x.at && x.where === n.where && x.at.repo !== n.at.repo) ? n.at.repo : n.where;
+    const about = (n) => n.kind === 'key' ? n.job + ', ' + app(n) : n.kind === 'plan' ? n.job + ', ' + app(n) + ', about ' + n.plan.lines + ' lines' : 'On ' + n.where;
     const jobs = r.running === 1 ? '1 other job is' : r.running + ' other jobs are';
     show(r.needs.length ? 'Gridbuild needs you' : 'Nothing needs you now',
       r.needs.map((n) => h('button', { type: 'button', class: 'row', onclick: () => openNeed(n, r.goesTo) }, h('b', {}, what(n)), h('span', { class: 'dim' }, about(n)), h('i', {}, n.kind === 'key' && n.key.saved ? 'See how it goes' : open[n.kind]))),
@@ -93,12 +94,12 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
     } }, where, h('p', { class: 'dim' }, 'Use a test key. The app\\'s code can read it.'), field, said, save, go('Skip this', () => skip(n, goesTo), 'side'));
   };
   const key = (n, goesTo) => {
-    show(n.where + ' needs a key', h('code', {}, n.key.name), h('p', { class: 'dim' }, n.key.why + ' ' + n.job + ' waits for it.'), form(n, goesTo, 'Save and check'));
+    show(n.where + ' needs a key', h('code', {}, n.key.name), h('p', { class: 'dim' }, n.key.why + ' ' + n.job + ' in ' + n.key.repo + ' waits for it.'), form(n, goesTo, 'Save and check'));
     main.querySelector('input[type=password]').focus();
   };
   const wrong = (n, goesTo, why) => {
     show('That key didn\\'t work', h('code', {}, n.key.name), h('p', {}, h('span', { class: 'no', 'aria-hidden': 'true' }, '✕ '), why),
-      h('p', { class: 'dim' }, 'Check that you copied the whole key, and that it belongs to this app.'), form(n, goesTo, 'Try again'));
+      h('p', { class: 'dim' }, 'Check that you copied the whole key, and that it belongs to ' + n.key.repo + '.'), form(n, goesTo, 'Try again'));
     main.querySelector('input[type=password]').focus();
   };
   // Nothing else says so once it has left the list.
@@ -110,7 +111,7 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
       end(go('Continue without it', (e) => { e.target.disabled = true; quiet(ask('skip', { id: n.id }).then((r) => settled(n, r))); }), go('Add the key instead', () => key(n, goesTo), 'side'))).focus();
   };
   const plan = (n) => {
-    show('Plan for ' + n.job, h('p', { class: 'dim' }, n.where + ', about ' + n.plan.lines + ' lines changed'), h('pre', { class: 'box', tabindex: '0' }, n.plan.text || 'The plan is on the issue.'),
+    show('Plan for ' + n.job, h('p', { class: 'dim' }, n.at.repo + ', about ' + n.plan.lines + ' lines changed'), h('pre', { class: 'box', tabindex: '0' }, n.plan.text || 'The plan is on the issue.'),
       end(go('Approve', (e) => { e.target.disabled = true; quiet(ask('approve', { id: n.id }).then((r) => settled(n, r))); }), back())).focus();
   };
   const live = (n, goesTo) => {

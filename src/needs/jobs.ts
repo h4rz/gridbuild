@@ -27,7 +27,7 @@ export interface Need {
   plan?: { lines: number; text: string };
   signIn?: { name: string; command: string };
   /** Where its task is kept. */
-  at?: { stateDir: string; task: string; since: string; /** The project's folder, where its commands are run. */ folder?: string };
+  at?: { stateDir: string; task: string; since: string; /** The whole name: two apps may both be called "mobile". */ repo: string; /** The project's folder, where its commands are run. */ folder?: string };
 }
 
 /** "Job 42" for an issue, and the file's name for a task file. Never a title: it may say what the app is about. */
@@ -47,7 +47,8 @@ export async function stateFolders(own?: string): Promise<string[]> {
 export async function jobNeeds(stateDir: string): Promise<Need[]> {
   const needs: Need[] = [];
   for (const item of await fileQueue(stateDir).list()) {
-    const at = { stateDir, task: item.task.id, since: item.waitingSince ?? '', folder: item.needsKey?.repoDir ?? projectFolder(stateDir) };
+    const repo = item.needsKey?.repo ?? /github\.com\/([^/]+\/[^/]+)\//.exec(item.task.url ?? '')?.[1] ?? basename(stateDir).replace(/-[0-9a-f]{8}$/, '');
+    const at = { stateDir, repo, task: item.task.id, since: item.waitingSince ?? '', folder: item.needsKey?.repoDir ?? projectFolder(stateDir) };
     const id = `${basename(stateDir)}/${item.task.id}/${at.since}`;
     const job = jobName(item);
     if (item.state === 'needs-key' && item.needsKey) {
@@ -58,8 +59,7 @@ export async function jobNeeds(stateDir: string): Promise<Need[]> {
     } else if (isWaiting(item)) {
       if (await readState(join(stateDir, 'approvals', `${encodeURIComponent(item.task.id)}.json`)).catch(() => undefined)) continue;
       const progress = (await readState(join(stateDir, 'runs', item.task.id, 'progress.json')).catch(() => undefined)) as { plan?: { plan?: string; estimatedLines?: number } } | undefined;
-      const repo = /github\.com\/([^/]+\/[^/]+)\//.exec(item.task.url ?? '')?.[1];
-      needs.push({ id, kind: 'plan', job, where: appName(repo ?? basename(stateDir).replace(/-[0-9a-f]{8}$/, '')), title: `${job} has a plan to approve`, at, plan: { lines: progress?.plan?.estimatedLines ?? 0, text: hideKeys(progress?.plan?.plan ?? '') } });
+      needs.push({ id, kind: 'plan', job, where: appName(repo), title: `${job} has a plan to approve`, at, plan: { lines: progress?.plan?.estimatedLines ?? 0, text: hideKeys(progress?.plan?.plan ?? '') } });
     }
   }
   return needs;
