@@ -23,7 +23,7 @@ const spec = (title: string, body: string) => `import assert from 'node:assert/s
 const GOOD_TEST = { 'test/greeting.test.js': spec('says Hello', "assert.equal(app.greeting('Sam'), 'Hello, Sam!')") };
 
 /** An app on "GitHub" (a local origin) with pull request 7, and a clone of it to run the check in. */
-async function setup(change: Record<string, string>, o: { npmFails?: string; fork?: boolean; config?: object; drive?: (job: AgentJob) => Partial<AgentResult>; run?: string; base?: Record<string, string> } = {}) {
+async function setup(change: Record<string, string>, o: { npmFails?: string; fork?: boolean; access?: string; config?: object; drive?: (job: AgentJob) => Partial<AgentResult>; run?: string; base?: Record<string, string> } = {}) {
   const origin = await fixtureRepo({ 'package.json': '{ "type": "module" }\n', '.gitignore': 'node_modules/\n', 'src/greeting.js': OLD, ...o.base });
   const before = await gitIn(origin, 'rev-parse', 'HEAD');
   await gitIn(origin, 'checkout', '-q', '-b', 'fix-greeting');
@@ -42,10 +42,11 @@ async function setup(change: Record<string, string>, o: { npmFails?: string; for
   const repo = join(tempDir(), 'app');
   await run('git', ['clone', '-q', origin, repo]);
   const state = tempDir('gridbuild-state-');
-  const pr = { number: 7, title: 'Spell the greeting right', body: 'It said "Helo".', url: 'https://github.com/o/app/pull/7', headRefName: 'fix-greeting', headRefOid: after, baseRefName: 'main', baseRefOid: main, isCrossRepository: !!o.fork };
+  const pr = { number: 7, title: 'Spell the greeting right', body: 'It said "Helo".', url: 'https://github.com/o/app/pull/7', headRefName: 'fix-greeting', headRefOid: after, baseRefName: 'main', baseRefOid: main, isCrossRepository: !!o.fork, author: { login: 'sam' } };
   const installed: string[] = [];
   const exec = gitAndFakes((cmd, args, opts) => {
     if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify(pr) };
+    if (cmd === 'gh' && args[1]?.includes('/collaborators/sam/')) return { stdout: o.access ?? 'write' };
     if (cmd === 'npm') {
       installed.push(readFileSync(join(opts.cwd!, 'package-lock.json'), 'utf8').trim());
       if (o.npmFails === installed.at(-1)) return { code: 1 };
@@ -177,6 +178,13 @@ test('check: code from a fork needs --allow-fork, before any of it is fetched', 
   await gitIn(t.repo, 'config', 'branch.theirs.remote', 'origin');
   await gitIn(t.repo, 'config', 'branch.theirs.merge', 'refs/pull/7/head');
   await assert.rejects(t.check({}, 'theirs'), /comes from a fork/);
+});
+
+test('check: keys are only for a pull request by someone who can still write to the repo', async () => {
+  for (const [access, may] of [['write', true], ['read', false]] as const) {
+    const t = await setup({ 'src/greeting.js': NEW }, { access });
+    assert.equal(await (await findTarget(t.exec, t.deps.config, '7')).mayUseKeys(), may, access);
+  }
 });
 
 test('check: a branch, here or on origin, and what can not be checked', async () => {

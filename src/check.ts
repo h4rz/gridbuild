@@ -8,7 +8,7 @@ import { hideSavedKeys, jobKeys } from './app-keys.ts';
 import { ConfigError, type Config } from './config.ts';
 import { missingAppSettings } from './doctor.ts';
 import { firstLine, type Exec } from './exec.ts';
-import { resolveRepo } from './github.ts';
+import { resolveRepo, steeringCheck } from './github.ts';
 import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
 import { fixChecks, slug, type CheckState } from './proof/checks.ts';
@@ -63,8 +63,8 @@ export interface Target {
   after: string;
   task: Task;
   pullRequest?: { number: number; url: string; title: string };
-  /** It is on a branch of the repo itself, so someone with write access put it there. Only then its builds get the app's keys. */
-  pushed?: boolean;
+  /** Whether its builds may get the app's keys: it is on a branch of the repo itself, and whoever opened the pull request has write access now. */
+  mayUseKeys: () => Promise<boolean>;
 }
 
 const TEST_FILE = /(^|\/)(tests?|__(tests|mocks|snapshots|fixtures)__|\w*Tests?)\/|(^|\/)test(-[^/]*)?\.\w+$|[._-](test|spec)\.\w+$|(Test|Tests|Spec)\.(swift|kt|java|mm?)$/;
@@ -76,20 +76,21 @@ export async function findTarget(exec: Exec, config: Config, ref: string, allowF
   const { repoDir } = config;
   const remote = config.github.fork?.remote ?? 'origin';
   const pr = /^(?:#?(\d+)|https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)(?:[/?#].*)?)$/.exec(ref);
-  let found: { branch: string; base: string; after: string; title: string; body: string; id: string; pushed: boolean; pullRequest?: Target['pullRequest'] };
+  let found: { branch: string; base: string; after: string; title: string; body: string; id: string; mayUseKeys: Target['mayUseKeys']; pullRequest?: Target['pullRequest'] };
   if (pr) {
     const number = pr[1] ?? pr[3];
     const repo = await resolveRepo(exec, repoDir, config.github.repo);
     if (!repo) throw new ConfigError('Cannot tell which GitHub repo to use: `origin` is not a GitHub remote.');
     if (pr[2] && pr[2].toLowerCase() !== repo.toLowerCase()) throw new ConfigError(`That pull request is in ${pr[2]}, but this repo is ${repo}.`);
-    const r = await exec('gh', ['pr', 'view', number, '--repo', repo, '--json', 'number,title,body,url,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository'], { cwd: repoDir, timeoutMs: 60_000 });
+    const r = await exec('gh', ['pr', 'view', number, '--repo', repo, '--json', 'number,title,body,url,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,author'], { cwd: repoDir, timeoutMs: 60_000 });
     if (r.code !== 0) throw new Error(`Could not read pull request ${number} of ${repo}: ${firstLine(r.stderr || r.stdout)}`);
-    const p = JSON.parse(r.stdout) as { number: number; title: string; body?: string; url: string; headRefName: string; headRefOid: string; baseRefName: string; baseRefOid: string; isCrossRepository: boolean };
+    const p = JSON.parse(r.stdout) as { number: number; title: string; body?: string; url: string; headRefName: string; headRefOid: string; baseRefName: string; baseRefOid: string; isCrossRepository: boolean; author?: { login?: string } };
     if (p.isCrossRepository !== false && !allowFork) throw new ConfigError(`Pull request ${number} ${FORK}`);
     await git(exec, repoDir, ['fetch', '--no-tags', remote, `refs/pull/${p.number}/head`, `refs/heads/${p.baseRefName}`], 300_000);
     found = {
       // GitHub's own base commit: once a pull request is merged, its commits are in the base branch.
-      branch: p.headRefName, base: p.baseRefOid, after: p.headRefOid, title: p.title, body: p.body ?? '', id: `check-${p.number}`, pushed: p.isCrossRepository === false,
+      branch: p.headRefName, base: p.baseRefOid, after: p.headRefOid, title: p.title, body: p.body ?? '', id: `check-${p.number}`,
+      mayUseKeys: async () => p.isCrossRepository === false && steeringCheck(exec, async () => repo)(p.author?.login ?? ''),
       pullRequest: { number: p.number, url: p.url, title: p.title },
     };
   } else {
@@ -110,14 +111,14 @@ export async function findTarget(exec: Exec, config: Config, ref: string, allowF
     const pushed = there.code === 0 && there.stdout.split(/\s/)[0] === after;
     const base = await baseCommit(exec, repoDir, config.baseBranch, true, config.github.fork?.remote);
     const commits = await git(exec, repoDir, ['log', '--reverse', '--max-count=30', '--format=%B', `${base}..${after}`]);
-    found = { branch: ref, base, after, pushed, title: `Branch ${ref}`, body: commits && `Commit messages:\n\n${commits}`, id: `check-${slug(ref)}-${createHash('sha256').update(ref).digest('hex').slice(0, 8)}` };
+    found = { branch: ref, base, after, mayUseKeys: async () => pushed, title: `Branch ${ref}`, body: commits && `Commit messages:\n\n${commits}`, id: `check-${slug(ref)}-${createHash('sha256').update(ref).digest('hex').slice(0, 8)}` };
   }
   const split = await exec('git', ['merge-base', found.base, found.after], { cwd: repoDir, timeoutMs: 60_000 });
   const before = split.stdout.trim();
   if (split.code !== 0 || !before) throw new Error(`Could not find where ${found.branch} split off from its base branch. If this is a shallow clone, run \`git fetch --unshallow\` first.`);
   if (before === found.after) throw new ConfigError(`${found.branch} has nothing its base branch doesn't have, so there is nothing to check.`);
   return {
-    branch: found.branch, before, after: found.after, pullRequest: found.pullRequest, pushed: found.pushed,
+    branch: found.branch, before, after: found.after, pullRequest: found.pullRequest, mayUseKeys: found.mayUseKeys,
     task: {
       id: found.id, source: found.pullRequest ? 'pull request' : 'branch', ref, title: found.title, body: found.body.slice(0, 8000), url: found.pullRequest?.url,
       change: { before, after: found.after },
@@ -172,8 +173,8 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   const checkout = (commit: string) => createDetachedWorktree(exec, { repoDir: config.repoDir, path: worktree, commit });
   try {
     const keys = await readyKeys(d, async () => jobKeys({
-      exec, config, names: await missingAppSettings(exec, config.repoDir, config, target.after), allowed: async () => !!target.pushed,
-      refusal: 'Gridbuild gives an app\'s keys only to a change that is on a branch of the repo itself',
+      exec, config, names: await missingAppSettings(exec, config.repoDir, config, target.after), allowed: target.mayUseKeys,
+      refusal: 'Gridbuild gives an app\'s keys only to a change on a branch of the repo itself, by someone with write access',
     }));
     // No one is asked for a key here: the check says what it couldn't see.
     d = { ...d, keys: keys && { ...keys, skipped: keys.names }, workdir: hasKeys({ keys }) ? worktree : undefined };
