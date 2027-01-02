@@ -20,7 +20,7 @@ button[disabled]{opacity:.55;cursor:default}
 fieldset{margin:0;border:0;min-width:0}legend{float:left;width:100%;padding:0}legend+*{clear:both}.pick{display:flex;align-items:center;gap:10px;min-height:44px}input[type=checkbox]{margin:0;width:20px;height:20px;flex:none;accent-color:var(--brand)}input:not([type=checkbox]){font:inherit;width:100%;height:46px;border:1.5px solid var(--brand);border-radius:10px;padding:0 12px;background:transparent;color:inherit}.bad input{border-color:var(--bad)}
 .box{background:color-mix(in srgb,var(--fg) 8%,transparent);border-radius:10px;padding:12px 14px;font-size:14px}
 pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 system-ui,sans-serif;max-height:50vh;overflow:auto}
-ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid-template-columns:24px 1fr}li .dim{display:block}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}ul:empty{display:none}li{display:grid;grid-template-columns:24px 1fr}li .dim{display:block}
 [role=alert]{font-size:14px}[role=alert]:empty{display:none}.ok{color:var(--ok);font-weight:700}.no{color:var(--bad);font-weight:700}.wait{color:var(--brand);font-weight:700}
 </style></head>
 <body><main id="main" aria-live="polite"><p class="dim">Opening…</p><noscript>This page needs JavaScript.</noscript></main>
@@ -77,7 +77,17 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
     if (n.key.saved) return live(n, goesTo);
     return n.key.wrong ? wrong(n, goesTo, n.key.why) : key(n, goesTo);
   };
+  const marks = { ok: ['ok', '✓'], no: ['no', '✕'], wait: ['wait', '•'] };
+  const lines = (steps) => steps.map((s) => h('li', {}, h('span', { class: marks[s.state][0], 'aria-hidden': 'true' }, marks[s.state][1]), h('span', {}, s.text, s.note && h('span', { class: 'dim' }, s.note))));
   const form = (n, goesTo, label) => {
+    // How it goes on the other machines, which don't wait for this one.
+    const there = h('ul', {});
+    const look = () => { const on = screen; ask('job', { id: n.id }).then((r) => {
+      if (on !== screen || !r.there) return;
+      there.replaceChildren(...lines(r.there));
+      if (r.there.some((s) => s.state === 'wait')) later(look, 3000);
+    }, () => {}); };
+    setTimeout(look);
     const said = h('p', { class: 'no', role: 'alert' });
     const input = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': n.key.name, placeholder: 'Paste it here', required: true });
     const save = h('button', { class: 'main' }, label);
@@ -91,7 +101,7 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
       if (!value.trim()) return;
       save.disabled = true; save.textContent = 'Saving…'; said.textContent = '';
       ask('save', { id: n.id, value, machines: picks.filter((p) => p.checked).map((p) => p.value) }).then(() => { input.value = ''; live(n, goesTo); }, (err) => { if (!err) return; input.value = ''; save.disabled = false; save.textContent = label; field.className = 'bad'; said.textContent = err.message; input.focus(); });
-    } }, where, h('p', { class: 'dim' }, 'Use a test key. The app\\'s code can read it.'), field, said, save, go('Skip this', () => skip(n, goesTo), 'side'));
+    } }, there, where, h('p', { class: 'dim' }, 'Use a test key. The app\\'s code can read it.'), field, said, save, go('Skip this', () => skip(n, goesTo), 'side'), back());
   };
   const key = (n, goesTo) => {
     show(n.where + ' needs a key', h('code', {}, n.key.name), h('p', { class: 'dim' }, n.key.why + ' ' + n.job + ' in ' + n.key.repo + ' waits for it.'), form(n, goesTo, 'Save and check'));
@@ -124,9 +134,9 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
       if (on !== screen) return;
       // It needs another key too, or the same one again.
       if (r.need && r.need.id !== n.id) { const all = await ask('list'); const next = all.needs.find((x) => x.id === r.need.id); if (next) return openNeed(next, all.goesTo); }
+      if (r.missing) return key(r.need, goesTo);
       if (r.wrong) return wrong(r.need || n, goesTo, r.wrong);
-      const marks = { ok: ['ok', '✓'], no: ['no', '✕'], wait: ['wait', '•'] };
-      rows.replaceChildren(...r.steps.map((s) => h('li', {}, h('span', { class: marks[s.state][0], 'aria-hidden': 'true' }, marks[s.state][1]), h('span', {}, s.text, s.note && h('span', { class: 'dim' }, s.note)))));
+      rows.replaceChildren(...lines(r.steps));
       note.replaceChildren(h('b', {}, r.job), h('br'), r.next);
       skips.hidden = !r.stuck;
       later(look, 2000);

@@ -184,6 +184,14 @@ test('needs you: a key goes only to the machine your team has, not to another on
   await team();
   assert.match(await step(), /Not saved on studio: this machine can't tell/);
   assert.ok(!sent.includes('takeKeys'));
+  // Also where you try again, after the app didn't open here.
+  await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it closed');
+  const again = (await t.actions.job({ id })) as { wrong: string; there: { text: string }[] };
+  assert.match(again.wrong, /it closed/);
+  assert.deepEqual(again.there.map((s) => s.text), ['Not saved on studio']);
+  // And when the key is taken away: the job asks for it again.
+  await dropKeys(t.exec, 'octo/pocket-budget');
+  assert.partialDeepStrictEqual(await t.actions.job({ id }), { missing: true, need: { id } });
   own = 'AAAAstudio';
   await team(own);
   assert.match(await step(), /App wasn't tried on studio/, 'nothing was built');
@@ -275,6 +283,8 @@ test('needs you: an issue goes on by itself only where `watch` runs', async () =
   const t = await project();
   const { id } = (await t.list()).needs[0];
   const next = async () => ((await t.actions.job({ id })) as { next: string }).next;
+  await new Promise((r) => setTimeout(r, 5));
+  await t.actions.save({ id, value: GOOD });
   writeFileSync(join(t.stateDir, 'gridbuild.lock'), `${process.ppid}\n`);
   assert.match(await next(), /gridbuild once 42`, once the Gridbuild that runs now has stopped/);
   writeFileSync(join(t.stateDir, 'watch.pid'), String(process.ppid));
@@ -371,6 +381,17 @@ test('needs you: two apps with the same short name are told apart', async () => 
   const other = defaultStateDir('github.com/work/pocket-budget');
   await fileQueue(other).add({ id: 'github-42', source: 'github', ref: '42', title: 'x', body: '' });
   await fileQueue(other).awaitKey('github-42', { repo: 'work/pocket-budget', repoDir: '/', name: KEY, why: 'x', wrong: false });
+  // A plan for a task file names no repo.
+  for (const name of ['one', 'two']) {
+    const config = parseConfig({ stateDir: join(process.env.HOME!, '.gridbuild', name) }, join(tempDir(), 'mobile'));
+    rememberProject(config);
+    const q = fileQueue(config.stateDir);
+    await q.add({ id: 'file-task', source: 'file', ref: '/task.md', title: 'x', body: '' });
+    await q.awaitPlanApproval('file-task', 'a plan');
+  }
+  const plans = (await t.list()).needs.filter((n) => n.where === 'Mobile');
+  assert.equal(new Set(plans.map((n) => n.at!.repo)).size, 2);
+  assert.ok(plans.every((n) => n.at!.repo.endsWith('/mobile')));
   const keys = (await t.list()).needs.filter((n) => n.key);
   assert.deepEqual([keys.map((n) => n.where), keys.map((n) => n.at!.repo).sort()], [['Pocket Budget', 'Pocket Budget'], ['octo/pocket-budget', 'work/pocket-budget']]);
 });

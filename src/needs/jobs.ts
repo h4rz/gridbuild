@@ -27,7 +27,7 @@ export interface Need {
   plan?: { lines: number; text: string };
   signIn?: { name: string; command: string };
   /** Where its task is kept. */
-  at?: { stateDir: string; task: string; since: string; /** The whole name: two apps may both be called "mobile". */ repo: string; /** The project's folder, where its commands are run. */ folder?: string };
+  at?: { stateDir: string; task: string; since: string; /** The repo, or else the folder: two apps may both be called "mobile". */ repo: string; /** The project's folder, where its commands are run. */ folder?: string };
 }
 
 /** "Job 42" for an issue, and the file's name for a task file. Never a title: it may say what the app is about. */
@@ -47,8 +47,9 @@ export async function stateFolders(own?: string): Promise<string[]> {
 export async function jobNeeds(stateDir: string): Promise<Need[]> {
   const needs: Need[] = [];
   for (const item of await fileQueue(stateDir).list()) {
-    const repo = item.needsKey?.repo ?? /github\.com\/([^/]+\/[^/]+)\//.exec(item.task.url ?? '')?.[1] ?? basename(stateDir).replace(/-[0-9a-f]{8}$/, '');
-    const at = { stateDir, repo, task: item.task.id, since: item.waitingSince ?? '', folder: item.needsKey?.repoDir ?? projectFolder(stateDir) };
+    const folder = item.needsKey?.repoDir ?? projectFolder(stateDir);
+    const repo = item.needsKey?.repo ?? /github\.com\/([^/]+\/[^/]+)\//.exec(item.task.url ?? '')?.[1] ?? folder ?? basename(stateDir).replace(/-[0-9a-f]{8}$/, '');
+    const at = { stateDir, repo, task: item.task.id, since: item.waitingSince ?? '', folder };
     const id = `${basename(stateDir)}/${item.task.id}/${at.since}`;
     const job = jobName(item);
     if (item.state === 'needs-key' && item.needsKey) {

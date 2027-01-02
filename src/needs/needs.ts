@@ -172,11 +172,22 @@ export function needsActions(o: NeedsOptions): Actions {
       if ('why' in app && app.why) app.why = shown(app.why);
       const { self } = await others(k.repo);
       const waits = item?.state === 'needs-key' && item.waitingSince === since;
+      // How it goes on the other machines, for each key given on this page for this job.
+      const sent = new Map<string, Step[]>();
+      for (const s of saved.values()) {
+        if (s.need.at!.task !== task || s.need.at!.stateDir !== stateDir) continue;
+        const name = s.need.key!.name;
+        for (const [machine, steps] of s.others) sent.set(`${name} ${machine}`, name === k.name ? steps : steps.map((x) => ({ ...x, text: `${x.text} (${name})` })));
+      }
+      const there = [...sent.values()].flat();
       // The job tried again with this key, and stopped for one again.
-      if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: shown(item.needsKey!.why) };
-      if (waits && app.state === 'failed' && !(app.needs && app.needs.name !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
+      if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: shown(item.needsKey!.why), there };
+      if (waits && app.state === 'failed' && !(app.needs && app.needs.name !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}`, there };
+      const here = (savedAt(k.repo, k.name) ?? '') > since;
+      // Not given yet, or taken away again: the job waits for a person.
+      if (waits && !here) return { need, missing: true, there };
       const steps: Step[] = [
-        (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
+        here ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
         // Without the key it counts as ready as well, when it was removed since.
         app.state === 'ready' ? (savedAt(k.repo, k.name) ? { state: 'ok', text: `App opened on ${self}` } : { state: 'no', text: `App wasn't opened on ${self}` })
           // The job goes on all the same: it was told to, without the key the app stopped for.
@@ -184,7 +195,7 @@ export function needsActions(o: NeedsOptions): Actions {
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
           : app.state === 'not tried' && (app.why || !waits) ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
           : { state: 'wait', text: `Opening app on ${self}`, note: watched(stateDir) ? 'After the job that runs now' : known?.trying ? 'Starts soon' : 'When you start its job again' },
-        ...[...(known?.others.values() ?? [])].flat(),
+        ...there,
       ];
       const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`${need.at!.folder ? ` in ${need.at!.folder}` : ''}.`;
       const next = (await startAgain(need)) ?? 'You can close this page.';
