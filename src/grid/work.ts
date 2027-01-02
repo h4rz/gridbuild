@@ -17,7 +17,7 @@ import { hideKeysInState, redact } from '../redact.ts';
 import { readState, writeState } from '../state-file.ts';
 import type { PullRequest, QueueItem, Task } from '../types.ts';
 import { branchFor, createWorktree, git, hasChanges, setAside, stopLeftovers } from '../worktree.ts';
-import { NO_JOB, type Job, type Outcome, type PackedFix, type Platform, type Work } from './jobs.ts';
+import { NEEDS_KEY, NO_JOB, type Job, type Outcome, type PackedFix, type Platform, type Work } from './jobs.ts';
 import { keepClaim, Unreachable } from './messages.ts';
 import type { Team } from './team.ts';
 
@@ -32,7 +32,9 @@ const progressFile = (d: RunnerDeps, id: string) => join(runDir(d, id), 'progres
 const attemptFile = (d: RunnerDeps, id: string) => join(runDir(d, id), 'attempt.json');
 /** The process groups started for that attempt, one per line. */
 const groupsFile = (d: RunnerDeps, id: string) => join(runDir(d, id), 'processes');
-const savedAttempt = async (d: RunnerDeps, id: string) => ((await readState(attemptFile(d, id)).catch(() => undefined)) as { attempt?: number } | undefined)?.attempt;
+/** `authors`: everyone whose words its work so far was made from. */
+const attemptOf = async (d: RunnerDeps, id: string) => ((await readState(attemptFile(d, id)).catch(() => undefined)) ?? {}) as { attempt?: number; authors?: string[] };
+const savedAttempt = async (d: RunnerDeps, id: string) => (await attemptOf(d, id)).attempt;
 const spentOn = async (d: RunnerDeps, id: string) => taskSpend(await d.activity.read(), id);
 const prNumber = (url: string) => Number(url.split('/').pop());
 const jobId = (repo: string, task: Task) => `${repo}#${task.ref}`;
@@ -74,6 +76,11 @@ export interface Own {
   item: QueueItem;
   job?: Job;
 }
+
+/** What the AI engineer said about its fix, without keys and their names. The test it named stays exact. */
+const shared = (summary: Progress['summary']) => summary && hideKeysInState({
+  ...summary, wrong: withoutKeyNames(summary.wrong), changed: withoutKeyNames(summary.changed), tested: withoutKeyNames(summary.tested), notChecked: summary.notChecked.map(withoutKeyNames),
+});
 
 /** Another machine has it, or nobody. What was built here with keys goes, and it no longer waits for one here. */
 async function giveUp(d: RunnerDeps, item: QueueItem): Promise<void> {
@@ -133,7 +140,7 @@ export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; look: A
     if (o.issue) return work;
   }
   if ('wait' in o.look && !o.issue) return o.look;
-  const ask = { ...(await describeMachine(d, t, o.repo)), job: o.issue && { repo: o.repo, platforms: platformsOf(d), agent: d.config.agent.provider, issue: o.issue.ref, title: redact(o.issue.title) || o.issue.ref } };
+  const ask = { ...(await describeMachine(d, t, o.repo)), job: o.issue && { repo: o.repo, platforms: platformsOf(d), agent: d.config.agent.provider, issue: o.issue.ref, title: withoutKeyNames(redact(o.issue.title)) || o.issue.ref } };
   await o.start();
   const work = await t.grid('ask', ask);
   return 'job' in work ? { task: await workJob(d, t, work) } : { wait: 'wait' in work ? work.wait : NO_JOB };
@@ -166,8 +173,7 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     throw new Error(LOST);
   };
   const end = async (state: Outcome['state'], reason = '', needsKey?: Outcome['needsKey']) => {
-    const app = await keysRepo(d.exec, d.config.repoDir);
-    await sure(async () => t.grid('end', { ...claim, spent: await spent(), outcome: { state, reason: redact(app ? withoutKeyNames(app, reason) : reason) || undefined, needsKey } }));
+    await sure(async () => t.grid('end', { ...claim, spent: await spent(), outcome: { state, reason: withoutKeyNames(redact(reason)) || undefined, needsKey } }));
   };
 
   /** Everything about the fix that another machine needs to go on from it. */
@@ -177,7 +183,7 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     await git(d.exec, d.config.repoDir, ['bundle', 'create', file, `refs/heads/${branchFor(id)}`, `^${p.base}`], 120_000);
     const data = await readFile(file);
     if (data.length > MAX_BUNDLE) throw new Error(`The fix is ${Math.ceil(data.length / 1024 ** 2)} MB, too big to send to ${t.inCharge}.`);
-    return { base: p.base, commit: p.fix!, summary: hideKeysInState(p.summary), bundle: data.toString('base64') };
+    return { base: p.base, commit: p.fix!, summary: shared(p.summary), authors: (await attemptOf(d, id)).authors, bundle: data.toString('base64') };
   };
 
   const host: PrHost = {
@@ -204,14 +210,19 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     // Nothing here has changed yet, so when GitHub can't be reached the job goes back for later.
     let task: Task;
     try {
-      task = (await d.sources.find((s) => s.name === 'github')!.get(ref)) ?? work.task;
+      // Its title goes into commits and commands.
+      task = hideKeysInState((await d.sources.find((s) => s.name === 'github')!.get(ref)) ?? work.task);
       if (work.fix) await git(d.exec, d.config.repoDir, ['fetch', 'origin', d.config.baseBranch], 300_000);
     } catch (err) {
       await d.activity.log('job.put-back', { task: id, error: message(err) });
       await end('waiting');
       return id;
     }
-    const resumed = await prepare(d, work);
+    const resumed = await prepare(d, work, again);
+    // Someone may have taken back a comment since, but the work so far was made from it. Unknown counts as anyone.
+    const earlier = resumed ? [(await attemptOf(d, id)).authors] : work.fix ? [work.fix.authors] : [];
+    const everyone = [task.authors, ...earlier];
+    task = { ...task, authors: everyone.every((a) => !!a) ? [...new Set(everyone.flatMap((a) => a!))] : undefined };
     await d.queue.add(task);
     const before = (await d.queue.list()).find((i) => i.task.id === id)!;
     // It ended here, but Gridbuild stopped before the machine in charge knew.
@@ -222,11 +233,11 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
       const item = await d.queue.claim(id);
       if (!item) throw new Error(`Task ${id} is being worked on by another Gridbuild process`);
       // Only now: how the last attempt ended, still in the queue until here, must not pass for this one's.
-      await writeState(attemptFile(d, id), { attempt: work.attempt });
+      await writeState(attemptFile(d, id), { attempt: work.attempt, authors: task.authors });
       const onStart = (group: number) => appendFileSync(groupsFile(d, id), `${group}\n`);
       await d.activity.log('job.taken', { task: id, attempt: work.attempt, from: t.inCharge, resumed, fix: work.fix?.commit });
       await workTask({
-        ...d, signal, host, spentElsewhere: work.spentElsewhere,
+        ...d, signal, host, spentElsewhere: work.spentElsewhere, inTeam: true,
         // Ctrl-C has its own order of stopping commands.
         exec: (cmd, args, o) => d.exec(cmd, args, { ...o, signal: lost, onStart }),
         agent: { ...d.agent, run: (job) => d.agent.run({ ...job, signal: lost, onStart }) },
@@ -258,8 +269,15 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     return id;
   }
   const item = (await d.queue.list()).find((i) => i.task.id === id)!;
-  if (item.state === 'needs-key') await end('blocked', 'needs a key', { ...keyMark(item.needsKey!.name), opened: openedAt(item.needsKey!.repo) });
-  else if (item.state !== 'done') await end(item.state === 'failed' ? 'failed' : 'blocked', item.error);
+  if (item.state === 'needs-key') {
+    // Maybe the list was out of reach when it was committed, and another machine may go on from here.
+    try {
+      if (((await readState(progressFile(d, id))) as Progress | undefined)?.fix) await sure(async () => t.grid('renew', { ...claim, spent: await spent(), fix: await pack() }));
+    } catch (err) {
+      await d.activity.log('job.fix-not-saved', { task: id, error: message(err) });
+    }
+    await end('blocked', NEEDS_KEY, { ...keyMark(item.needsKey!.name), opened: openedAt(item.needsKey!.repo) });
+  } else if (item.state !== 'done') await end(item.state === 'failed' ? 'failed' : 'blocked', item.error);
   return id;
 }
 
@@ -267,15 +285,16 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
  * Gets this machine's files ready for the attempt: as they were when it is the same one, and otherwise from
  * nothing or from the saved fix. Returns whether it goes on from where it stopped.
  */
-async function prepare(d: RunnerDeps, work: Work): Promise<boolean> {
+async function prepare(d: RunnerDeps, work: Work, again: boolean): Promise<boolean> {
   const { exec, config, activity } = d;
   const { repoDir, stateDir } = config;
   const id = work.task.id;
   const worktree = join(stateDir, 'worktrees', id);
   const there = existsSync(join(worktree, '.git'));
   if (there) await stopLeftovers(exec, worktree, new Set((await readFile(groupsFile(d, id), 'utf8').catch(() => '')).split('\n').filter(Boolean)));
-  // Changes that were never committed may be half a fix, so that attempt starts over too.
-  if ((await savedAttempt(d, id)) === work.attempt && !(there && (await hasChanges(exec, worktree)))) return true;
+  // Changes that were never committed may be half a fix, so that attempt starts over too. When the job stopped for a
+  // person they may be that person's, so the runner leaves them alone and says so.
+  if ((await savedAttempt(d, id)) === work.attempt && (again || !(there && (await hasChanges(exec, worktree))))) return true;
 
   const old = await setAside(exec, { repoDir, stateDir, taskId: id });
   if (old) await activity.log('job.set-aside', { task: id, as: old });

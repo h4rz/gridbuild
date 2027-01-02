@@ -132,7 +132,7 @@ test('keys: a team\'s other machines can tell that they have the key a job needs
   assert.ok(!JSON.stringify(mark).includes(KEY));
   assert.notEqual(keyMark(KEY).hash, mark.hash, 'another one for each stop');
   assert.equal(openedAt(REPO), undefined, 'not before the app opened with it');
-  assert.equal(withoutKeyNames(REPO, `it doesn't build without the key ${KEY}`), 'it doesn\'t build without the key (a key)');
+  assert.equal(withoutKeyNames(`it doesn't build without the key ${KEY}`), 'it doesn\'t build without the key (a key)');
 });
 
 test('keys: a job from a stranger gets none, and what it can\'t show is NOT CHECKED', async () => {

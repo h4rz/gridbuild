@@ -60,7 +60,8 @@ const fixOf = (v: unknown): PackedFix => {
   const f = object(v, 'fix');
   return {
     base: commit(f.base, 'fix.base'), commit: commit(f.commit, 'fix.commit'),
-    summary: maybe(f.summary, object, 'fix.summary'), bundle: match(f.bundle, /^[A-Za-z0-9+/]+=*$/, 'fix.bundle'),
+    summary: maybe(f.summary, object, 'fix.summary'),
+    authors: maybe(f.authors, (v) => list(v, (a) => text(a, 'fix.authors'), 'fix.authors'), 'fix.authors'), bundle: match(f.bundle, /^[A-Za-z0-9+/]+=*$/, 'fix.bundle'),
   };
 };
 

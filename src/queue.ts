@@ -109,7 +109,15 @@ export function fileQueue(stateDir: string): Queue {
 
     async add(task: Task, dryRun = false) {
       const items = await load();
-      if (items.some((i) => i.task.id === task.id)) return false;
+      const known = items.find((i) => i.task.id === task.id);
+      if (known) {
+        // A new writer counts from now on, and one whose comment is gone still does: its work so far came from it.
+        if (task.authors?.some((a) => !known.task.authors?.includes(a))) {
+          known.task.authors = [...new Set([...(known.task.authors ?? []), ...task.authors])];
+          await save(items);
+        }
+        return false;
+      }
       items.push({ task: task, state: 'queued', addedAt: new Date().toISOString(), attempts: 0, ...(dryRun ? { dryRun } : {}) });
       await save(items);
       return true;

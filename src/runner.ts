@@ -52,6 +52,8 @@ export interface RunnerDeps {
   startJob?: () => Promise<Job>;
   /** What other machines have spent on the task. */
   spentElsewhere?: Spend;
+  /** The job is from a team's list, so a machine that has the key it needs can go on with it. */
+  inTeam?: boolean;
   /** Called each time a fix is committed and saved in the task's progress. */
   fixCommitted?: () => Promise<void>;
   /** Aborted on Ctrl-C. Work stops without failing the task, and resumes on the next start. */
@@ -473,7 +475,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, runDir });
     /** Looked up again after each fix: it may read a setting the app didn't read before. */
     const findKeys = async () => {
-      const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys }));
+      const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys, inTeam: d.inTeam }));
       d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
       // The last one was removed: what was built with it goes too, and the server that still has it.
       if (!hasKeys(d)) await dropKeyed(d, task.id);

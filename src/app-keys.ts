@@ -77,12 +77,8 @@ export const openedAt = (repo: string): string | undefined => { const app = read
 export interface KeyMark { salt: string; hash: string }
 export const keyMark = (name: string, salt: string = randomUUID()): KeyMark => ({ salt, hash: createHash('sha256').update(`${salt} ${name}`).digest('hex') });
 export const hasMarked = (repo: string, mark: KeyMark): boolean => savedKeys(repo).some((name) => keyMark(name, mark.salt).hash === mark.hash);
-/** Without the names of the app's keys, for what a team's other machines get to see. */
-export function withoutKeyNames(repo: string, text: string): string {
-  const app = read()[id(repo)];
-  const names = [...Object.keys(app?.keys ?? {}), ...Object.values(app?.waiting ?? {}), ...(app?.failed?.needs ? [app.failed.needs.name] : [])];
-  return names.sort((a, b) => b.length - a.length).reduce((t, name) => t.split(name).join('(a key)'), text);
-}
+/** Without the names of keys, for what a team's other machines get to see. */
+export const withoutKeyNames = (text: string): string => text.replace(/\bEXPO_PUBLIC_\w+/g, '(a key)');
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
 export type Readiness = { state: 'ready' } | { state: 'not tried'; why?: string } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string; needs?: { name: string; wrong: boolean } };
@@ -241,13 +237,17 @@ export interface JobKeys {
   skipped: string[];
 }
 
-export async function jobKeys(o: { exec: Exec; config: Config; names: string[]; allowed: () => Promise<boolean>; refusal?: string; skipped?: string[] }): Promise<JobKeys | undefined> {
+export async function jobKeys(o: { exec: Exec; config: Config; names: string[]; allowed: () => Promise<boolean>; refusal?: string; skipped?: string[]; /** Other machines may have the key. */ inTeam?: boolean }): Promise<JobKeys | undefined> {
   const repo = await keysRepo(o.exec, o.config.repoDir);
   if (!repo) return undefined;
   const names = [...new Set([...savedKeys(repo), ...o.names])].sort();
   if (!names.length) return undefined;
   const app = { repo, repoDir: o.config.repoDir, names, skipped: o.skipped ?? [] };
-  if (!isMac()) return { ...app, values: {}, refused: 'Gridbuild can\'t keep keys on this machine yet' };
+  if (!isMac()) {
+    // In a team it stops for the key all the same: a Mac that has it goes on with the job.
+    const ask = o.inTeam && await o.allowed();
+    return { ...app, values: {}, ...(ask ? {} : { refused: 'Gridbuild can\'t keep keys on this machine yet' }) };
+  }
   if (!await o.allowed()) {
     // Read only to hide them, should one turn up in what the job prints.
     await readKeys(o.exec, repo).catch(() => {});

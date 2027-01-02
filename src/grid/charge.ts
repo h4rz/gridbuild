@@ -2,11 +2,11 @@
 // the list, opens the pull requests of finished jobs, and keeps the labels on GitHub right.
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { hideAllKeys, UNREADABLE } from '../app-keys.ts';
+import { hideAllKeys, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
 import { BLOCKED, FAILED, labels, watchedIssues, WORKING, type GitHub } from '../backlog.ts';
 import { AI_DISCLOSURE } from '../pr/body.ts';
 import { refuseKeyInCommits } from '../proof/keyed.ts';
-import { redact } from '../redact.ts';
+import { hideKeys, redact } from '../redact.ts';
 import { AI_LABEL, capMessage } from '../public-repo.ts';
 import type { RunnerDeps } from '../runner.ts';
 import { branchFor, git } from '../worktree.ts';
@@ -51,7 +51,7 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
   };
 
   /** Someone may have pasted a key of this machine into an issue or a fix. */
-  const keysKnown = async () => { if (!await hideAllKeys(d.exec)) throw new Error(UNREADABLE); };
+  const keysKnown = async () => { if (!await hideAllKeys(d.exec)) throw new Error(UNREADABLE); jobs.hide(hideKeys); };
 
   const look = async () => {
     await keysKnown();
@@ -72,7 +72,7 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
     for (const issue of issues) {
       if (known.some((j) => j.task.ref === String(issue.number))) continue;
       const task = await free(issue);
-      if (task && jobs.add({ repo, task: { ...task, title: redact(task.title) }, platforms: platformsOf(d), agent: d.config.agent.provider, labelled: true })) await d.activity.log('job.added', { task: task.id });
+      if (task && jobs.add({ repo, task: { ...task, title: withoutKeyNames(redact(task.title)) }, platforms: platformsOf(d), agent: d.config.agent.provider, labelled: true })) await d.activity.log('job.added', { task: task.id });
     }
   };
 

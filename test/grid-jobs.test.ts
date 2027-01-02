@@ -349,6 +349,11 @@ test('a job that stopped for a key goes to a machine that has it, and the others
   assert.deepEqual([w.job, w.attempt], ['acme/app#1', 2]);
   assert.deepEqual(g.jobs.ask(withKey('c')), nothing, 'being worked on, stopped by a person, given to another machine, or blocked for something else');
 
+  // GitHub was out of reach before it began: it still needs the key, so a machine without it can't take it.
+  g.jobs.end(claim('b', w), free, { state: 'waiting' });
+  assert.deepEqual([g.job(1).state, g.jobs.ask(machine('c'))], ['blocked', nothing]);
+  Object.assign(w, got(g.jobs.ask(withKey('b'))));
+
   // Its key was wrong: not again until the app opened there with another one.
   g.jobs.end(claim('b', w), free, { state: 'blocked', reason: 'needs a key', needsKey: { ...mark, opened: 'monday' } });
   assert.deepEqual(g.jobs.ask(withKey('b')), nothing);

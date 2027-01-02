@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
@@ -13,7 +14,9 @@ import { run } from '../src/exec.ts';
 import { writeFleet } from '../src/fleet.ts';
 import { takeCharge } from '../src/grid/charge.ts';
 import { jobList, type GridStatus, type Work } from '../src/grid/jobs.ts';
-import { answer, localGrid, sshGrid } from '../src/grid/messages.ts';
+import { answer, localGrid, sshGrid, Unreachable } from '../src/grid/messages.ts';
+import { requestSkip } from '../src/needs/jobs.ts';
+import { hideValues } from '../src/redact.ts';
 import { onceInTeam } from '../src/grid/once.ts';
 import { formatTeam } from '../src/grid/show.ts';
 import type { Team } from '../src/grid/team.ts';
@@ -84,7 +87,7 @@ async function team() {
     await charge.ready;
     try { return await fn(); } finally { await charge.stop(); }
   }
-  return { world, clock, jobs, github, machine, desk, job, until, inCharge };
+  return { world, clock, jobs, github, issue: task, calls: exec.calls, machine, desk, job, until, inCharge };
 }
 
 const steps = (agent: { jobs: AgentJob[] }, schema: object) => agent.jobs.filter((j) => j.schema === schema).length;
@@ -149,6 +152,93 @@ test('a big plan blocks the job until a person says yes, then the same attempt g
     await w.until(() => !w.github.labels.has(BLOCKED));
   });
   assert.equal(steps(laptop.agent, PLAN_SCHEMA), 1);
+});
+
+const KEY = 'EXPO_PUBLIC_MAPS_KEY';
+type Helper = Awaited<ReturnType<Awaited<ReturnType<typeof team>>['machine']>>;
+
+/** The app reads a key, and once it is fixed it doesn't build without. Returns whose words were checked each time. */
+async function keyedApp(m: Helper, authors: () => string[]): Promise<string[][]> {
+  const { repoDir } = m.d.config;
+  writeFiles(repoDir, { 'app.ts': `start(process.env.${KEY});\n` });
+  await gitIn(repoDir, 'add', '-A');
+  await gitIn(repoDir, 'commit', '-qm', 'Read a key');
+  await gitIn(repoDir, 'push', '-q', 'origin', 'main');
+  const { exec } = m.d;
+  m.d.exec = (async (cmd, args, o) => (cmd === 'git' && args.join(' ').endsWith('remote get-url origin') ? { code: 0, stdout: 'https://github.com/acme/app.git\n', stderr: '', timedOut: false } : exec(cmd, args, o))) as typeof exec;
+  m.d.config.proof.android!.run = `if grep -q Hello a.txt; then echo '${KEY} is missing'; exit 1; fi`;
+  const asked: string[][] = [];
+  const [source] = m.d.sources;
+  const { get } = source;
+  source.get = async (ref) => ({ ...(await get(ref))!, authors: authors() });
+  source.onlyWriters = async (task) => { asked.push(task.authors ?? []); return !!task.authors && !task.authors.includes('stranger'); };
+  return asked;
+}
+
+test('whoever wrote on the issue when the work began still counts after their comment is gone', async () => {
+  const w = await team();
+  let authors = ['maya', 'stranger'];
+  const laptop = await w.machine('laptop', (job) => (job.schema === PLAN_SCHEMA ? { data: { plan: 'Rewrite it', files: [], estimatedLines: 5000 } } : {}));
+  const asked = await keyedApp(laptop, () => authors);
+  await w.inCharge(async () => {
+    await laptop.step();
+    assert.equal(w.job().state, 'blocked');
+    authors = ['maya'];
+    await approve(laptop.d.queue, laptop.d.activity, (await laptop.d.queue.list())[0], 'maya');
+    const before = asked.length;
+    await laptop.step();
+    assert.ok(asked.length > before);
+  });
+  assert.ok(asked.every((a) => a.includes('stranger')), JSON.stringify(asked));
+});
+
+for (const platform of ['darwin', 'linux']) {
+  test(`a fix that couldn't be saved is saved when the job stops for a key (${platform})`, async (c) => {
+    const real = process.platform;
+    Object.defineProperty(process, 'platform', { value: platform });
+    c.after(() => Object.defineProperty(process, 'platform', { value: real }));
+    const w = await team();
+    const laptop = await w.machine('laptop', (job) => (job.schema === FIX_SCHEMA ? { data: { wrong: `${KEY} was unset`, changed: 'Fixed.', tested: '', notChecked: [] } } : {}));
+    await keyedApp(laptop, () => ['maya']);
+    const { grid } = laptop.t;
+    let lost = 0;
+    laptop.t.grid = (async (type: 'renew', body: { fix?: object }) => {
+      if (type === 'renew' && body.fix && !lost++) throw new Unreachable('no network');
+      return grid(type, body as never);
+    }) as typeof grid;
+    await w.inCharge(async () => {
+      await laptop.step();
+      assert.deepEqual([w.job().state, w.job().reason, !!w.job().needsKey, !!w.job().fix], ['blocked', 'needs a key', true, true]);
+      assert.ok(!JSON.stringify(w.jobs.status()).includes(KEY));
+
+      // A person's own work in its folder waits for them, also once they skip the key.
+      const draft = join(laptop.d.config.stateDir, 'worktrees/github-7/draft.txt');
+      writeFiles(join(draft, '..'), { 'draft.txt': 'mine' });
+      await requestSkip(laptop.d.config.stateDir, 'github-7');
+      await laptop.step();
+      assert.ok(existsSync(draft));
+      assert.match(w.job().reason!, /uncommitted changes/);
+      assert.equal(w.github.opened.length, 0);
+    });
+  });
+}
+
+test('a saved key in an issue\'s title reaches no command, commit or other machine', async () => {
+  const w = await team();
+  const value = 'made-up-key-in-a-title';
+  w.issue.title = `Broken with ${value}`;
+  const laptop = await w.machine('laptop');
+  w.jobs.add({ repo: 'acme/app', task: { ...w.issue, body: '' }, platforms: ['android'], agent: 'claude' });
+  assert.ok(JSON.stringify(w.jobs.status()).includes(value), 'in the list from before it was saved');
+  hideValues([value]);
+  await keyedApp(laptop, () => ['maya']);
+  laptop.d.config.proof.android!.run = 'true';
+  await w.inCharge(async () => {
+    assert.ok(!JSON.stringify(w.jobs.status()).includes(value));
+    assert.equal(await laptop.step(), 'worked github-7');
+  });
+  assert.equal(w.github.opened.length, 1);
+  assert.ok(!JSON.stringify([w.calls, w.github.opened]).includes(value));
 });
 
 test('a failed job waits for a person to remove its label, then starts over', async () => {

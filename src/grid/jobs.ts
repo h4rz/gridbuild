@@ -40,6 +40,8 @@ export interface Fix {
   commit: string;
   /** What the AI engineer said about it. */
   summary?: object;
+  /** Everyone whose words it was made from: none of them may be without write access when a build gets keys. */
+  authors?: string[];
 }
 /** With the commits themselves, as a git bundle in base64. */
 export type PackedFix = Fix & { bundle: string };
@@ -91,6 +93,8 @@ export interface Job extends NewJob {
   reason?: string;
   /** While `blocked` for a key: a machine that has it takes the job by itself. */
   needsKey?: KeyMark;
+  /** While `working`: what it needed until this machine took it, for when it gives the job back before it began. */
+  neededKey?: KeyMark;
   /** Machines that stopped for a key, and when the app had opened there. Not again until it opens there with other keys. */
   keyStops?: Record<string, string>;
   pr?: string;
@@ -121,6 +125,9 @@ export interface GridStatus {
 }
 
 export type Outcome = { state: 'waiting' | 'failed' | 'blocked'; reason?: string; /** Blocked for a key. `opened`: when the app opened there with its keys. */ needsKey?: KeyMark & { opened?: string } };
+
+/** Why a job is blocked that goes on by itself where the key is. Never which key. */
+export const NEEDS_KEY = 'needs a key';
 
 /** There is nothing to do, and nothing holds jobs back. */
 export const NO_JOB = 'no job for this machine';
@@ -219,7 +226,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
   const lapsed = (j: Job) => j.state === 'working' && j.leaseUntil! < now();
   const holder = (j: Job) => (j.state === 'working' ? j.attempts.at(-1)!.machine : undefined);
   const renewed = <J extends Job>(j: J) => Object.assign(j, { leaseUntil: now() + leaseMs, graced: undefined });
-  const settle = <J extends Job>(j: J, state: JobState, reason?: string) => Object.assign(j, { state, reason, needsKey: undefined, leaseUntil: undefined, graced: undefined });
+  const settle = <J extends Job>(j: J, state: JobState, reason?: string) => Object.assign(j, { state, reason, needsKey: undefined, neededKey: undefined, leaseUntil: undefined, graced: undefined });
   const bundleOf = (j: Job) => db.prepare('SELECT data FROM bundles WHERE job = ?').get(j.id)?.data as string;
 
   function setFix(j: Job, { bundle, ...fix }: PackedFix): void {
@@ -267,6 +274,12 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
 
   /** Stopped for a key this machine has, and the app opened there with it since it last stopped there. */
   const keyIsHere = (j: Job, { name, keysFor }: Machine) => j.state === 'blocked' && !!j.needsKey && !!keysFor?.jobs.includes(j.id) && j.keyStops?.[name] !== keysFor.opened;
+
+  /** The key it needed stays noted until the work has begun. */
+  const begin = <J extends Job>(j: J) => {
+    const { needsKey } = j;
+    return Object.assign(renewed(settle(j, 'working')), { neededKey: needsKey });
+  };
 
   /** Puts a job back in the list, for one machine or for any. An attempt in progress stops counting. */
   function putBack(j: Job, only?: string): void {
@@ -333,7 +346,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         // Its machine stopped, so the job is anyone's now, even if it was given to that machine.
         if (job!.state === 'working') Object.assign(job!, { lost: job!.lost + 1, only: undefined });
         job!.attempts.push({ machine: machine.name, startedAt: now() });
-        return handOver(renewed(settle(job!, 'working')));
+        return handOver(begin(job!));
       });
     },
 
@@ -370,7 +383,10 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
       return change((s) => {
         const j = heard(s, c, spent, ['working']);
         if (!j) return false;
+        const { neededKey } = j;
         settle(j, outcome.state, outcome.reason);
+        // Any machine could take it now, also one without the key.
+        if (outcome.state === 'waiting' && neededKey) settle(j, 'blocked', NEEDS_KEY).needsKey = neededKey;
         if (outcome.needsKey) {
           const { opened, ...mark } = outcome.needsKey;
           j.needsKey = mark;
@@ -387,7 +403,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         if (!j) return { wait: 'the job is no longer with this machine' };
         const held = s.jobs.find((x) => holder(x) === c.machine);
         const why = held ? `${c.machine} has ${held.id}` : closed(s, j);
-        return why ? { wait: why } : handOver(renewed(settle(j, 'working')));
+        return why ? { wait: why } : handOver(begin(j));
       });
     },
 
@@ -426,7 +442,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
     /** Only reads. */
     status(): GridStatus {
       const s = load();
-      return { machines: s.machines, jobs: s.jobs.map(({ request, ...j }) => j) };
+      return { machines: s.machines, jobs: s.jobs.map(({ request, fix, ...j }) => ({ ...j, ...(fix ? { fix: { base: fix.base, commit: fix.commit } } : {}) })) };
     },
 
     // The rest is for the machine in charge only. No message reaches it.
@@ -434,6 +450,18 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
     /** It is looking after this repo now. Until it is again, jobs may start within `t`. */
     tend(repo: string, t: Tended): void {
       change((s) => { s.repos = [...s.repos.filter((r) => !sameRepo(r.repo, repo)), { ...t, repo, at: now() }]; });
+    },
+
+    /** Takes this machine's keys out of what was saved before they were: the text goes to other machines. */
+    hide(text: (t: string) => string): void {
+      change((s) => {
+        for (const j of s.jobs) {
+          j.task.title = text(j.task.title);
+          if (j.reason) j.reason = text(j.reason);
+          if (j.fix?.summary) j.fix.summary = Object.fromEntries(Object.entries(j.fix.summary).map(([k, v]) => [k, typeof v === 'string' ? text(v) : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? text(x) : x)) : v]));
+          if (j.request) Object.assign(j.request, { title: text(j.request.title), body: text(j.request.body) });
+        }
+      });
     },
 
     /** The finished jobs of a repo whose pull requests it has to open. */
