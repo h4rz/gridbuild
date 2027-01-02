@@ -581,9 +581,10 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         });
         await activity.log('agent.started', { task: task.id, step: 'fix', agent: d.agent.name });
         const result = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, 'fix'));
+        // First: what it cost counts, whatever comes next.
+        await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
         await refuseKeys(); // it may have made a commit itself
         await writeLog(exec, join(runDir, 'agent.txt'), result.text || result.error || '');
-        await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
         if (d.signal?.aborted) throw new Stopped();
         if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
 
@@ -683,9 +684,9 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
       const result = await tidied(d, tidy, async () => {
         const r = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, `fix-again-${p.retries}`));
+        await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, r));
         await refuseKeys();
         await writeLog(exec, join(runDir, `agent-again-${p.retries}.txt`), r.text || r.error || '');
-        await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, r));
         if (d.signal?.aborted) throw new Stopped();
         return r.ok && (await commitCode(exec, wt.path, `${prTitle(task)}: make the fix work on the device\n\n${taskTrailer(task.id, d.config.pr.attribution)}`)) ? r : undefined;
       });
@@ -855,6 +856,8 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
   await readyFor(d, task);
   if (!existing) await refuseDuplicate(d, task);
+  // GitHub took its time, and the title is kept.
+  await knowAllKeys(d.exec);
   if (await d.queue.add(task, d.dryRun)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
   const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) throw new Error(capped);

@@ -7,10 +7,10 @@ import { DRIVE_SCHEMA, drivePrompt, READY_SECONDS, readRepoSkills } from '../age
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
-import { cut, hideKeys, redact } from '../redact.ts';
+import { cut, redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Source, Task } from '../types.ts';
-import { writeLog, type JobKeys } from '../app-keys.ts';
+import { withoutKeys, type JobKeys } from '../app-keys.ts';
 import { discardChanges, hasChanges } from '../worktree.ts';
 import { canAsk, hasKeys, keyedEnv, keyItNames, NeedsKey } from './keyed.ts';
 import { clearReports, readReports } from './native-results.ts';
@@ -106,9 +106,11 @@ export async function buildAndOpen(
     ...own,
     ...(hasKeys(ctx) ? { env: { ...own.env, ...(await keyedEnv(o.worktree, ctx.keys!, own.env)) } } : {}),
   });
-  await writeLog(ctx.exec, join(o.outDir, `build-${o.step}.log`), build.stdout + build.stderr);
+  // The same for the log, the AI engineer and whoever reads why it failed.
+  const output = await withoutKeys(ctx.exec, build.stdout + build.stderr);
+  await writePrivate(join(o.outDir, `build-${o.step}.log`), output);
   if (build.code !== 0) {
-    throw new BuildFailed(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${o.step}.log`, hideKeys(build.stdout + build.stderr));
+    throw new BuildFailed(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${o.step}.log`, output);
   }
   return { check: () => waitForApp(o.device, o.deviceId, since) };
 }
@@ -243,6 +245,8 @@ export async function filmOnce(
     // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
     const result = await ctx.agent.run({ prompt, cwd, keyedApp: hasKeys(ctx), timeoutMs: (READY_SECONDS + ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA, env: o.env });
     const answer = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
+    // Nobody can tell whether it saw a key on the screen, so that video goes too.
+    keyOnScreen = !!result.unread;
     const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
     const note = text(answer.note);
     if (result.ok && o.phase === 'before' && typeof answer.reproduced === 'boolean') {
@@ -328,13 +332,14 @@ export async function runTests(ctx: ProofContext, o: { worktree: string; outDir:
   if (!command) return undefined;
   const fresh = await clearReports(ctx.exec, o.worktree);
   const r = await shell(ctx.exec, command, { cwd: o.worktree, timeoutMs: Math.min(ctx.config.testMinutes * 60_000, o.timeoutMs ?? Infinity), ...commandEnv(ctx) });
-  const output = hideKeys((r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd());
+  const reports = fresh ? await readReports(ctx.exec, o.worktree) : '';
+  const output = await withoutKeys(ctx.exec, (r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd());
   const file = join(o.outDir, o.name ?? 'tests.txt');
   await mkdir(o.outDir, { recursive: true });
-  await writeLog(ctx.exec, file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${fresh ? await readReports(ctx.exec, o.worktree) : ''}`);
+  await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${await withoutKeys(ctx.exec, reports)}`);
   // Files the tests leave behind (snapshots, reports) must not end up in a later commit.
   if (o.cleanup !== false) await discardChanges(ctx.exec, o.worktree);
-  return { command, passed: r.code === 0, code: r.code, timedOut: r.timedOut, tail: hideKeys(output).split('\n').slice(-40).join('\n'), file };
+  return { command, passed: r.code === 0, code: r.code, timedOut: r.timedOut, tail: output.split('\n').slice(-40).join('\n'), file };
 }
 
 export function testLine(t: TestResult | undefined): string {

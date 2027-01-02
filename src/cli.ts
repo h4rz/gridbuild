@@ -9,7 +9,7 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
-import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, keysRepo, keyStamp, knowAllKeys, MAC_ONLY, NOT_SHOWN, notTried, readiness, savedKeys } from './app-keys.ts';
+import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, keysRepo, keyStamp, knowAllKeys, MAC_ONLY, NOT_SHOWN, notTried, readiness, savedKeys, UNREADABLE } from './app-keys.ts';
 import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
 import { openLink } from './needs/alert.ts';
 import { keyMessage, resumeJobs, type Need } from './needs/jobs.ts';
@@ -166,8 +166,10 @@ export function buildAgent(config: Config, exec: Exec = run): Agent {
     async run(job) {
       await knowAllKeys(exec);
       const result = await agent(job.keyedApp).run({ ...job, prompt: hideKeys(job.prompt) });
-      await knowAllKeys(exec);
-      return hideKeysIn(result);
+      if (await hideAllKeys(exec)) return hideKeysIn(result);
+      // What it cost still counts.
+      const { costUsd, durationMs, turns, models } = result;
+      return { ok: false, text: '', error: UNREADABLE, unread: true, costUsd, durationMs, turns, models };
     },
   };
 }

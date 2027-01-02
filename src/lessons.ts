@@ -106,6 +106,7 @@ export function fileLessons(home = gridbuildHome(), canHide: () => Promise<boole
       return readText(file).split('\n').filter(isLesson).map((l) => l.slice(2));
     },
     async addProcess(rule) {
+      if (!(await canHide())) return false;
       const text = redact(rule).trim().replace(/\s*\n\s*/g, ' ');
       if (!text || text.length > MAX_LESSON_CHARS) return false;
       mkdirSync(home, { recursive: true });

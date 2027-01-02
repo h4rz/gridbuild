@@ -338,9 +338,9 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     const prompt = fixPrompt({ task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch, review: r.feedback });
     await activity.log('agent.started', { task: task.id, step: 'review', agent: d.agent.name });
     const result = await budget.agent.run({ prompt, cwd: wt.path, timeoutMs: config.agent.minutes * 60_000, schema: FIX_SCHEMA, keyedApp: true });
+    await activity.log('agent.finished', agentEvent(task.id, 'review', result));
     await refuseKeys(); // it may have made a commit itself
     await writeLog(exec, join(runDir, `review-${r.round}.txt`), result.text || result.error || '');
-    await activity.log('agent.finished', agentEvent(task.id, 'review', result));
     if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
     if (!(await commitCode(exec, wt.path, `Address review on ${prTitle(task)}\n\n${taskTrailer(task.id, config.pr.attribution)}`))) {
       throw new Error(`The AI engineer made no changes. It said: ${firstLine(result.text) || '(nothing)'}`);

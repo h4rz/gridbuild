@@ -277,6 +277,20 @@ test('keys: a commit with a key in it is never pushed', async () => {
   await assert.rejects(refuseKeyInCommits(t.deps.exec, clean), /nothing was pushed/);
 });
 
+test('keys: what the AI engineer cost counts, also when it commits a key itself', async () => {
+  const t = await setup(async (job, step) => {
+    if (step !== 'fix') return;
+    writeFiles(job.cwd, { 'b.ts': `const k = '${GOOD}';` });
+    await gitIn(job.cwd, 'add', '-A');
+    await gitIn(job.cwd, 'commit', '-qm', 'Mine');
+  });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await t.deps.queue.add(issue);
+  await runOnce(t.deps, 'github-42');
+  assert.match((await t.deps.queue.list())[0].error!, /has one of the app's keys in it/);
+  assert.ok((await t.deps.activity.read()).some((e) => e.type === 'agent.finished' && e.step === 'fix' && e.costUsd === 0.01));
+});
+
 test('keys: they are kept for the repo the code came from, and only where the AI engineer can\'t look', async () => {
   const t = await setup(() => undefined);
   await keepKeys(t.deps.exec, 'Octo/Shop', { [KEY]: GOOD });
@@ -451,6 +465,12 @@ test('keys: a video of a key that didn\'t work is never kept', async () => {
   Object.assign(answer, given, { shown: true, missingKey: { name: 'none', seen: '' } });
   assert.equal((await film([])).videos.length, 1);
   Object.assign(answer, given);
+
+  // Nobody could look through its answer.
+  const { agent } = t.deps;
+  t.deps.agent = { ...agent, run: async (job) => { await agent.run(job); return { ok: false, text: '', error: 'The saved keys can\'t be read', unread: true }; } };
+  assert.deepEqual([(await film([])).videos, videos()], [[], []]);
+  t.deps.agent = agent;
 
   // The log can't be written.
   const { activity } = t.deps;

@@ -11,13 +11,15 @@ import { buildAgent } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
 import { run } from '../src/exec.ts';
 import { githubHost } from '../src/pr/host.ts';
-import { runTests } from '../src/proof/proof.ts';
+import { taskSpend } from '../src/limits.ts';
+import { fileLessons } from '../src/lessons.ts';
+import { buildAndOpen, runTests, type BuildFailed } from '../src/proof/proof.ts';
 import { parseRemote } from '../src/github.ts';
 import { keychainFile } from '../src/keychain.ts';
 import { readKeysFile } from '../src/machines/app-keys.ts';
 import { fileQueue } from '../src/queue.ts';
 import { hideKeys, hideKeysInState, hideValues } from '../src/redact.ts';
-import { fakeExec, tempDir, writeFiles } from './fakes.ts';
+import { fakeDevice, fakeExec, tempDir, writeFiles } from './fakes.ts';
 import { pretendMac } from './pretend-mac.ts';
 
 Object.defineProperty(process, 'platform', { value: 'darwin' });
@@ -61,7 +63,7 @@ test('keys: one saved a moment ago is left out of the next pull request, questio
 test('keys: one saved while a command runs is left out of its log, and a log is not kept when the keys can\'t be read', async () => {
   process.env.HOME = tempDir('gridbuild-home-');
   const mac = pretendMac();
-  const late = 'made-up-key-while-the-tests-run';
+  let late = 'made-up-key-while-the-tests-run';
   const exec = fakeExec((cmd, args, o) => {
     const r = mac.handle(cmd, args, o?.input);
     if (r) return r;
@@ -72,11 +74,35 @@ test('keys: one saved while a command runs is left out of its log, and a log is 
   await keepKeys(exec, REPO, { [KEY]: 'made-up-key-from-before' });
   const dir = tempDir();
   const ctx = { exec, config: parseConfig({ test: 'run them' }, dir, 'x') } as Parameters<typeof runTests>[0];
-  const log = async () => { const r = await runTests(ctx, { worktree: dir, outDir: dir, cleanup: false }); return readFileSync(r!.file, 'utf8'); };
+  const log = async () => { const r = await runTests(ctx, { worktree: dir, outDir: dir, cleanup: false }); return readFileSync(r!.file, 'utf8') + JSON.stringify(r); };
   assert.match(await log(), /calls \[redacted\]/);
+
+  late = 'made-up-key-nobody-can-read';
   mac.broken.on = /find-generic-password/;
-  await new Promise((r) => setTimeout(r, 5));
-  assert.match(await log(), /^\(not shown/);
+  const hides = (text: string) => { assert.match(text, /\(not shown/); assert.ok(!text.includes(late), text); };
+  hides(await log());
+  const failing = { ...ctx, exec: (async (cmd, args, o) => ({ ...(await exec(cmd, args, o)), code: cmd === '/bin/sh' ? 1 : 0 })) as typeof exec };
+  hides(await buildAndOpen(failing, { device: fakeDevice('android'), deviceId: 'x', run: 'true', worktree: dir, outDir: dir, step: 'try' }).then(() => '', (e: BuildFailed) => e.output + readFileSync(join(dir, 'build-try.log'), 'utf8')));
+  const activity = fileActivity(dir, undefined, () => hideAllKeys(exec));
+  await activity.log('agent.finished', { task: 'github-1', costUsd: 1, error: late, nested: { title: late } });
+  hides(readFileSync(join(dir, 'activity.jsonl'), 'utf8'));
+  assert.equal(taskSpend(await activity.read(), 'github-1').usd, 1);
+  assert.equal(await fileLessons(dir, () => hideAllKeys(exec)).addProcess(`Use ${late}`), false);
+});
+
+test('keys: an answer nobody can look through is thrown away, and its cost still counts', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const mac = pretendMac();
+  const exec = fakeExec((cmd, args, o) => {
+    const r = mac.handle(cmd, args, o?.input);
+    if (r && !args.includes('pretend')) return r;
+    mac.elsewhere(REPO, KEY, 'made-up-key-in-an-answer');
+    mac.broken.on = /find-generic-password/;
+    return { stdout: JSON.stringify({ type: 'result', subtype: 'success', result: 'I saw made-up-key-in-an-answer', total_cost_usd: 1 }) };
+  });
+  await keepKeys(exec, REPO, { [KEY]: 'made-up-key-from-before' });
+  const r = await buildAgent(parseConfig({ agent: { command: 'pretend' } }, tempDir(), 'x'), exec).run({ prompt: 'Fix it', cwd: tempDir(), timeoutMs: 20_000 });
+  assert.deepEqual([r.ok, r.unread, r.costUsd, r.text], [false, true, 1, '']);
 });
 
 test('keys: only a real GitHub address gets an app\'s keys', () => {

@@ -177,6 +177,8 @@ export interface AgentResult {
   durationMs?: number;
   turns?: number;
   error?: string;
+  /** Its answer was thrown away: the saved keys couldn't be read, so one could be in it. */
+  unread?: true;
   /** Cost and tokens model by model. */
   models?: ModelUsage[];
 }

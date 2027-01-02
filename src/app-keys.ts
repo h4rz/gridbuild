@@ -210,8 +210,9 @@ export async function hideAllKeys(exec: Exec, again = false): Promise<boolean> {
 /** Right before something leaves this machine: a job takes long, and a key may have been saved since it began. */
 export async function knowAllKeys(exec: Exec): Promise<void> { if (!await hideAllKeys(exec)) throw new ConfigError(UNREADABLE); }
 export const NOT_SHOWN = '(not shown: the saved keys can\'t be read now, and one may be in it)';
-/** Keeps the output of a command or the AI engineer, which may have taken long, without a key saved since it began. */
-export const writeLog = async (exec: Exec, file: string, text: string): Promise<void> => writePrivate(file, await hideAllKeys(exec) ? text : `${NOT_SHOWN}\n`);
+/** The output of a command or the AI engineer, which may have taken long, without a key saved since it began. */
+export const withoutKeys = async (exec: Exec, text: string): Promise<string> => (await hideAllKeys(exec) ? hideKeys(text) : `${NOT_SHOWN}\n`);
+export const writeLog = async (exec: Exec, file: string, text: string): Promise<void> => writePrivate(file, await withoutKeys(exec, text));
 
 /** A project's settings, for another machine. Someone may have put a key in a command there, and no one said yes to sending it. */
 export async function keylessConfig(exec: Exec, config: object): Promise<object> {

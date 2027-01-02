@@ -253,7 +253,9 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     // Nothing here has changed yet, so when GitHub can't be reached the job goes back for later.
     try {
       // Its title goes into commits and commands.
-      task = hideKeysInState((await d.sources.find((s) => s.name === 'github')!.get(ref)) ?? work.task);
+      const now = (await d.sources.find((s) => s.name === 'github')!.get(ref)) ?? work.task;
+      await knowAllKeys(d.exec);
+      task = hideKeysInState(now);
       if (work.fix) await git(d.exec, d.config.repoDir, ['fetch', 'origin', d.config.baseBranch], 300_000);
     } catch (err) {
       await d.activity.log('job.put-back', { task: id, error: message(err) });
