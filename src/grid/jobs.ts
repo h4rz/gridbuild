@@ -93,7 +93,7 @@ export interface Job extends NewJob {
   reason?: string;
   /** While `blocked` for a key: a machine that has it takes the job by itself. */
   needsKey?: KeyMark;
-  /** While `working`: what it needed until this machine took it, for when it gives the job back before it began. */
+  /** While `working`: the key it needed when this machine took it. If the machine gives it back or is gone, it goes to one that has that key too. */
   neededKey?: KeyMark;
   /** Machines that stopped for a key, and when the app had opened there. Not again until it opens there with other keys. */
   keyStops?: Record<string, string>;
@@ -186,6 +186,10 @@ function find(s: State, ref: string): State['jobs'][number] {
   return found[0];
 }
 
+/** Changes every text in a value. */
+const inAll = (v: unknown, text: (t: string) => string): unknown => (typeof v === 'string' ? text(v) : Array.isArray(v) ? v.map((x) => inAll(x, text))
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inAll(x, text)])) : v);
+
 export function jobList(file: string, o: { now?: () => number; leaseMs?: number } = {}) {
   const now = o.now ?? Date.now;
   const { leaseMs = 10 * 60_000 } = o;
@@ -273,12 +277,12 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
   }
 
   /** Stopped for a key this machine has, and the app opened there with it since it last stopped there. */
-  const keyIsHere = (j: Job, { name, keysFor }: Machine) => j.state === 'blocked' && !!j.needsKey && !!keysFor?.jobs.includes(j.id) && j.keyStops?.[name] !== keysFor.opened;
+  const keyIsHere = (j: Job, { name, keysFor }: Machine) => !!(j.needsKey ?? j.neededKey) && !!keysFor?.jobs.includes(j.id) && j.keyStops?.[name] !== keysFor.opened;
 
-  /** The key it needed stays noted until the work has begun. */
+  /** The key it needed stays noted. */
   const begin = <J extends Job>(j: J) => {
-    const { needsKey } = j;
-    return Object.assign(renewed(settle(j, 'working')), { neededKey: needsKey });
+    const neededKey = j.needsKey ?? j.neededKey;
+    return Object.assign(renewed(settle(j, 'working')), { neededKey });
   };
 
   /** Puts a job back in the list, for one machine or for any. An attempt in progress stops counting. */
@@ -287,6 +291,9 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
     settle(j, 'waiting');
     Object.assign(j, { only, lost: 0, unlabelled: undefined });
   }
+
+  /** For anyone who asks: without what the AI engineer wrote. */
+  const shown = ({ request, fix, ...j }: State['jobs'][number]): Job => ({ ...j, ...(fix ? { fix: { base: fix.base, commit: fix.commit } } : {}) });
 
   function put(s: State, job: NewJob & { labelled?: boolean }): boolean {
     const id = `${job.repo}#${job.task.ref}`;
@@ -334,7 +341,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
           for (const j of s.jobs.filter(lapsed)) {
             if (j.lost + 1 >= MAX_LOST) settle(j, 'failed', `${MAX_LOST} times, the machine working on it stopped answering`);
           }
-          const fits = s.jobs.filter((j) => !mismatch(j, machine) && (lapsed(j) || ((j.state === 'waiting' || keyIsHere(j, machine)) && (!j.only || j.only === machine.name))));
+          const fits = s.jobs.filter((j) => !mismatch(j, machine) && ((lapsed(j) && (!j.neededKey || keyIsHere(j, machine))) || ((j.state === 'waiting' || (j.state === 'blocked' && keyIsHere(j, machine))) && (!j.only || j.only === machine.name))));
           const open = fits.filter((j) => !closed(s, j));
           // A job given to this machine, then a fix that only needs its proof, then the oldest.
           job = open.find((j) => j.only === machine.name) ?? open.find((j) => j.fix) ?? open[0];
@@ -417,7 +424,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         if (why) throw new GridError(`Can't give ${j.id} to ${m.name}: ${why}`);
         if (holder(j) === m.name) j.only = m.name;
         else putBack(j, m.name);
-        return j;
+        return shown(j);
       });
     },
 
@@ -426,7 +433,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
       return change((s) => {
         const j = find(s, ref);
         putBack(j);
-        return j;
+        return shown(j);
       });
     },
 
@@ -435,14 +442,14 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
       return change((s) => {
         const j = find(s, ref);
         putBack(j);
-        return settle(j, 'stopped');
+        return shown(settle(j, 'stopped'));
       });
     },
 
     /** Only reads. */
     status(): GridStatus {
       const s = load();
-      return { machines: s.machines, jobs: s.jobs.map(({ request, fix, ...j }) => ({ ...j, ...(fix ? { fix: { base: fix.base, commit: fix.commit } } : {}) })) };
+      return { machines: s.machines, jobs: s.jobs.map(shown) };
     },
 
     // The rest is for the machine in charge only. No message reaches it.
@@ -458,7 +465,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         for (const j of s.jobs) {
           j.task.title = text(j.task.title);
           if (j.reason) j.reason = text(j.reason);
-          if (j.fix?.summary) j.fix.summary = Object.fromEntries(Object.entries(j.fix.summary).map(([k, v]) => [k, typeof v === 'string' ? text(v) : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? text(x) : x)) : v]));
+          if (j.fix?.summary) j.fix.summary = inAll(j.fix.summary, text) as object;
           if (j.request) Object.assign(j.request, { title: text(j.request.title), body: text(j.request.body) });
         }
       });

@@ -12,6 +12,7 @@ import { dropAllKeys, dropKeys, hasMarked, hideAllKeys, hideSavedKeys, isReady, 
 import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { issueToTask } from '../src/github.ts';
+import { openJobs } from '../src/grid/team.ts';
 import { JobCantStart } from '../src/job.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { thisMachine } from '../src/machines/here.ts';
@@ -133,6 +134,29 @@ test('keys: a team\'s other machines can tell that they have the key a job needs
   assert.notEqual(keyMark(KEY).hash, mark.hash, 'another one for each stop');
   assert.equal(openedAt(REPO), undefined, 'not before the app opened with it');
   assert.equal(withoutKeyNames(`it doesn't build without the key ${KEY}`), 'it doesn\'t build without the key (a key)');
+});
+
+test('keys: saving one takes it out of the jobs a team keeps on this machine', async () => {
+  const t = await setup(() => {});
+  const jobs = openJobs();
+  jobs.add({ repo: REPO, task: { ...issue, title: `Broken with ${GOOD}` }, platforms: ['ios'], agent: 'claude' });
+  assert.ok(JSON.stringify(jobs.status()).includes(GOOD));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  assert.ok(!JSON.stringify(jobs.status()).includes(GOOD));
+  jobs.close();
+});
+
+test('keys: a task keeps every writer it ever had, and one nobody can name stays unknown', async () => {
+  const queue = fileQueue(tempDir());
+  const authors = async () => (await queue.list())[0].task.authors;
+  await queue.add({ ...issue, authors: ['owner'] });
+  await queue.add({ ...issue, authors: ['owner', ''] });
+  await queue.add({ ...issue, authors: ['owner'] });
+  assert.deepEqual(await authors(), ['owner', '']);
+  const old = fileQueue(tempDir());
+  await old.add({ ...issue, authors: undefined });
+  await old.add({ ...issue, authors: ['owner'] });
+  assert.deepEqual((await old.list())[0].task.authors, ['', 'owner']);
 });
 
 test('keys: a job from a stranger gets none, and what it can\'t show is NOT CHECKED', async () => {

@@ -177,7 +177,7 @@ async function keyedApp(m: Helper, authors: () => string[]): Promise<string[][]>
 
 test('whoever wrote on the issue when the work began still counts after their comment is gone', async () => {
   const w = await team();
-  let authors = ['maya', 'stranger'];
+  let authors = ['maya', 'stranger', ''];
   const laptop = await w.machine('laptop', (job) => (job.schema === PLAN_SCHEMA ? { data: { plan: 'Rewrite it', files: [], estimatedLines: 5000 } } : {}));
   const asked = await keyedApp(laptop, () => authors);
   await w.inCharge(async () => {
@@ -199,7 +199,9 @@ for (const platform of ['darwin', 'linux']) {
     c.after(() => Object.defineProperty(process, 'platform', { value: real }));
     const w = await team();
     const laptop = await w.machine('laptop', (job) => (job.schema === FIX_SCHEMA ? { data: { wrong: `${KEY} was unset`, changed: 'Fixed.', tested: '', notChecked: [] } } : {}));
-    await keyedApp(laptop, () => ['maya']);
+    // One of them deleted their GitHub account.
+    await keyedApp(laptop, () => ['maya', '']);
+    laptop.d.sources[0].onlyWriters = async () => true;
     const { grid } = laptop.t;
     let lost = 0;
     laptop.t.grid = (async (type: 'renew', body: { fix?: object }) => {

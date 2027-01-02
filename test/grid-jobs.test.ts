@@ -360,6 +360,31 @@ test('a job that stopped for a key goes to a machine that has it, and the others
   assert.equal(got(g.jobs.ask(withKey('b', 'tuesday'))).job, 'acme/app#1');
 });
 
+test('a machine that took a job for its key and stopped answering is replaced only by one that has that key too', () => {
+  const g = setup();
+  g.add(1);
+  g.jobs.end(claim('a', got(g.jobs.ask(machine('a')))), free, { state: 'blocked', reason: 'needs a key', needsKey: keyMark('EXPO_PUBLIC_MAPS_KEY') });
+  const keysFor = { jobs: ['acme/app#1'], opened: 'monday' };
+  got(g.jobs.ask(machine('b', { keysFor })));
+  g.pass(25);
+  assert.deepEqual(g.jobs.ask(machine('c')), { wait: 'no job for this machine' });
+  assert.equal(got(g.jobs.ask(machine('d', { keysFor }))).attempt, 3);
+  g.pass(25);
+  assert.deepEqual(g.jobs.ask(machine('c')), { wait: 'no job for this machine' });
+});
+
+test('what the AI engineer wrote goes only to the machine that works on the job, and a key saved later is taken out of it', () => {
+  const g = setup();
+  g.add(1);
+  const a = claim('a', got(g.jobs.ask(machine('a'))));
+  const told = { changed: 'Sends made-up-late-key', regression: { file: 'a.test.ts', name: 'works with made-up-late-key' } };
+  g.jobs.renew(a, free, { ...fix, summary: told });
+  g.jobs.end(a, free, { state: 'failed', reason: 'made-up-late-key was refused' });
+  g.jobs.hide((t) => t.replaceAll('made-up-late-key', '[redacted]'));
+  for (const reply of [g.jobs.status(), g.jobs.assign('1', 'a'), g.jobs.stop('1'), g.jobs.unassign('1')]) assert.ok(!/made-up|Sends|a\.test\.ts/.test(JSON.stringify(reply)));
+  assert.deepEqual(got(g.jobs.ask(machine('a'))).fix?.summary, { changed: 'Sends [redacted]', regression: { file: 'a.test.ts', name: 'works with [redacted]' } });
+});
+
 test('a job that stopped for a key doesn\'t go on once its issue lost the label', () => {
   const g = setup();
   g.add(1, { labelled: true });

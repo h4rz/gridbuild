@@ -6,12 +6,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fenceHolds, openFiles } from './agent/fence.ts';
-import { ConfigError, type Config } from './config.ts';
+import { ConfigError, gridbuildHome, type Config } from './config.ts';
 import type { Exec } from './exec.ts';
 import { resolveRepo } from './github.ts';
 import { keychainFile, keysDir, readKeychain, removeFromKeychain, saveToKeychain } from './keychain.ts';
 import { isMac } from './platform.ts';
-import { hideKeys } from './redact.ts';
+import { jobList } from './grid/jobs.ts';
+import { hideKeys, hideValues } from './redact.ts';
 import { writeState } from './state-file.ts';
 import type { Source, Task } from './types.ts';
 
@@ -109,11 +110,21 @@ export const jobGoesOn = (repo: string, task: string) => change(repo, (a) => { d
 
 export const MAC_ONLY = 'Gridbuild can\'t keep keys on this machine yet: it stores them only in a Mac\'s Keychain. Nothing was saved.';
 
+/** Takes them out of the jobs a team keeps on this machine: the others can ask for those at any time, and over SSH the Keychain is locked. */
+function hideInJobs(): void {
+  const file = join(gridbuildHome(), 'grid.db');
+  if (!existsSync(file)) return;
+  const jobs = jobList(file);
+  try { jobs.hide(hideKeys); } finally { jobs.close(); }
+}
+
 /** Saves the keys of one app. Gridbuild then has to see the app open with them before it takes its jobs. */
 export async function keepKeys(exec: Exec, repo: string, keys: Record<string, string>, platform = process.platform): Promise<void> {
   if (!isMac(platform)) throw new ConfigError(MAC_ONLY);
   // Checked before anything is saved: on a Mac where it fails, the AI engineer could read them.
   if (!await fenceHolds(exec)) throw new ConfigError('This Mac didn\'t keep a made-up file away from a sandboxed program, so the AI engineer could read the keys. Nothing was saved.');
+  hideValues(Object.values(keys), repo);
+  hideInJobs();
   const names = Object.keys(keys);
   const before = Object.fromEntries(names.map((n) => [n, savedAt(repo, n)]));
   const noted = () => change(repo, (a) => { for (const n of names) a.keys[n] = now(); delete a.openedAt; delete a.failed; delete a.notTried; });

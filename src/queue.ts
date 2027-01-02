@@ -71,6 +71,9 @@ export function lockStateDir(stateDir: string): { release(): void } {
   };
 }
 
+/** In a task's `authors`: someone nobody can name, so they never count as having write access. GitHub's deleted users are this too. */
+export const UNKNOWN = '';
+
 export function fileQueue(stateDir: string): Queue {
   const file = join(stateDir, 'queue.json');
 
@@ -112,8 +115,9 @@ export function fileQueue(stateDir: string): Queue {
       const known = items.find((i) => i.task.id === task.id);
       if (known) {
         // A new writer counts from now on, and one whose comment is gone still does: its work so far came from it.
-        if (task.authors?.some((a) => !known.task.authors?.includes(a))) {
-          known.task.authors = [...new Set([...(known.task.authors ?? []), ...task.authors])];
+        const before = known.task.authors ?? [UNKNOWN];
+        if (task.authors?.some((a) => !before.includes(a))) {
+          known.task.authors = [...new Set([...before, ...task.authors])];
           await save(items);
         }
         return false;

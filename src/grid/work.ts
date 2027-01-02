@@ -13,7 +13,8 @@ import { everyProject, monthOf, monthSpend, taskSpend } from '../limits.ts';
 import type { PrHost } from '../pr/host.ts';
 import { workTask, type Progress, type RunnerDeps } from '../runner.ts';
 import { dropKeyed } from '../proof/keyed.ts';
-import { hideKeysInState, redact } from '../redact.ts';
+import { hideKeys, hideKeysInState, redact } from '../redact.ts';
+import { UNKNOWN } from '../queue.ts';
 import { readState, writeState } from '../state-file.ts';
 import type { PullRequest, QueueItem, Task } from '../types.ts';
 import { branchFor, createWorktree, git, hasChanges, setAside, stopLeftovers } from '../worktree.ts';
@@ -55,7 +56,7 @@ async function keysFor(d: RunnerDeps, t: Team, repo: string) {
   const opened = app && openedAt(app);
   if (!opened) return undefined;
   const { jobs } = await t.grid('status', {});
-  return { opened, jobs: jobs.filter((j) => j.needsKey && j.repo.toLowerCase() === repo.toLowerCase() && hasMarked(app, j.needsKey)).map((j) => j.id) };
+  return { opened, jobs: jobs.filter((j) => (j.needsKey ?? j.neededKey) && j.repo.toLowerCase() === repo.toLowerCase() && hasMarked(app, (j.needsKey ?? j.neededKey)!)).map((j) => j.id) };
 }
 
 /** What this machine tells the one in charge about itself. */
@@ -77,9 +78,11 @@ export interface Own {
   job?: Job;
 }
 
-/** What the AI engineer said about its fix, without keys and their names. The test it named stays exact. */
+const clean = (text: string) => withoutKeyNames(hideKeys(text));
+/** What the AI engineer said about its fix, without keys and their names. A test it named has to stay exact, so one with a key in its name isn't told. */
 const shared = (summary: Progress['summary']) => summary && hideKeysInState({
-  ...summary, wrong: withoutKeyNames(summary.wrong), changed: withoutKeyNames(summary.changed), tested: withoutKeyNames(summary.tested), notChecked: summary.notChecked.map(withoutKeyNames),
+  ...summary, regression: clean(JSON.stringify(summary.regression ?? '')) === JSON.stringify(summary.regression ?? '') ? summary.regression : undefined,
+  wrong: withoutKeyNames(summary.wrong), changed: withoutKeyNames(summary.changed), tested: withoutKeyNames(summary.tested), notChecked: summary.notChecked.map(withoutKeyNames),
 });
 
 /** Another machine has it, or nobody. What was built here with keys goes, and it no longer waits for one here. */
@@ -206,9 +209,9 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     },
   };
 
+  let { task } = work;
   try {
     // Nothing here has changed yet, so when GitHub can't be reached the job goes back for later.
-    let task: Task;
     try {
       // Its title goes into commits and commands.
       task = hideKeysInState((await d.sources.find((s) => s.name === 'github')!.get(ref)) ?? work.task);
@@ -219,10 +222,9 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
       return id;
     }
     const resumed = await prepare(d, work, again);
-    // Someone may have taken back a comment since, but the work so far was made from it. Unknown counts as anyone.
+    // Someone may have taken back a comment since, but the work so far was made from it. 
     const earlier = resumed ? [(await attemptOf(d, id)).authors] : work.fix ? [work.fix.authors] : [];
-    const everyone = [task.authors, ...earlier];
-    task = { ...task, authors: everyone.every((a) => !!a) ? [...new Set(everyone.flatMap((a) => a!))] : undefined };
+    task = { ...task, authors: [...new Set([task.authors, ...earlier].flatMap((a) => a ?? [UNKNOWN]))] };
     await d.queue.add(task);
     const before = (await d.queue.list()).find((i) => i.task.id === id)!;
     // It ended here, but Gridbuild stopped before the machine in charge knew.
@@ -254,7 +256,7 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     }
   } catch (err) {
     if (d.signal?.aborted) return id;
-    await d.queue.add(work.task);
+    await d.queue.add(task);
     await d.queue.fail(id, message(err));
   } finally {
     kept.stop();
