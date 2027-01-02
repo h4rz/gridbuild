@@ -207,8 +207,8 @@ gridbuild secret remove EXPO_PUBLIC_MAPS_KEY    # or --all
 
 - **Where they are.** Encrypted in your Mac's Keychain, with no extra password. Someone has to be logged in on that Mac's screen, because its Keychain is locked over SSH. On Linux, Gridbuild refuses to keep keys rather than put them in a plain file.
 - **Who builds.** Gridbuild does, in a folder of its own. The AI engineer asks for a build and gets back what it printed, with the keys taken out. While a Mac keeps keys, the coding agent and every command it starts run in a macOS sandbox that can't open the keys, those builds, the apps installed in a simulator, or the settings file you took the keys from. Another copy of a key on your Mac, such as a second `.env` file, isn't covered. Tests and package installs get no keys.
-- **Who gets them.** Only jobs whose text was all written by people with write access, and only changes on a branch of your own repo. Never code from a fork.
-- **What is published.** Keys are taken out of pull requests, notes, logs and prompts, and nothing is pushed if a commit has one in it. Nothing can take a key out of a video, so Gridbuild keeps no video in which the AI engineer reported a problem with a key. If your app shows a key anywhere else, so does its video.
+- **Who gets them.** Only jobs whose text was all written by people with write access. `gridbuild check` uses them only for a branch of your own repo, and for a pull request only if the person who opened it has write access. Never code from a fork.
+- **What is published.** Keys are taken out of pull requests, notes, logs and prompts, and nothing is pushed if a commit has one in it. A value that is part of your repo's own name isn't hidden. Nothing can take a key out of a video, so Gridbuild keeps no video in which the AI engineer reported a problem with a key. If your app shows a key anywhere else, so does its video.
 - **Is it working?** Gridbuild opens the app once with its keys, and starts its jobs only after that worked.
 - **More than one machine.** `gridbuild machines add` offers to send the keys to each machine, after a yes for each, over your own SSH. With no one at the terminal, `--keys-file` sends them only to this machine and the ones named in the command. Removing a machine deletes its keys; if it can't be reached, Gridbuild says they're still there.
 - **Signing files and service accounts** are refused.
@@ -216,9 +216,9 @@ gridbuild secret remove EXPO_PUBLIC_MAPS_KEY    # or --all
 
 ### When Gridbuild needs you
 
-If a job turns out to need a key you haven't given, it stops with its work saved, and other jobs go on. Your Mac shows one alert, and one reminder the next day, with the job's number and never the key's name. `gridbuild needs-you` opens a page on that Mac with everything that waits for you: keys, plans to approve and sign-ins that ended.
+If a job turns out to need a key you haven't given, it stops with its work saved, and other jobs go on. While `gridbuild watch` runs, your Mac shows one alert, and one reminder the next day, with the job's number and never the key's name. `gridbuild needs-you` opens a page on that Mac with everything that waits for you: keys, plans to approve and sign-ins that ended.
 
-Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and the job carries on. Or press Skip: the job finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen. A key you already saved stays until you remove it.
+Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and `gridbuild watch` carries on with the job. If you started it with `gridbuild once`, run that again. The same goes for a task from a file and a dry run. Or press Skip: the job then finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen. A key you already saved stays until you remove it.
 
 The page only answers on the Mac itself (`127.0.0.1`), not on your network. Its link works once and ends after ten minutes, and other websites can't use it. It runs only while `gridbuild watch` or `gridbuild needs-you` does.
 
