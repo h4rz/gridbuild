@@ -148,9 +148,11 @@ export function needsActions(o: NeedsOptions): Actions {
       if (waits && app.state === 'failed' && !(app.needs && app.needs.name !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
       const steps: Step[] = [
         (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
-        app.state === 'ready' || !waits ? { state: 'ok', text: `App opened on ${self}` }
+        app.state === 'ready' ? { state: 'ok', text: `App opened on ${self}` }
+          // The job goes on all the same: it was told to, without the key the app stopped for.
+          : app.state === 'failed' && !waits ? { state: 'no', text: `App didn't open on ${self}`, note: app.why }
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
-          : app.state === 'not tried' && app.why ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
+          : app.state === 'not tried' && (app.why || !waits) ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
           : { state: 'wait', text: `Opening app on ${self}`, note: watched(stateDir) ? 'After the job that runs now' : busy(stateDir) ? 'When you start its job again' : 'Starts soon' },
         ...[...(known?.others.values() ?? [])].flat(),
       ];

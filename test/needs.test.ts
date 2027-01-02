@@ -126,6 +126,9 @@ test('needs you: paste, save, a live check, and a clear word when the key is wro
   await resumeJobs(t.d);
   await t.queue.claim('github-42');
   assert.match((await job()).job, /Job 42 is running again/);
+  // Going on without another key: the app didn't open, so the page doesn't say it did.
+  await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it stopped for another key', { name: 'EXPO_PUBLIC_MAPS_KEY', wrong: false });
+  assert.deepEqual((await job()).steps.map((s) => [s.state, s.text]), [['ok', 'Saved on this Mac'], ['no', 'App didn\'t open on this Mac']]);
   await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'It says "Invalid API key".', wrong: true });
   assert.equal((await job()).wrong, 'It says "Invalid API key".');
   const files = ['queue.json', 'activity.jsonl'].map((f) => readFileSync(join(t.stateDir, f), 'utf8')).join();
