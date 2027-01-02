@@ -5,13 +5,14 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dropKeys, keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../src/app-keys.ts';
-import { parseConfig } from '../src/config.ts';
+import { parseConfig, type Config } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
 import { writeFleet } from '../src/fleet.ts';
 import { status, tryKeyOf } from '../src/cli.ts';
 import { dueAlerts, openLink, showAlert } from '../src/needs/alert.ts';
+import { rememberProject } from '../src/limits.ts';
 import { endedSignIn, jobNeeds, resumeJobs, type Need } from '../src/needs/jobs.ts';
-import { needsActions } from '../src/needs/needs.ts';
+import { needsActions, watchNeeds } from '../src/needs/needs.ts';
 import { PAGE } from '../src/needs/page.ts';
 import { serveNeeds } from '../src/needs/server.ts';
 import { fileActivity } from '../src/activity.ts';
@@ -277,6 +278,37 @@ test('needs you: an issue goes on by itself only where `watch` runs', async () =
   assert.match(await next(), /gridbuild once 42`, once the Gridbuild that runs now has stopped/);
   writeFileSync(join(t.stateDir, 'watch.pid'), String(process.ppid));
   assert.equal(await next(), 'You can close this page.');
+});
+
+test('needs you: a page opened elsewhere shows every project on this machine, and the sign-ins their `watch` needs', async () => {
+  const t = await project();
+  const elsewhere = tempDir();
+  const other = parseConfig({ stateDir: elsewhere, agent: { provider: 'codex' } }, tempDir());
+  rememberProject(other);
+  await fileQueue(elsewhere).add({ id: 'github-7', source: 'github', ref: '7', title: 'x', body: '' });
+  await fileQueue(elsewhere).awaitKey('github-7', { repo: 'octo/other', repoDir: '/', name: KEY, why: 'x', wrong: false });
+  let code = 1;
+  const exec = fakeExec((cmd) => (cmd === 'codex' ? { code, stderr: 'Not logged in' } : {}));
+  const needs = watchNeeds({ exec, config: other, poke: () => {}, log: async () => {} });
+  const titles = async (config?: Config) => ((await needsActions({ exec: t.exec, config, poke: () => {} }).list({})) as { needs: Need[] }).needs.map((n) => n.title).sort();
+  const jobs = ['Job 38 has a plan to approve', 'Job 42 needs 1 key', 'Job 7 needs 1 key'];
+  await needs.look();
+  assert.deepEqual(await titles(), jobs, 'not when its `watch` has stopped');
+  for (const f of ['gridbuild.lock', 'watch.pid']) writeFileSync(join(elsewhere, f), `${process.ppid}\n`);
+  for (const config of [undefined, t.config]) assert.deepEqual(await titles(config), [...jobs, 'Sign in to Codex again']);
+  code = 0;
+  await needs.look();
+  assert.deepEqual(await titles(), jobs);
+});
+
+test('needs you: a key saved in the terminal, with nothing running, says what to do and can still be skipped', async () => {
+  const t = await project();
+  const { id } = (await t.list()).needs[0];
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.exec, 'octo/pocket-budget', { [KEY]: GOOD });
+  const r = (await t.actions.job({ id })) as { steps: { note?: string }[]; next: string; stuck: boolean };
+  assert.deepEqual([r.steps[1].note, r.stuck], ['When you start its job again', true]);
+  assert.match(r.next, /gridbuild watch/);
 });
 
 test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {

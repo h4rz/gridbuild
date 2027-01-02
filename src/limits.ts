@@ -32,11 +32,16 @@ export function rememberProject(config: Config): void {
   appendFileSync(elsewhere(), `${dir}\n`);
 }
 
-/** The activity of every project on this machine: this one's, all in ~/.gridbuild, and those with a folder elsewhere. */
-export async function everyProject(config: Config, events: ActivityEvent[]): Promise<ActivityEvent[]> {
+/** Where the projects on this machine may keep their state: every folder in ~/.gridbuild, and those elsewhere. */
+export function projectFolders(): string[] {
   let names: string[] = [];
-  try { names = readdirSync(gridbuildHome()); } catch { /* only this one */ }
-  const others = [...new Set([...names.map((n) => join(gridbuildHome(), n)), ...readElsewhere()])].filter((dir) => dir !== resolve(config.stateDir));
+  try { names = readdirSync(gridbuildHome()); } catch { /* none yet */ }
+  return [...new Set([...names.map((n) => join(gridbuildHome(), n)), ...readElsewhere()])];
+}
+
+/** The activity of every project on this machine. */
+export async function everyProject(config: Config, events: ActivityEvent[]): Promise<ActivityEvent[]> {
+  const others = projectFolders().filter((dir) => dir !== resolve(config.stateDir));
   return [events, ...(await Promise.all(others.map((dir) => fileActivity(dir).read())))].flat();
 }
 

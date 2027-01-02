@@ -2,7 +2,7 @@
 // `gridbuild needs-you`.
 import { readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { hideAllKeys, keepKeys, keylessConfig, NOT_SHOWN, readiness, savedAt } from '../app-keys.ts';
 import { requestApproval } from '../approval.ts';
 import { CONFIG_FILE, type Config } from '../config.ts';
@@ -12,10 +12,11 @@ import { keyProblem } from '../machines/app-keys.ts';
 import { overSsh } from '../machines/here.ts';
 import { addressOf, sameMachine } from '../machines/setup.ts';
 import { connect, lookUp, plain } from '../machines/ssh.ts';
+import { projectFolders } from '../limits.ts';
 import { fileQueue, watched, workedBy } from '../queue.ts';
 import { hideKeys, hideKeysInState, hideValues } from '../redact.ts';
 import { dueAlerts, openLink, showAlert } from './alert.ts';
-import { endedSignIn, jobNeeds, requestSkip, runningJobs, signInNeed, stateFolders, type Need } from './jobs.ts';
+import { endedSignIn, jobNeeds, notedSignIn, noteSignIn, requestSkip, runningJobs, signInNeed, stateFolders, type Need } from './jobs.ts';
 import { Say, serveNeeds, type Actions, type NeedsPage } from './server.ts';
 
 interface Step { state: 'ok' | 'no' | 'wait'; text: string; note?: string }
@@ -65,16 +66,17 @@ export function needsActions(o: NeedsOptions): Actions {
     try { return await work(overSsh(c.run)); } finally { await c.close(); }
   };
   const lookAtSignIns = async (): Promise<Need[]> => {
-    const agent = o.config?.agent;
-    if (!agent) return [];
     const fleet = await readFleet();
-    const here = await endedSignIn(o.exec, agent);
+    const agent = o.config?.agent;
+    const provider = agent?.provider ?? fleet.agent;
+    const here = agent && await endedSignIn(o.exec, agent);
+    if (!provider) return [];
     const there = await Promise.all(fleet.machines.filter((m) => m.name !== fleet.thisMachine).map(async (m) => {
       const ssh = addressOf(m, fleet);
       if (!ssh) return [];
       try {
         const c = await on({ ssh }, (h) => h('check', {}, 180_000));
-        return c[agent.provider].text === 'signed out' ? [signInNeed(m.name, agent.provider === 'claude' ? { name: 'Claude', command: 'claude auth login' } : { name: 'Codex', command: 'codex login' })] : [];
+        return c[provider].text === 'signed out' ? [signInNeed(m.name, provider === 'claude' ? { name: 'Claude', command: 'claude auth login' } : { name: 'Codex', command: 'codex login' })] : [];
       } catch { return []; }
     }));
     return [...(here ? [signInNeed(fleet.thisMachine ?? 'this Mac', here)] : []), ...there.flat()];
@@ -98,11 +100,16 @@ export function needsActions(o: NeedsOptions): Actions {
     async list() {
       if (!signIns || Date.now() - signIns.at > 5 * 60_000) signIns = { at: Date.now(), needs: lookAtSignIns().catch(() => []) };
       const jobs = await all();
-      const running = (await Promise.all((await stateFolders(o.config?.stateDir)).map(runningJobs))).reduce((a, b) => a + b, 0);
+      const folders = await stateFolders(o.config?.stateDir);
+      const running = (await Promise.all(folders.map(runningJobs))).reduce((a, b) => a + b, 0);
+      const self = (await readFleet()).thisMachine ?? 'this Mac';
+      // This project's own is looked at live.
+      const noted = (await Promise.all(projectFolders().filter((f) => !o.config || f !== resolve(o.config.stateDir)).map(notedSignIn))).flatMap((s) => (s ? [signInNeed(self, s)] : []));
       const goesTo: Record<string, string[]> = {};
       for (const n of jobs) if (n.key) { const t = await others(n.key.repo); goesTo[n.id] = [t.self, ...t.machines.map((m) => m.name)]; }
       // The other machines take a while: they show up at the next look.
-      return { needs: [...jobs, ...await soon(signIns.needs, [])], running, goesTo };
+      const ended = [...await soon(signIns.needs, []), ...noted];
+      return { needs: [...jobs, ...ended.filter((n, i) => ended.findIndex((x) => x.id === n.id) === i)], running, goesTo };
     },
 
     /** `machines`: the other ones ticked on the page. None gets a key without that. */
@@ -170,13 +177,13 @@ export function needsActions(o: NeedsOptions): Actions {
           : app.state === 'failed' && !waits ? { state: 'no', text: `App didn't open on ${self}`, note: app.why }
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
           : app.state === 'not tried' && (app.why || !waits) ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
-          : { state: 'wait', text: `Opening app on ${self}`, note: watched(stateDir) ? 'After the job that runs now' : busy(stateDir) ? 'When you start its job again' : 'Starts soon' },
+          : { state: 'wait', text: `Opening app on ${self}`, note: watched(stateDir) ? 'After the job that runs now' : known && !busy(stateDir) ? 'Starts soon' : 'When you start its job again' },
         ...[...(known?.others.values() ?? [])].flat(),
       ];
       const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`.`;
       const next = (await startAgain(need)) ?? 'You can close this page.';
       // Nothing moves until a person does something, so the job may also go on without.
-      return { steps, job, next, stuck: waits && app.state === 'not tried' && !!app.why };
+      return { steps, job, next, stuck: waits && app.state === 'not tried' && (!!app.why || (!known && !watched(stateDir))) };
     },
 
     async skip({ id }) {
@@ -204,8 +211,9 @@ export function watchNeeds(o: NeedsOptions & { config: Config; log: (type: strin
   return {
     /** Never holds up the work: the alert waits for you on its own. */
     async look() {
-      if (asking) return;
       const signIn = await endedSignIn(o.exec, o.config.agent);
+      await noteSignIn(o.config.stateDir, signIn);
+      if (asking) return;
       const needs = [...await jobNeeds(o.config.stateDir), ...(signIn ? [signInNeed((await readFleet()).thisMachine ?? 'this Mac', signIn)] : [])].filter((n) => !n.key?.saved || n.key.app.state === 'failed' || n.key.app.state === 'not tried' && !!n.key.app.why);
       const due = await dueAlerts(needs);
       if (!due.length) return;

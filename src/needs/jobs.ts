@@ -1,12 +1,13 @@
 // What waits for a person: a key an app needs, a plan to approve, a sign-in that ended. Everything is read from
 // files, so the page works whether `gridbuild watch` runs or not, and a change is a note for the next look.
-import { readdir, readFile, rm } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { readFile, rm } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 import { isReady, jobGoesOn, jobWaits, readiness, savedAt, type Readiness } from '../app-keys.ts';
 import { isWaiting } from '../approval.ts';
-import { gridbuildHome, type Config } from '../config.ts';
+import type { Config } from '../config.ts';
 import type { Exec } from '../exec.ts';
-import { fileQueue } from '../queue.ts';
+import { projectFolders } from '../limits.ts';
+import { fileQueue, watched } from '../queue.ts';
 import { hideKeys } from '../redact.ts';
 import type { RunnerDeps } from '../runner.ts';
 import { readState, writeState } from '../state-file.ts';
@@ -34,11 +35,10 @@ export const jobName = (item: Pick<QueueItem, 'task'>) => (item.task.source === 
 /** "octo/pocket-budget" as "Pocket Budget". */
 export const appName = (repo: string) => repo.split('/').at(-1)!.replace(/[-_]+/g, ' ').trim().replace(/(^| )[a-z]/g, (c) => c.toUpperCase()) || repo;
 
-/** Every state folder on this machine. One set by hand in gridbuild.json is known only to its own project. */
+/** Every state folder on this machine. */
 export async function stateFolders(own?: string): Promise<string[]> {
-  const names = await readdir(gridbuildHome()).catch(() => [] as string[]);
   const found: string[] = [];
-  for (const dir of new Set([...(own ? [own] : []), ...names.map((n) => join(gridbuildHome(), n))])) {
+  for (const dir of new Set([...(own ? [resolve(own)] : []), ...projectFolders()])) {
     if (await readFile(join(dir, 'queue.json')).then(() => true, () => false)) found.push(dir);
   }
   return found;
@@ -103,6 +103,7 @@ export async function resumeJobs(d: Pick<RunnerDeps, 'queue' | 'activity' | 'con
 export const keyMessage = (item: QueueItem): string =>
   `${jobName(item)} needs the key ${item.needsKey?.name}. Add it, or go on without it: run \`gridbuild needs-you\`. Or: \`gridbuild secret add ${item.needsKey?.name}\`.`;
 
+export interface SignIn { name: string; command: string }
 const AGENTS = { claude: { name: 'Claude', command: 'claude auth login' }, codex: { name: 'Codex', command: 'codex login' } } as const;
 
 /** The sign-in this machine's jobs need and no longer have. Only when the tool says so itself: anything else isn't proof. */
@@ -118,4 +119,9 @@ export async function endedSignIn(exec: Exec, agent: Config['agent'], env: NodeJ
   }
   return undefined;
 }
-export const signInNeed = (machine: string, s: { name: string; command: string }): Need => ({ id: `sign-in/${machine}/${s.name}`, kind: 'sign-in', where: machine, title: `Sign in to ${s.name} again`, signIn: s });
+const signInFile = (stateDir: string) => join(stateDir, 'sign-in.json');
+/** `watch` notes at each look what it found, for a page opened elsewhere: which sign-in a project needs depends on its settings and its environment. */
+export const noteSignIn = (stateDir: string, s: SignIn | undefined): Promise<void> => (s ? writeState(signInFile(stateDir), s) : rm(signInFile(stateDir), { force: true }));
+export const notedSignIn = async (stateDir: string): Promise<SignIn | undefined> => (watched(stateDir) ? (await readState(signInFile(stateDir)).catch(() => undefined)) as SignIn | undefined : undefined);
+
+export const signInNeed = (machine: string, s: SignIn): Need => ({ id: `sign-in/${machine}/${s.name}`, kind: 'sign-in', where: machine, title: `Sign in to ${s.name} again`, signIn: s });
