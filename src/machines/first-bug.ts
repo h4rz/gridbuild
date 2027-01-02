@@ -1,7 +1,10 @@
 // The end of `gridbuild machines add`: shows a few open issues that look like bugs in the app, and asks which one to
 // fix now and whether to keep watching. It only reads from GitHub, and starts nothing without a clear yes.
+import { readKeys } from '../app-keys.ts';
 import type { Exec } from '../exec.ts';
 import { steeringCheck } from '../github.ts';
+import { isMac } from '../platform.ts';
+import { hideKeys } from '../redact.ts';
 import { BLOCKED, FAILED, WORKING } from '../watch.ts';
 import { bold, yellow, type Screen } from './screen.ts';
 import { plain } from './ssh.ts';
@@ -40,10 +43,12 @@ export async function findBugs(exec: Exec, repo: string): Promise<Bug[] | undefi
   const bugs = [...open.filter(labelled), ...open.filter((i) => !labelled(i) && BUG_WORDS.test(i.title))].slice(0, SHOWN);
   const everyoneIn = view.code === 0 && ['PRIVATE', 'INTERNAL'].includes(view.stdout.trim());
   const canWrite = steeringCheck(exec, async () => repo);
+  // Someone may have pasted a key into a title. When the saved ones can't be read, nothing could tell.
+  const known = !isMac() || await readKeys(exec, repo).then(() => true, () => false);
   return Promise.all(bugs.map(async (i) => {
     const authors = [...new Set([i, ...(i.comments ?? [])].map((x) => x.author?.login ?? ''))];
     return {
-      number: i.number, title: plain(i.title), by: plain(i.author?.login ?? '') || 'someone',
+      number: i.number, title: known ? hideKeys(plain(i.title)) : '(title not shown: the saved keys can\'t be read)', by: plain(i.author?.login ?? '') || 'someone',
       stranger: !everyoneIn && (await Promise.all(authors.map(canWrite))).includes(false),
     };
   }));
