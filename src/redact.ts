@@ -98,7 +98,7 @@ export function hideKeysIn<T>(value: T, keep?: Set<string>): T {
 }
 
 /** What Gridbuild finds its own things by. A setting may have the same value as one of these, such as "github" or the name of a folder. */
-const OURS = new Set(['id', 'source', 'ref', 'url', 'authors', 'repoDir', 'repo', 'state', 'phase', 'platform', 'result', 'name', 'file', 'files', 'video', 'links', 'command', 'base', 'fix', 'skippedKeys']);
+const OURS = new Set(['id', 'source', 'ref', 'url', 'authors', 'repoDir', 'repo', 'state', 'phase', 'platform', 'result', 'name', 'file', 'files', 'video', 'links', 'base', 'fix', 'skippedKeys']);
 
 /** For what Gridbuild saves and reads back: the keys go out of the text in it, and it still finds everything. */
 export const hideKeysInState = <T>(value: T): T => hideKeysIn(value, OURS);

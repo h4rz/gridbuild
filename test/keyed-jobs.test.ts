@@ -8,7 +8,7 @@ import { basename, join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { closeFile, fenced, fenceProblems, keyedDir } from '../src/agent/fence.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA, PR_SCHEMA } from '../src/agent/prompt.ts';
-import { dropAllKeys, dropKeys, hideAllKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
+import { dropAllKeys, dropKeys, hideAllKeys, hideSavedKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { issueToTask } from '../src/github.ts';
@@ -18,7 +18,7 @@ import { requestSkip } from '../src/needs/jobs.ts';
 import { keyedCheckout, keyedEnv, keyItNames, NeedsKey, refuseKeyInCommits } from '../src/proof/keyed.ts';
 import { writeState } from '../src/state-file.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
-import { cut, hideValues } from '../src/redact.ts';
+import { cut, hideKeysInState, hideValues } from '../src/redact.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
@@ -32,6 +32,8 @@ Object.defineProperty(process, 'platform', { value: 'darwin' });
 
 const KEY = 'EXPO_PUBLIC_SHOP_KEY';
 const GOOD = 'made-up-good-key';
+/** For a shell: a command with a key in it is refused. */
+const IN_PARTS = 'made-up-"good"-key';
 const REPO = 'octo/shop';
 const issue: Task = { id: 'github-42', source: 'github', ref: '42', title: 'The upgrade screen is blank', body: 'It stays blank.', authors: ['owner'] };
 
@@ -429,7 +431,7 @@ test('keys: the AI engineer stays closed off for as long as a build with keys is
 });
 
 test('keys: a build that says a key it got is wrong asks for it again', async () => {
-  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'map.ts': `map(process.env.${KEY});\n` }); }, { source: 'start();\n', run: `if test -e map.ts && test "$${KEY}" != ${GOOD}; then echo "${KEY} is invalid"; exit 1; fi` });
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'map.ts': `map(process.env.${KEY});\n` }); }, { source: 'start();\n', run: `if test -e map.ts && test "$${KEY}" != ${IN_PARTS}; then echo "${KEY} is invalid"; exit 1; fi` });
   await keepKeys(t.deps.exec, REPO, { [KEY]: 'made-up-wrong-key' });
   await runOnce(t.deps, '42');
   const [item] = await t.deps.queue.list();
@@ -441,7 +443,7 @@ test('keys: a build that says a key it got is wrong asks for it again', async ()
 
 test('keys: of two keys, the one the build refuses is the one asked for', async () => {
   const second = 'EXPO_PUBLIC_MAPS_KEY';
-  const t = await setup(() => undefined, { source: `start(process.env.${KEY}, process.env.${second});\n`, run: `if test "$${KEY}" != ${GOOD}; then echo "${KEY} is invalid"; exit 1; fi` });
+  const t = await setup(() => undefined, { source: `start(process.env.${KEY}, process.env.${second});\n`, run: `if test "$${KEY}" != ${IN_PARTS}; then echo "${KEY} is invalid"; exit 1; fi` });
   await keepKeys(t.deps.exec, REPO, { [KEY]: 'made-up-wrong-key' });
   await t.deps.queue.add(issue);
   await t.deps.queue.claim('github-42');
@@ -579,6 +581,35 @@ test('keys: after Ctrl-C in a build with keys, the next start makes its closed c
   const left = await keyedCheckout(t.deps, 'github-42', 'HEAD');
   renameSync(left, join(t.state, 'gone'));
   assert.ok(await runOnce(t.deps, '42'), (await t.deps.queue.list())[0].error);
+  assert.doesNotMatch(await gitIn(t.repo, 'worktree', 'list', '--porcelain'), /keyed/);
+});
+
+test('keys: one in a command of gridbuild.json stops every job and trial build, and an older one leaves the saved progress', async () => {
+  const t = await setup(() => undefined, { writers: false, run: `KEY=${GOOD} true` });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await assert.rejects(runOnce(t.deps, '42'), /A command in gridbuild\.json has one of the saved keys in it/);
+  assert.match((await openWithKeys({ ...t.deps, repo: REPO, locked: true })).why!, /A command in gridbuild\.json has one of the saved keys/);
+  const args = { ...t.deps.config, proof: { ...t.deps.config.proof, ios: undefined }, agent: { ...t.deps.config.agent, args: ['--header', GOOD] } };
+  await assert.rejects(hideSavedKeys(t.deps.exec, args), /has one of the saved keys/);
+  await assert.rejects(hideSavedKeys(t.deps.exec, { ...args, agent: t.deps.config.agent, test: `npm test ${GOOD}` }), /has one of the saved keys/);
+  assert.deepEqual([t.builds.length, t.agent.jobs.length], [0, 0]);
+  assert.equal(hideKeysInState({ tests: { command: `npm test ${GOOD}` } }).tests.command, 'npm test [redacted]');
+});
+
+test('keys: Ctrl-C waits until the closed checkout is gone', async () => {
+  const t = await setup(() => undefined);
+  const src = (file: string) => JSON.stringify(new URL(`../src/${file}`, import.meta.url).href);
+  const r = await run(process.execPath, ['--input-type=module', '-e', `import { existsSync, writeFileSync } from 'node:fs';
+import { run, shutdown } from ${src('exec.ts')};
+import { keyedCheckout } from ${src('proof/keyed.ts')};
+const slow = async (cmd, args, o) => { if (args.includes('unlock')) await new Promise((r) => setTimeout(r, 300)); return run(cmd, args, o); };
+const path = await keyedCheckout({ exec: slow, config: ${JSON.stringify({ repoDir: t.repo, stateDir: t.state })} }, 'x', 'HEAD');
+writeFileSync(path + '/built', 'x');
+const before = existsSync(path);
+await shutdown();
+console.log(before, existsSync(path));
+process.exit();`], { env: { HOME: homedir() } });
+  assert.equal(r.stdout, 'true false\n', r.stderr);
   assert.doesNotMatch(await gitIn(t.repo, 'worktree', 'list', '--porcelain'), /keyed/);
 });
 

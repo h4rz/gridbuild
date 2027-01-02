@@ -133,7 +133,7 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
 
 /** `start` takes the machine. It comes before anything is claimed or changed. */
 async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>): Promise<string> {
-  await hideSavedKeys(d.exec, d.config.repoDir);
+  await hideSavedKeys(d.exec, d.config);
   await checkApprovals(d);
   const capped = monthCapMessage(d.config, await d.activity.read());
   if (capped) return `waiting: ${capped}`;

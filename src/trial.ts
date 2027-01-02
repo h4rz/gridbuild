@@ -3,7 +3,7 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileActivity } from './activity.ts';
-import { hideAllKeys, isReady, keysRepo, keyTimes, notTried, readiness, readKeys, startedTrying, tried as triedWith, UNREADABLE, type JobKeys } from './app-keys.ts';
+import { hideAllKeys, isReady, keyInCommand, keysRepo, keyTimes, notTried, readiness, readKeys, startedTrying, tried as triedWith, UNREADABLE, type JobKeys } from './app-keys.ts';
 import type { Config } from './config.ts';
 import { missingAppSettings } from './doctor.ts';
 import { firstLine, usefulEnd, type Exec } from './exec.ts';
@@ -71,6 +71,8 @@ export async function tryBuilds(o: {
   try {
     try { if (!o.locked) job = await startJob({ job: `a trial build in ${config.repoDir}`, config, devices, signal: o.signal, exec: o.exec }); } catch (err) { return none((err as Error).message); }
     if (!await hideAllKeys(o.exec, true)) return none(UNREADABLE);
+    const inCommand = keyInCommand(config);
+    if (inCommand) return none(inCommand);
     await mkdir(outDir, { recursive: true });
     try {
       const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);

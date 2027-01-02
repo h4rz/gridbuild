@@ -821,7 +821,7 @@ export async function refuseDuplicate(d: RunnerDeps, task: Task): Promise<void> 
 
 /** `gridbuild once <task>`: work one task now. */
 export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest | undefined> {
-  await hideSavedKeys(d.exec, d.config.repoDir);
+  await hideSavedKeys(d.exec, d.config);
   const task = await resolveTask(d, ref);
   await checkApprovals(d);
   const existing = (await d.queue.list()).find((i) => i.task.id === task.id);

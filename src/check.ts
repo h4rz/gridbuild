@@ -75,7 +75,7 @@ const FORK = "comes from a fork, so anyone could have written it, and checking i
 export async function findTarget(exec: Exec, config: Config, ref: string, allowFork = false): Promise<Target> {
   const { repoDir } = config;
   // First of all: the text of the change is shortened below.
-  await hideSavedKeys(exec, repoDir);
+  await hideSavedKeys(exec, config);
   const remote = config.github.fork?.remote ?? 'origin';
   const pr = /^(?:#?(\d+)|https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)(?:[/?#].*)?)$/.exec(ref);
   let found: { branch: string; base: string; after: string; title: string; body: string; id: string; mayUseKeys: Target['mayUseKeys']; pullRequest?: Target['pullRequest'] };

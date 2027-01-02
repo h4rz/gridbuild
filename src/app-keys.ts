@@ -155,11 +155,19 @@ export async function readKeys(exec: Exec, repo: string): Promise<Record<string,
 export const UNREADABLE = 'Not every key saved on this Mac can be read now, for this app or another one, so one could go unseen into what a job writes, and no job runs. Log in on the Mac\'s own screen and start Gridbuild there. If the Keychain lost a key, add it again or remove it with `gridbuild secret` in the folder of its app.';
 
 /** Before any text of a job is read, kept or logged: someone may have pasted a key into an issue or a review. */
-export async function hideSavedKeys(exec: Exec, repoDir: string): Promise<void> {
-  const repo = await keysRepo(exec, repoDir);
+export async function hideSavedKeys(exec: Exec, config: Config): Promise<void> {
+  const repo = await keysRepo(exec, config.repoDir);
   if (repo && isMac()) await readKeys(exec, repo);
   // Another app's may turn up as well.
   if (!await hideAllKeys(exec, true)) throw new ConfigError(UNREADABLE);
+  const problem = keyInCommand(config);
+  if (problem) throw new ConfigError(problem);
+}
+
+/** A key written in a command would reach every job, also those that may not have it, and show in the process list. Call it once the keys are known. */
+export function keyInCommand({ test, proof, agent }: Config): string | undefined {
+  const commands = [test, proof.ios?.run, proof.android?.run, agent.command, ...agent.args];
+  return commands.some((c) => c && hideKeys(c) !== c) ? 'A command in gridbuild.json has one of the saved keys in it, so nothing was started. Take it out of that file: Gridbuild gives the key to the builds itself.' : undefined;
 }
 
 let allHidden = '';
