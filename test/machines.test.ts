@@ -13,6 +13,7 @@ import { overSsh, thisMachine } from '../src/machines/here.ts';
 import { findMachines } from '../src/machines/find.ts';
 import { quietScreen, type Screen } from '../src/machines/screen.ts';
 import { inLoginSession } from '../src/machines/session.ts';
+import { hideValues } from '../src/redact.ts';
 import { addMachines, parseMachine, readMachineAnswers, removeMachine, settleAgents, table } from '../src/machines/setup.ts';
 import { plain } from '../src/machines/ssh.ts';
 import { defaultAsk } from '../src/setup.ts';
@@ -226,6 +227,18 @@ test('machines: Gridbuild is installed where it is missing, and the app is tried
     assert.ok(existsSync(join(net.homes.studio, '.gridbuild/repos/octo/shop/gridbuild.json')));
     assert.match(said.join('\n'), /studio, Android: adb is not installed/);
     assert.deepEqual((await fleetOf(net, 'studio')).repos, ['octo/shop']);
+
+    // Nobody said yes to sending a key that someone put in a command.
+    const key = 'made-up-key-in-a-command';
+    hideValues([key]);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify({ proof: { android: { run: `KEY=${key} true` } } }));
+    const sent: string[] = [];
+    const o = options(net);
+    await addMachines({ ...o, exec: (cmd, args, x) => { sent.push(args.join(' '), x?.input ?? ''); return o.exec(cmd, args, x); }, repoDir, machines: ['me@studio'], answers: readMachineAnswers({ trust: [net.codes.studio], 'try-build': true }) });
+    assert.match(said.join('\n'), /couldn't tell which keys your app's builds miss there: gridbuild\.json has one of the app's keys in it/);
+    assert.match(said.join('\n'), /studio: the app wasn't tried: gridbuild\.json has one/);
+    assert.doesNotMatch([...sent, ...said].join('\n'), /made-up-key-in/);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify(config));
 
     // One that can't tell which keys its builds miss is never taken for one that misses none.
     script(join(bin, 'gh'), 'echo "no access" >&2; exit 1');

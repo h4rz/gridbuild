@@ -187,6 +187,14 @@ export async function hideAllKeys(exec: Exec, again = false): Promise<boolean> {
 }
 export const NOT_SHOWN = '(not shown: the saved keys can\'t be read now, and one may be in it)';
 
+/** A project's settings, for another machine. Someone may have put a key in a command there, and no one said yes to sending it. */
+export async function keylessConfig(exec: Exec, config: object): Promise<object> {
+  if (!await hideAllKeys(exec)) throw new ConfigError('The saved keys can\'t be read now, and one may be in gridbuild.json, so it wasn\'t sent.');
+  const text = JSON.stringify(config);
+  if (hideKeys(text) !== text) throw new ConfigError('gridbuild.json has one of the app\'s keys in it, so it wasn\'t sent. Take the key out of that file first.');
+  return config;
+}
+
 /** True when everyone who wrote the task may change the app's code anyway. */
 export async function mayUseKeys(sources: Source[], task: Task): Promise<boolean> {
   if (task.change) return false; // `check` decides by where the code comes from

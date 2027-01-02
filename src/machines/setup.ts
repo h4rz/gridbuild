@@ -3,6 +3,7 @@
 // answered, it changes nothing but what you say yes to on the way. Everything can be a flag.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { keylessConfig } from '../app-keys.ts';
 import { CONFIG_FILE, ConfigError } from '../config.ts';
 import { firstLine, type Exec, type Interactive } from '../exec.ts';
 import { fleetFile, NAME, readFleet, REPO, SSH, type Fleet, type Machine } from '../fleet.ts';
@@ -386,7 +387,8 @@ async function giveKeys(o: AddOptions, team: Member[]): Promise<string[]> {
   const named = o.machines.map((m) => parseMachine(m).name);
   const left: string[] = [];
   const machines = (await Promise.all(team.map(async (m) => {
-    const missing = await m.here('missingKeys', { repo, config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000).catch((err): string[] => { left.push(`${m.name}: couldn't tell which keys your app's builds miss there: ${why(err)}`); return []; });
+    const ask = async () => m.here('missingKeys', { repo, config: m.ssh ? await keylessConfig(o.exec, config) : config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000);
+    const missing = await ask().catch((err): string[] => { left.push(`${m.name}: couldn't tell which keys your app's builds miss there: ${why(err)}`); return []; });
     return { name: m.name, here: m.here, missing, bystander: m.ssh !== undefined && !named.includes(m.name) };
   }))).filter((m) => m.missing.length);
   return [...left, ...await sendAppKeys({ screen: o.screen, interactive: o.interactive, write: o.write, repo, machines, file: o.answers.keysFile, dir: process.cwd() })];
@@ -415,7 +417,7 @@ async function tryApp(o: AddOptions, team: Member[], left: string[]): Promise<Bu
   await o.screen.live(lines, Promise.all(team.map(async (m) => {
     try {
       if (m.ssh && !repo) throw new Error('this repo has no GitHub address to copy it from');
-      const tried = await m.here('build', { repo: repo ?? 'local/app', config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 2 * 3600_000);
+      const tried = await m.here('build', { repo: repo ?? 'local/app', config: m.ssh ? await keylessConfig(o.exec, config) : config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 2 * 3600_000);
       built.set(m.name, tried);
       for (const t of tried) if (t.result !== 'opened') left.push(`${m.name}, ${NAMES[t.platform]}: ${plain(firstLine(t.detail))}`);
     } catch (err) {

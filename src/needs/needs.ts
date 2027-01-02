@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
-import { hideAllKeys, keepKeys, NOT_SHOWN, readiness, savedAt } from '../app-keys.ts';
+import { hideAllKeys, keepKeys, keylessConfig, NOT_SHOWN, readiness, savedAt } from '../app-keys.ts';
 import { requestApproval } from '../approval.ts';
 import { CONFIG_FILE, type Config } from '../config.ts';
 import type { Exec } from '../exec.ts';
@@ -131,7 +131,7 @@ export function needsActions(o: NeedsOptions): Actions {
               show({ state: 'wait', text: `Opening app on ${m.name}`, note: minutes(began) });
               try {
                 const config = JSON.parse(await readFile(join(k.repoDir, CONFIG_FILE), 'utf8')) as object;
-                const tried = await here('build', { repo: k.repo, config }, 2 * 3600_000);
+                const tried = await here('build', { repo: k.repo, config: await keylessConfig(o.exec, config) }, 2 * 3600_000);
                 const bad = tried.find((t) => t.result !== 'opened');
                 show(bad ? { state: 'no', text: `App didn't open on ${m.name}`, note: bad.detail } : { state: 'ok', text: `App opened on ${m.name}` });
               } finally { clearInterval(ticking); }
