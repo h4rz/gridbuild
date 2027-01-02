@@ -529,6 +529,26 @@ test('keys: work done while a job waits for its key is tested and filmed again, 
   assert.match(aside.map((f) => readFileSync(join(run, f), 'utf8')).join(), /my draft/);
 });
 
+test('keys: a settings file left in a paused job\'s folder is never copied or thrown away', async () => {
+  let asked = false;
+  const t = await setup((job, step) => {
+    if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
+    if (step === 'fix' || job.prompt.includes('before the fix') || asked) return undefined;
+    asked = true;
+    return { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } };
+  });
+  await runOnce(t.deps, '42');
+  const file = join(t.state, 'worktrees/github-42/my.env');
+  writeFiles(join(t.state, 'worktrees/github-42'), { 'my.env': `${KEY}=${GOOD}\n` });
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await runOnce(t.deps, '42');
+  const [item] = await t.deps.queue.list();
+  assert.match(item.error!, /have one of the app's keys in them, so nothing was copied or thrown away/);
+  assert.deepEqual([t.pushed, readFileSync(file, 'utf8')], [[], `${KEY}=${GOOD}\n`]);
+  assert.ok(!allText(join(t.state, 'runs')).includes(GOOD));
+});
+
 test('keys: an app isn\'t tried while another job has this machine, and nothing is noted against its keys', async () => {
   const t = await setup(() => undefined);
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });

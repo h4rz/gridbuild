@@ -3,7 +3,7 @@
 // restart resumes where it stopped.
 import { verifyRegression, regressionCheck, parseRegression, restoreRegression } from './proof/regression.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, PR_SCHEMA, prPrompt, readPrTemplate, readRepoRules, readRepoSkills, type FixDevice, type FixSummary, type Plan } from './agent/prompt.ts';
 import { checkApprovals, waitingMessage } from './approval.ts';
@@ -24,7 +24,7 @@ import { missingAppSettings } from './doctor.ts';
 import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
-import { hideKeysInState, redact, writePrivate } from './redact.ts';
+import { hideKeys, hideKeysInState, redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
@@ -129,8 +129,17 @@ async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: strin
   const diff = (to: string, ...what: string[]) => ['diff', '--binary', `--output=${to}`, ...what];
   // Staged work can differ from what is in the files now, so it gets a copy of its own.
   const staged = (await d.exec('git', ['diff', '--cached', '--quiet'], { cwd: dir, timeoutMs: 60_000 })).code !== 0;
-  for (const args of [...(staged ? [diff(file.replace('.patch', '-staged.patch'), '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(file, 'HEAD')]) {
+  const files = [file, ...(staged ? [file.replace('.patch', '-staged.patch')] : [])];
+  for (const args of [...(staged ? [diff(files[1], '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(file, 'HEAD')]) {
     if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
+  }
+  // Someone may have put a .env there. A copy would be one the AI engineer can read, and throwing it away could lose the key.
+  for (const f of files) {
+    const text = await readFile(f, 'utf8').catch(() => undefined);
+    if (text !== undefined && hideKeys(text) === text) continue;
+    await Promise.all(files.map((x) => rm(x, { force: true })));
+    if (text === undefined) return false;
+    throw new Error(`The uncommitted changes in ${dir} have one of the app's keys in them, so nothing was copied or thrown away. Move that file out of there, then run \`gridbuild once ${task.id}\` again.`);
   }
   await d.activity.log('worktree.changes-saved', { task: task.id, file });
   return true;
