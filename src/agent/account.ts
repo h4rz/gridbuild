@@ -1,6 +1,7 @@
 // Which models and which AI account the AI engineer may use: `agent.allowedModels` and
 // `agent.companyAccountOnly`. `gridbuild doctor` reports these problems and `once` and `run` refuse to start.
-import type { Config } from '../config.ts';
+import type { AgentProvider, Config } from '../config.ts';
+import type { Exec } from '../exec.ts';
 
 type AgentConfig = Config['agent'];
 
@@ -64,4 +65,11 @@ export function describeAgent(agent: AgentConfig): string {
     ? `company account only (${agent.provider === 'codex' ? 'OPENAI_API_KEY, CODEX_API_KEY or OPENAI_BASE_URL' : 'ANTHROPIC_API_KEY or ANTHROPIC_BASE_URL'})`
     : 'any account the coding agent is signed in with';
   return `${agent.provider}, ${models}; ${account}`;
+}
+
+/** Whether the coding agent is signed in on this machine. API keys and gateways don't count. */
+export async function hasLogin(exec: Exec, provider: AgentProvider): Promise<boolean> {
+  if (provider === 'codex') return (await exec('codex', ['login', 'status'], { timeoutMs: 15_000 })).code === 0;
+  const r = await exec('claude', ['auth', 'status', '--json'], { timeoutMs: 15_000 });
+  try { return r.code === 0 && JSON.parse(r.stdout).loggedIn === true; } catch { return false; }
 }

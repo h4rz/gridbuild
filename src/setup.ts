@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
+import { hasLogin } from './agent/account.ts';
 import { CONFIG_FILE, ConfigError, loadConfig, parseConfig, repoIdentity, starterConfig } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { iosSimulator } from './devices/ios.ts';
@@ -279,19 +280,14 @@ export interface Machine {
 
 export async function look(exec: Exec, env: NodeJS.ProcessEnv, mac: boolean, devices: DeviceProvider[], wants: { ios: boolean; android: boolean }): Promise<Machine> {
   const ok = async (cmd: string, args = ['--version']) => (await exec(cmd, args, { timeoutMs: 15_000 })).code === 0;
-  const claudeSignedIn = async () => {
-    if (env.ANTHROPIC_API_KEY) return true;
-    const r = await exec('claude', ['auth', 'status', '--json'], { timeoutMs: 15_000 });
-    try { return r.code === 0 && JSON.parse(r.stdout).loggedIn === true; } catch { return false; }
-  };
   const [brew, npm, git, gh, claude, codex, tools, xcode] = await Promise.all([
     mac ? ok('brew') : Promise.resolve(false), ok('npm'), ok('git'), ok('gh'), ok('claude'), ok('codex'), findDeviceTools(exec),
     mac && wants.ios ? ok('xcodebuild', ['-version']) : Promise.resolve(false),
   ]);
   const [ghSignedIn, claudeIn, codexIn] = await Promise.all([
     gh ? ok('gh', ['auth', 'token']) : Promise.resolve(false),
-    claude ? claudeSignedIn() : Promise.resolve(false),
-    codex ? ok('codex', ['login', 'status']) : Promise.resolve(false),
+    claude ? env.ANTHROPIC_API_KEY ? Promise.resolve(true) : hasLogin(exec, 'claude') : Promise.resolve(false),
+    codex ? hasLogin(exec, 'codex') : Promise.resolve(false),
   ]);
   const problems = (platform: 'ios' | 'android', want: boolean) => {
     const d = devices.find((x) => x.platform === platform);
