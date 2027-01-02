@@ -587,11 +587,12 @@ test('keys: after Ctrl-C in a build with keys, the next start makes its closed c
 test('keys: one in a command of gridbuild.json stops every job and trial build, and an older one leaves the saved progress', async () => {
   const t = await setup(() => undefined, { writers: false, run: `KEY=${GOOD} true` });
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
-  await assert.rejects(runOnce(t.deps, '42'), /A command in gridbuild\.json has one of the saved keys in it/);
-  assert.match((await openWithKeys({ ...t.deps, repo: REPO, locked: true })).why!, /A command in gridbuild\.json has one of the saved keys/);
+  await assert.rejects(runOnce(t.deps, '42'), /A command or link in gridbuild\.json has one of the saved keys in it/);
+  assert.match((await openWithKeys({ ...t.deps, repo: REPO, locked: true })).why!, /A command or link in gridbuild\.json has one of the saved keys/);
   const args = { ...t.deps.config, proof: { ...t.deps.config.proof, ios: undefined }, agent: { ...t.deps.config.agent, args: ['--header', GOOD] } };
   await assert.rejects(hideSavedKeys(t.deps.exec, args), /has one of the saved keys/);
   await assert.rejects(hideSavedKeys(t.deps.exec, { ...args, agent: t.deps.config.agent, test: `npm test ${GOOD}` }), /has one of the saved keys/);
+  await assert.rejects(hideSavedKeys(t.deps.exec, { ...args, agent: t.deps.config.agent, proof: { ...args.proof, deepLink: `shop://open?token=${GOOD}` } }), /has one of the saved keys/);
   assert.deepEqual([t.builds.length, t.agent.jobs.length], [0, 0]);
   assert.equal(hideKeysInState({ tests: { command: `npm test ${GOOD}` } }).tests.command, 'npm test [redacted]');
 });

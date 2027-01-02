@@ -164,10 +164,10 @@ export async function hideSavedKeys(exec: Exec, config: Config): Promise<void> {
   if (problem) throw new ConfigError(problem);
 }
 
-/** A key written in a command would reach every job, also those that may not have it, and show in the process list. Call it once the keys are known. */
+/** A key written in a command or the link the app is opened with would reach every job, also those that may not have it, and show in the process list. Call it once the keys are known. */
 export function keyInCommand({ test, proof, agent }: Config): string | undefined {
-  const commands = [test, proof.ios?.run, proof.android?.run, agent.command, ...agent.args];
-  return commands.some((c) => c && hideKeys(c) !== c) ? 'A command in gridbuild.json has one of the saved keys in it, so nothing was started. Take it out of that file: Gridbuild gives the key to the builds itself.' : undefined;
+  const commands = [test, proof.ios?.run, proof.android?.run, proof.deepLink, agent.command, ...agent.args];
+  return commands.some((c) => c && hideKeys(c) !== c) ? 'A command or link in gridbuild.json has one of the saved keys in it, so nothing was started. Take it out of that file: Gridbuild gives the key to the builds itself.' : undefined;
 }
 
 let allHidden = '';
