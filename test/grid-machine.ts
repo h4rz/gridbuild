@@ -7,7 +7,8 @@
 //
 // While the file `needs-key` is there, the fixed app builds only with a key. Each machine has a pretend Keychain.
 // While the file `hold-<name>-<step>` is there, that machine hangs in that step: `fix`, `test` or `open-pr`.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
@@ -38,6 +39,8 @@ const SELF = import.meta.filename;
 
 export interface Pr { number: number; url: string; headRefName: string; title: string; body: string; state: string; isCrossRepository: boolean; commit: string }
 
+/** Other processes read these files at any moment, and must never see half of one. */
+const writeWhole = (path: string, text: string) => { const part = join(tmpdir(), `gridbuild-team-${process.pid}.part`); writeFileSync(part, text); renameSync(part, path); };
 export const readPrs = (world: string): Pr[] => readdirSync(join(world, 'prs')).sort().map((f) => JSON.parse(readFileSync(join(world, 'prs', f), 'utf8')) as Pr);
 export const readLabels = (world: string): string[] => JSON.parse(readFileSync(join(world, 'labels'), 'utf8')) as string[];
 export const openList = (world: string) => jobList(join(world, 'grid.db'), { leaseMs: LEASE_MS });
@@ -55,7 +58,7 @@ async function gh(world: string, me: string, args: string[], origin: string): Pr
   if (a === 'issue' && b === 'edit') {
     const has = new Set(readLabels(world));
     args.forEach((x, i) => { if (x === '--add-label') has.add(args[i + 1]); if (x === '--remove-label') has.delete(args[i + 1]); });
-    writeFileSync(join(world, 'labels'), JSON.stringify([...has]));
+    writeWhole(join(world, 'labels'), JSON.stringify([...has]));
     return {};
   }
   if (a === 'pr' && b === 'list') return { stdout: JSON.stringify(readPrs(world).filter((p) => !args.includes('--head') || p.headRefName === after('--head'))) };
@@ -64,7 +67,7 @@ async function gh(world: string, me: string, args: string[], origin: string): Pr
     const number = readPrs(world).length + 1;
     const commit = (await run('git', ['ls-remote', origin, `refs/heads/${after('--head')}`])).stdout.split(/\s/)[0];
     const pr: Pr = { number, url: `https://github.com/acme/app/pull/${number}`, headRefName: after('--head'), title: after('--title'), body: readFileSync(after('--body-file'), 'utf8'), state: 'OPEN', isCrossRepository: false, commit };
-    writeFileSync(join(world, 'prs', `${number}.json`), JSON.stringify(pr));
+    writeWhole(join(world, 'prs', `${number}.json`), JSON.stringify(pr));
     appendFileSync(join(world, 'opened'), `${me}\n`);
     return { stdout: `${pr.url}\n` };
   }
@@ -100,7 +103,7 @@ async function main([command, world, name, noWork]: string[]): Promise<void> {
     if (keyed) {
       if (existsSync(keychain)) for (const [k, v] of JSON.parse(readFileSync(keychain, 'utf8')) as [string, string][]) mac.items.set(k, v);
       const r = mac.handle(cmd, args, o?.input) ?? fakeFfmpeg(cmd, args);
-      if (cmd === 'security') writeFileSync(keychain, JSON.stringify([...mac.items]));
+      if (cmd === 'security') writeWhole(keychain, JSON.stringify([...mac.items]));
       if (r) return reply(r);
       // An app's keys belong to the repo on GitHub it came from.
       if (cmd === 'git' && args.join(' ').endsWith('remote get-url origin')) return reply({ stdout: 'https://github.com/acme/app.git\n' });
