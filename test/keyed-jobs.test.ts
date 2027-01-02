@@ -556,6 +556,23 @@ for (const key of ['this app\'s', 'one sent only to another machine']) test(`key
   assert.doesNotMatch(allText(join(t.state, 'runs')), /made-up-(staged|loose)/);
 });
 
+test('keys: after Ctrl-C in a build with keys, the next start makes its closed checkout again', async () => {
+  const stop = new AbortController();
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' }); else if (isReady(REPO)) stop.abort(); });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  const inner = t.deps.exec;
+  const exec = (async (cmd, args, opts) => (stop.signal.aborted && !opts?.whileStopping ? { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false } : inner(cmd, args, opts))) as Exec;
+  assert.equal(await runOnce({ ...t.deps, exec, signal: stop.signal }, '42'), undefined);
+  assert.doesNotMatch(await gitIn(t.repo, 'worktree', 'list', '--porcelain'), /keyed/);
+  await t.deps.queue.release('github-42');
+
+  // One an older stop left: its folder is gone, and git still has it locked.
+  const left = await keyedCheckout(t.deps, 'github-42', 'HEAD');
+  renameSync(left, join(t.state, 'gone'));
+  assert.ok(await runOnce(t.deps, '42'), (await t.deps.queue.list())[0].error);
+  assert.doesNotMatch(await gitIn(t.repo, 'worktree', 'list', '--porcelain'), /keyed/);
+});
+
 test('keys: no job or trial build starts while another app\'s key can\'t be read, also when it could be before', async () => {
   const t = await setup(() => undefined);
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });

@@ -72,9 +72,12 @@ export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec' | 'keys'>, 
 /** Deletes everything built with keys for this task. */
 export async function dropKeyed(ctx: Pick<Ctx, 'config' | 'exec'>, task: string): Promise<void> {
   const dir = folder(ctx.config, task);
-  if (!existsSync(dir)) return;
-  await ctx.exec('git', ['worktree', 'unlock', join(dir, 'app')], { cwd: ctx.config.repoDir, timeoutMs: 30_000 });
-  await removeDetachedWorktree(ctx.exec, ctx.config.repoDir, join(dir, 'app')).catch(() => {});
+  if (!existsSync(keyedDir())) return;
+  // Also on Ctrl-C: a checkout whose folder goes while git has it locked stays in git's list, and can't be made again.
+  const exec: Exec = (cmd, args, o) => ctx.exec(cmd, args, { ...o, whileStopping: true });
+  // And when the folder is gone already, for one that was left like that.
+  await exec('git', ['worktree', 'unlock', join(dir, 'app')], { cwd: ctx.config.repoDir, timeoutMs: 30_000 });
+  await removeDetachedWorktree(exec, ctx.config.repoDir, join(dir, 'app')).catch(() => {});
   await rm(dir, { recursive: true, force: true });
 }
 
