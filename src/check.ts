@@ -190,6 +190,7 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
     await stopServers(exec, worktree);
     // The after build may go on from this one, unless it went wrong or changed the checkout.
     const usable = !before.buildFailed && !before.lockChanged && !(await hasChanges(exec, worktree));
+    if (!usable) await dropKeyed(d, task.id);
     if (!usable || (await exec('git', ['checkout', '-q', '--detach', target.after], { cwd: worktree, timeoutMs: 120_000 })).code !== 0) await checkout(target.after);
 
     const noPackages = config.test ? await installPackages(d, { task: task.id, dir: worktree }) : undefined;

@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA } from '../src/agent/prompt.ts';
-import { keepKeys } from '../src/app-keys.ts';
+import { keepKeys, keyTimes, tried } from '../src/app-keys.ts';
 import { checkChange, checkExitCode, checkJson, findTarget, formatCheck, type CheckOptions } from '../src/check.ts';
 import { parseConfig, type Config } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
@@ -263,4 +263,23 @@ test('check: an app that doesn\'t open with its keys is not built with them', as
   const d = { ...t.deps, exec };
   await assert.rejects(checkChange(d, await findTarget(exec, d.config, '7'), {}), /didn't open here with its keys/);
   assert.equal(builds.length, 1, 'only the try, and nothing of the change');
+});
+
+test('check: after a build with keys that failed, the next one starts from nothing it left', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const notes = tempDir();
+  const t = await setup({ 'src/greeting.js': NEW }, { base: { 'build.sh': `[ ! -e node_modules ] || touch ${notes}/reused; touch ${notes}/built; mkdir -p node_modules; ! grep -q Helo src/greeting.js` }, run: 'sh build.sh' });
+  const mac = pretendMac();
+  const exec = (async (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('get-url')) return { code: 0, stdout: 'https://github.com/o/app.git\n', stderr: '', timedOut: false };
+    const r = mac.handle(cmd, args, opts?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : t.exec(cmd, args, opts);
+  }) as Exec;
+  await keepKeys(exec, 'o/app', { EXPO_PUBLIC_SHOP_KEY: 'made-up-check-key' });
+  await tried('o/app', keyTimes('o/app'));
+  const d = { ...t.deps, exec, devices: [{ ...fakeDevice('ios'), frontApp: async () => 'com.app' }] };
+  const r = await checkChange(d, await findTarget(exec, d.config, '7'), {});
+  assert.match(r.checks.find((c) => c.id === 'ios-video')!.reason!, /it works in the after video/);
+  assert.deepEqual(readdirSync(notes), ['built']);
 });
