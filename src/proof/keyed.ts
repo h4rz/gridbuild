@@ -212,7 +212,7 @@ export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base
   const known = ((await readState(file)) as string[] | undefined) ?? [];
   if (!hidesKeys() && !known.length) return;
   const mark = `commit-${randomUUID()} `;
-  const r = await exec('git', ['log', '-p', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
+  const r = await exec('git', ['log', '-p', '-U0', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
   if (r.code !== 0 || r.stdout.includes(CUT)) throw new Error('The commits couldn\'t be searched for the app\'s keys, so nothing was pushed.');
   const commits = r.stdout.split(mark).slice(1).map((text) => ({ id: text.slice(0, text.indexOf('\n')), text }));
   const found = commits.filter((c) => hideKeys(c.text) !== c.text).map((c) => c.id);

@@ -114,6 +114,11 @@ test('keys: a value that is also a name Gridbuild uses breaks nothing, and stays
   assert.deepEqual([item.task.id, item.task.title, item.task.body, item.error], ['github-77', 'About [redacted]', 'It is [redacted].', 'it said [redacted]']);
   assert.deepEqual(hideKeysInState({ file: 'github-77/a.mp4', steps: ['saw github-77'] }), { file: 'github-77/a.mp4', steps: ['saw [redacted]'] });
 
+  // A plain word is a setting: hiding it would break every reply and every commit that has it.
+  hideValues(['android', 'github', 'Production']);
+  assert.equal(hideKeys('github-42 on android in Production'), 'github-42 on android in Production');
+  for (const key of ['abcdefghijklm', 'sk-abcdef', 'aBcDeFgH', 'abcdef12']) { hideValues([key]); assert.equal(hideKeys(key), '[redacted]'); }
+
   assert.equal((await dropKeys(exec, repo)).length, 2);
   assert.deepEqual(savedKeys(repo), []);
 });
