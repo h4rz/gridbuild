@@ -58,6 +58,8 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
     const { issues, free } = await watchedIssues(d, github);
     for (const job of known) {
       const issue = issues.find((i) => String(i.number) === job.task.ref);
+      // The same checks as for a new one: who added the label now, and whether someone else is on it.
+      if (issue && (!['stopped', 'failed', 'blocked'].includes(job.state) || !(await free(issue)))) continue;
       if (jobs.seen(job, issue && (issue.labels ?? []).map((l) => l.name))) await d.activity.log('job.again', { task: job.task.id });
     }
     for (const issue of issues) {

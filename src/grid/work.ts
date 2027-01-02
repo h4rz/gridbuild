@@ -1,7 +1,7 @@
 // A machine in a team working one job from the shared list: the same steps as `gridbuild once`, except
 // that the job can be taken away, the fix is saved on the machine in charge as soon as it is committed,
 // and that machine opens the pull request.
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { hasLogin } from '../agent/account.ts';
 import { waitingMessage } from '../approval.ts';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -28,6 +28,8 @@ const runDir = (d: RunnerDeps, id: string) => join(d.config.stateDir, 'runs', id
 const progressFile = (d: RunnerDeps, id: string) => join(runDir(d, id), 'progress.json');
 /** Which attempt the files of a task on this machine belong to. */
 const attemptFile = (d: RunnerDeps, id: string) => join(runDir(d, id), 'attempt.json');
+/** The process groups started for that attempt, one per line. */
+const groupsFile = (d: RunnerDeps, id: string) => join(runDir(d, id), 'processes');
 const savedAttempt = async (d: RunnerDeps, id: string) => ((await readState(attemptFile(d, id)).catch(() => undefined)) as { attempt?: number } | undefined)?.attempt;
 const spentOn = async (d: RunnerDeps, id: string) => taskSpend(await d.activity.read(), id);
 const prNumber = (url: string) => Number(url.split('/').pop());
@@ -88,10 +90,16 @@ export async function ownTasks(d: RunnerDeps, t: Team, repo: string): Promise<Ow
 }
 
 /**
- * Asks for a job and works it. `start` takes the machine, once there is something to do. `issue` asks for that
+ * Asks whether there is a job for this machine, without taking it. It also tells the machine in charge what this
+ * one spent this month, so call it before anything that checks or may reach the limit.
+ */
+export const lookForJob = async (d: RunnerDeps, t: Team, repo: string) => t.grid('ask', { ...(await describeMachine(d, repo)), look: true });
+
+/**
+ * Takes a job and works it. `look` is from `lookForJob`. `start` takes the machine, once there is something to do. `issue` asks for that
  * one only, as a person did. Returns the task it worked, or why there was nothing.
  */
-export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; own: Own[]; start: () => Promise<void>; issue?: Task }): Promise<{ task: string } | { wait: string }> {
+export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; look: Awaited<ReturnType<typeof lookForJob>>; own: Own[]; start: () => Promise<void>; issue?: Task }): Promise<{ task: string } | { wait: string }> {
   // A person said yes to its plan, or wants it to go on after it stopped.
   const again = o.own.find(({ item, job }) => (o.issue
     ? item.task.ref === o.issue.ref && (job?.state === 'blocked' || job?.state === 'failed')
@@ -105,11 +113,8 @@ export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; own: Ow
     // Held back for now. The yes to its plan is kept, for the next look.
     if (o.issue) return work;
   }
+  if ('wait' in o.look && !o.issue) return o.look;
   const ask = { ...(await describeMachine(d, o.repo)), job: o.issue && { repo: o.repo, platforms: platformsOf(d), agent: d.config.agent.provider, issue: o.issue.ref, title: o.issue.title || o.issue.ref } };
-  if (!o.issue) {
-    const look = await t.grid('ask', { ...ask, look: true });
-    if ('wait' in look) return look;
-  }
   await o.start();
   const work = await t.grid('ask', ask);
   return 'job' in work ? { task: await workJob(d, t, work) } : { wait: 'wait' in work ? work.wait : NO_JOB };
@@ -198,12 +203,13 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
       if (!item) throw new Error(`Task ${id} is being worked on by another Gridbuild process`);
       // Only now: how the last attempt ended, still in the queue until here, must not pass for this one's.
       await writeState(attemptFile(d, id), { attempt: work.attempt });
+      const onStart = (group: number) => appendFileSync(groupsFile(d, id), `${group}\n`);
       await d.activity.log('job.taken', { task: id, attempt: work.attempt, from: t.inCharge, resumed, fix: work.fix?.commit });
       await workTask({
         ...d, signal, host, spentElsewhere: work.spentElsewhere,
         // Ctrl-C has its own order of stopping commands.
-        exec: (cmd, args, o) => d.exec(cmd, args, { ...o, signal: lost }),
-        agent: { ...d.agent, run: (job) => d.agent.run({ ...job, signal: lost }) },
+        exec: (cmd, args, o) => d.exec(cmd, args, { ...o, signal: lost, onStart }),
+        agent: { ...d.agent, run: (job) => d.agent.run({ ...job, signal: lost, onStart }) },
         fixCommitted: async () => {
           try {
             held(await t.grid('renew', { ...claim, spent: await spent(), fix: await pack() }));
@@ -246,7 +252,7 @@ async function prepare(d: RunnerDeps, work: Work): Promise<boolean> {
   const id = work.task.id;
   const worktree = join(stateDir, 'worktrees', id);
   const there = existsSync(join(worktree, '.git'));
-  if (there) await stopLeftovers(exec, worktree);
+  if (there) await stopLeftovers(exec, worktree, new Set((await readFile(groupsFile(d, id), 'utf8').catch(() => '')).split('\n').filter(Boolean)));
   // Changes that were never committed may be half a fix, so that attempt starts over too.
   if ((await savedAttempt(d, id)) === work.attempt && !(there && (await hasChanges(exec, worktree)))) return true;
 

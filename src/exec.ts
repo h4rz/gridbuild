@@ -16,6 +16,8 @@ export interface RunOptions {
   whileStopping?: boolean;
   /** Stops this command when aborted, as its timeout would, or keeps it from starting. */
   signal?: AbortSignal;
+  /** Gets the process group the command runs in, before it can do much: to find it again if this process is killed. */
+  onStart?: (group: number) => void;
   /** Never starts while Gridbuild is stopping, but once it runs, `shutdown` lets it finish: for what would be left half done, such as booting a simulator. */
   letFinish?: boolean;
 }
@@ -116,6 +118,7 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     const result = { code: 1, stdout: '', stderr: `${cmd}: ${(err as Error).message}`, timedOut: false };
     return { child: undefined, done: Promise.resolve(result), output: () => result.stderr };
   }
+  if (child.pid) opts.onStart?.(child.pid);
   const stopSignal = opts.stopSignal ?? 'SIGTERM';
   if (!opts.whileStopping && !opts.letFinish) live.set(child, stopSignal);
   const done = new Promise<RunResult>((resolve) => {

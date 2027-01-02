@@ -82,7 +82,7 @@ export function claudeAgent(opts: ClaudeOptions, exec: Exec = run): Agent {
       args.push(...opts.args);
       const env = { ...agentEnv(opts.env ?? [], process.env, opts.stateDir), ...job.env };
       if (!opts.env?.includes(CONNECTORS_ENV)) env[CONNECTORS_ENV] = 'false';
-      const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true, signal: job.signal });
+      const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true, signal: job.signal, onStart: job.onStart });
       const out = parseClaudeOutput(r.stdout);
       if (!out) {
         const why = r.timedOut ? `timed out after ${Math.round(job.timeoutMs / 1000)}s` : firstLine(r.stderr || r.stdout) || `exit code ${r.code}`;

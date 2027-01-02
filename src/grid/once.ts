@@ -7,13 +7,14 @@ import { refuseDuplicate, type RunnerDeps } from '../runner.ts';
 import type { PullRequest, Task } from '../types.ts';
 import { takeCharge } from './charge.ts';
 import type { Team } from './team.ts';
-import { ownTasks, takeJob } from './work.ts';
+import { lookForJob, ownTasks, takeJob } from './work.ts';
 
 export async function onceInTeam(d: RunnerDeps, t: Team, task: Task): Promise<PullRequest | undefined> {
   const github = await connect(d);
   const { repo } = github;
   const known = (await t.grid('status', {})).jobs.find((j) => j.id.toLowerCase() === `${repo}#${task.ref}`.toLowerCase());
   if (known?.state === 'done') throw new Error(`Task ${task.id} is already done: ${known.pr}`);
+  const look = await lookForJob(d, t, repo);
   await checkApprovals(d);
   const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) throw new Error(capped);
@@ -23,7 +24,7 @@ export async function onceInTeam(d: RunnerDeps, t: Team, task: Task): Promise<Pu
   try {
     if (charge) await createLabels(github);
     await charge?.ready;
-    const did = await takeJob(d, t, { repo, own: await ownTasks(d, t, repo), start: async () => {}, issue: task });
+    const did = await takeJob(d, t, { repo, look, own: await ownTasks(d, t, repo), start: async () => {}, issue: task });
     if ('wait' in did) throw new Error(`Can't start ${task.id}: ${did.wait}`);
   } finally {
     await charge?.stop();

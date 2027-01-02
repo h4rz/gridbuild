@@ -33,13 +33,15 @@ async function team() {
   await gitIn(world, 'clone', '-q', '--bare', await fixtureRepo({ 'a.txt': 'Helo\n' }), 'origin.git');
   const clock = { now: Date.now() };
   const jobs = jobList(join(world, 'grid.db'), { now: () => clock.now });
-  const github = { labels: new Set(['gridbuild']), opened: [] as OpenRequest[], openPrs: undefined as number | undefined };
+  const github = { labels: new Set(['gridbuild']), labelledBy: 'maya', opened: [] as OpenRequest[], openPrs: undefined as number | undefined };
   const task: Task = { id: 'github-7', source: 'github', ref: '7', title: 'Greeting is wrong', body: 'Helo', url: 'https://github.com/acme/app/issues/7' };
   const exec = gitAndFakes((cmd, args) => {
     if (cmd === 'ps') return { stdout: '1 0 /sbin/launchd\n' };
     if (cmd !== 'gh') return undefined;
-    if (args[0] === 'issue' && args[1] === 'list') return { stdout: JSON.stringify([{ number: 7, title: task.title, createdAt: '1', labels: [...github.labels].map((name) => ({ name })) }]) };
+    if (args[0] === 'issue' && args[1] === 'list') return { stdout: JSON.stringify(!github.labels.has('gridbuild') ? [] : [{ number: 7, title: task.title, createdAt: '1', labels: [...github.labels].map((name) => ({ name })) }]) };
     if (args[0] === 'pr') return { stdout: '[]' };
+    if (args[1]?.endsWith('/events')) return { stdout: `${github.labelledBy}\n` };
+    if (args[1]?.endsWith('/permission')) return args[1].includes('/maya/') ? { stdout: 'write\n' } : { code: 1, stderr: 'HTTP 404' };
     args.forEach((x, i) => { if (x === '--add-label') github.labels.add(args[i + 1]); if (x === '--remove-label') github.labels.delete(args[i + 1]); });
     return {};
   });
@@ -204,6 +206,36 @@ test('a machine that is signed out, or where GitHub is out of reach, fails no jo
     laptop.d.sources[0].get = get;
     await laptop.step();
     assert.equal(w.job().state, 'done');
+  });
+});
+
+test('in a public repo, a label that comes back counts only from someone who can write', async () => {
+  const w = await team();
+  w.desk.d.config.publicRepo = { draft: true, taskMinutes: 60 };
+  const laptop = await w.machine('laptop', (job) => (job.schema === FIX_SCHEMA ? { ok: false, error: 'x' } : {}));
+  await w.inCharge(laptop.step);
+  w.jobs.unassign('7');
+  w.github.labels.clear();
+  await w.inCharge(async () => {});
+  assert.equal(w.job().state, 'stopped');
+  w.github.labels.add('gridbuild');
+  w.github.labelledBy = 'stranger';
+  await w.inCharge(async () => {});
+  assert.equal(w.job().state, 'stopped');
+  w.github.labelledBy = 'maya';
+  await w.inCharge(async () => {});
+  assert.equal(w.job().state, 'waiting');
+});
+
+test('a machine at the limit still tells the others what it spent', async () => {
+  const w = await team();
+  const laptop = await w.machine('laptop');
+  for (const m of [w.desk, laptop]) m.d.config.limits.perMonthUsd = 5;
+  await laptop.d.activity.log('agent.finished', { task: 'github-1', costUsd: 6 });
+  await w.inCharge(async () => {
+    await laptop.step();
+    assert.match(await w.desk.step(), /^waiting: Gridbuild has spent \$6\.00/);
+    await assert.rejects(onceInTeam(laptop.d, laptop.t, (await laptop.d.sources[0].get('7'))!), /monthly limit/);
   });
 });
 

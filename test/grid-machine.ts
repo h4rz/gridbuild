@@ -76,7 +76,7 @@ async function main([command, world, name, noWork]: string[]): Promise<void> {
   const exec: Exec = async (cmd, args, o) => {
     const reply = (r: Partial<RunResult>) => ({ code: 0, stdout: '', stderr: '', timedOut: false, ...r });
     if (cmd === 'gh') return reply(await gh(world, name, args, origin));
-    if (cmd === 'ps' && !args.includes('-p')) return reply({ stdout: '1 0 /sbin/launchd\n' });
+    if (cmd === 'ps' && args.includes('pid=,ppid=,command=')) return reply({ stdout: '1 0 /sbin/launchd\n' });
     if (cmd === 'ssh') return run(process.execPath, [SELF, 'answer', world, name], { input: o?.input, timeoutMs: o?.timeoutMs });
     return run(cmd, args, o);
   };
@@ -89,7 +89,7 @@ async function main([command, world, name, noWork]: string[]): Promise<void> {
     async run(job) {
       if (job.schema !== FIX_SCHEMA) return { ok: false, text: '', error: 'not in this test', costUsd: 0.5 };
       appendFileSync(join(world, 'fixing'), `${name}\n`);
-      const r = await run('/bin/sh', ['-c', `echo half > a.txt; ${waitWhile(join(world, `hold-${name}-fix`))}; echo Hello from ${name} > a.txt`], { cwd: job.cwd, signal: job.signal });
+      const r = await run('/bin/sh', ['-c', `echo half > a.txt; ${waitWhile(join(world, `hold-${name}-fix`))}; echo Hello from ${name} > a.txt`], { cwd: job.cwd, signal: job.signal, onStart: job.onStart });
       return { ok: r.code === 0, text: 'Fixed it.', costUsd: 1, data: { wrong: 'A typo.', changed: `Fixed on ${name}.`, tested: 'Read it.', notChecked: [] } };
     },
   };

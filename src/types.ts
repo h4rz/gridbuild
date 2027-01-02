@@ -129,6 +129,8 @@ export interface AgentJob {
   maxUsd?: number;
   /** Stops the run when aborted. */
   signal?: AbortSignal;
+  /** Gets the process group the coding agent runs in. */
+  onStart?: (group: number) => void;
 }
 
 /** What one model cost in one run, as far as the coding agent reports it. */

@@ -441,8 +441,11 @@ test('worktree: an earlier attempt is set aside with its work, and what still ru
     writeFiles(wt.path, { 'half.txt': `try ${n}` });
     const left = spawn('/bin/sh', ['-c', 'sleep 60 & wait'], { cwd: wt.path, stdio: 'ignore', detached: true });
     const ended = new Promise((done) => left.on('exit', done));
-    await stopLeftovers(run, wt.path);
+    const mine = spawn('/bin/sh', ['-c', 'sleep 60'], { cwd: wt.path, stdio: 'ignore', detached: true });
+    await stopLeftovers(run, wt.path, new Set([String(left.pid)]));
     await ended;
+    assert.equal(mine.exitCode ?? mine.signalCode, null, 'what a person runs there goes on');
+    mine.kill('SIGKILL');
     assert.equal(await setAside(run, o), `github-1-old-${n}`);
     const old = join(stateDir, 'worktrees', `github-1-old-${n}`);
     assert.equal(readFileSync(join(old, 'half.txt'), 'utf8'), `try ${n}`);

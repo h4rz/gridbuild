@@ -14,7 +14,7 @@ import { firstLine } from './exec.ts';
 import { takeCharge } from './grid/charge.ts';
 import { NO_JOB } from './grid/jobs.ts';
 import type { Team } from './grid/team.ts';
-import { ownTasks, takeJob, type Own } from './grid/work.ts';
+import { lookForJob, ownTasks, takeJob, type Own } from './grid/work.ts';
 import { JobCantStart, type Job } from './job.ts';
 import { everyProject, monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
@@ -93,6 +93,7 @@ export async function watchStep(d: RunnerDeps, github: GitHub, team?: Team): Pro
 
 /** `start` takes the machine. It comes before anything is claimed or changed. */
 async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>, team?: Team): Promise<string> {
+  const look = team && await lookForJob(d, team, github.repo);
   await checkApprovals(d);
   const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) return `waiting: ${capped}`;
@@ -115,8 +116,8 @@ async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>, t
     return `reviewed ${await rework(d, github, review)}`;
   }
 
-  if (team) {
-    const did = await takeJob(d, team, { repo: github.repo, own, start });
+  if (team && look) {
+    const did = await takeJob(d, team, { repo: github.repo, look, own, start });
     return 'task' in did ? `worked ${did.task}` : did.wait === NO_JOB ? 'idle' : `waiting: ${did.wait}`;
   }
 

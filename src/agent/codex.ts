@@ -111,7 +111,7 @@ export function codexAgent(opts: CodexOptions, exec: Exec = run): Agent {
         // `codex exec` reads an API key from CODEX_API_KEY.
         if (!env.CODEX_API_KEY && env.OPENAI_API_KEY) env.CODEX_API_KEY = env.OPENAI_API_KEY;
         const began = Date.now();
-        const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true, signal: job.signal });
+        const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true, signal: job.signal, onStart: job.onStart });
         const durationMs = Date.now() - began;
         const out = parseCodexOutput(r.stdout);
         if (!out.events) {

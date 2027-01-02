@@ -190,22 +190,14 @@ export async function stopServers(exec: Exec, dir: string): Promise<void> {
 }
 
 /**
- * Stops what a killed Gridbuild left running in a folder, such as a coding agent that would go on editing there. Each
- * command it ran leads a process group of its own in that folder, without a terminal. So a person's shell there has
- * a terminal, and their editor's helpers belong to an app that runs somewhere else.
+ * Stops what a killed Gridbuild left running in a folder, such as a coding agent that would go on editing there.
+ * `groups` are the process groups it started, so what a person runs there is left alone. A number can belong to
+ * something else by now, so a process must also run in that folder.
  */
-export async function stopLeftovers(exec: Exec, dir: string): Promise<void> {
-  const root = realpathSync(dir);
-  const inDir = (await exec('lsof', ['-a', '-u', String(process.getuid!()), '-d', 'cwd', '-Fpn'], { timeoutMs: 30_000 })).stdout;
-  const here = new Set<string>();
-  let pid = '';
-  for (const line of inDir.split('\n')) {
-    if (line.startsWith('p')) pid = line.slice(1);
-    else if (line === `n${root}` || line.startsWith(`n${root}/`)) here.add(pid);
-  }
-  if (!here.size) return;
-  const ps = (await exec('ps', ['-o', 'pid=,pgid=,tty=', '-p', [...here].join(',')], { timeoutMs: 15_000 })).stdout;
-  const ours = ps.split('\n').map((l) => l.trim().split(/\s+/)).filter(([, group, tty]) => /^\?+$/.test(tty ?? '') && here.has(group)).map(([id]) => id);
+export async function stopLeftovers(exec: Exec, dir: string, groups: Set<string>): Promise<void> {
+  if (!groups.size) return;
+  const all = (await exec('ps', ['-Ao', 'pid=,pgid='], { timeoutMs: 15_000 })).stdout.split('\n').map((l) => l.trim().split(/\s+/));
+  const ours = all.filter(([, group]) => groups.has(group)).map(([pid]) => pid);
   if (ours.length) await stopIn(exec, dir, ['-a', '-p', ours.join(',')]);
 }
 
