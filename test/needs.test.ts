@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dropKeys, keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../src/app-keys.ts';
 import { parseConfig, type Config } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
-import { writeFleet } from '../src/fleet.ts';
+import { readFleet, writeFleet } from '../src/fleet.ts';
 import { status, tryKeyOf } from '../src/cli.ts';
 import { dueAlerts, openLink, showAlert } from '../src/needs/alert.ts';
 import { rememberProject } from '../src/limits.ts';
@@ -235,6 +235,30 @@ test('needs you: of two keys given one after the other, every machine ends with 
   first();
   await until(async () => (await studio()) === 'Saved on studio,App opened on studio');
   assert.deepEqual(got, ['wrong', 'right']);
+
+  // What still waits its turn isn't sent once the key was replaced on another page, or the machine was removed.
+  const page = needsActions({ exec: t.exec, config: t.config, poke: () => {} });
+  const fleet = await readFleet();
+  for (const [then, why] of [
+    [() => keepKeys(t.exec, 'octo/pocket-budget', { [KEY]: 'made-up-newer-key' }), /changed or removed here/],
+    [() => writeFleet({ ...fleet, machines: fleet.machines.slice(0, 1) }), /studio was removed/],
+  ] as const) {
+    await writeFleet(fleet);
+    got.length = 0;
+    const before = first;
+    await page.list({});
+    await page.save({ id, value: 'made-up-wrong-key', machines: ['studio'] });
+    await until(() => first !== before);
+    await new Promise((r) => setTimeout(r, 5));
+    await page.save({ id, value: GOOD, machines: ['studio'] });
+    await new Promise((r) => setTimeout(r, 5));
+    await then();
+    first();
+    const last = async () => ((await page.job({ id })) as { there: { text: string; note?: string }[] }).there.at(-1)!;
+    await until(async () => (await last()).text === 'Not saved on studio');
+    assert.match((await last()).note!, why);
+    assert.deepEqual(got, ['wrong']);
+  }
 });
 
 test('needs you: going on without a key, and approving a plan, are left for the process that does the work', async () => {

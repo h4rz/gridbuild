@@ -130,6 +130,7 @@ export function needsActions(o: NeedsOptions): Actions {
       const problem = keyProblem(k.name, key);
       if (problem) throw new Say(problem);
       try { await keepKeys(o.exec, k.repo, { [k.name]: key }); } catch (err) { throw new Say(text(err)); }
+      const at = savedAt(k.repo, k.name);
       const now = { need, trying: true };
       saved.set(need.id, now);
       const picked = Array.isArray(machines) ? machines : [];
@@ -142,9 +143,17 @@ export function needsActions(o: NeedsOptions): Actions {
           if (sent.get(which) !== mine) return;
           const done: Step[] = [];
           const show = (...now: Step[]) => { mine.steps = [...done, ...now]; };
+          /** It may have waited for a long time: another page, or a command, can have changed all of this since. */
+          const still = async () => {
+            if (savedAt(k.repo, k.name) !== at) throw new Say('The key was changed or removed here since.');
+            const is = (await others(k.repo)).machines.find((x) => x.name === m.name && x.ssh === m.ssh && x.id === m.id);
+            if (!is) throw new Say(`${m.name} was removed or changed since.`);
+          };
           try {
+            await still();
             await on(m, async (here) => {
               await sameMachine(m, here);
+              await still();
               await here('takeKeys', { repo: k.repo, keys: { [k.name]: key } });
               done.push({ state: 'ok', text: `Saved on ${m.name}` });
               const began = new Date().toISOString();
