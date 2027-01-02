@@ -223,14 +223,14 @@ export async function withBuilds<T>(
 }
 
 /** A key in a commit would be published with it. */
-export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; runDir: string }): Promise<void> {
+export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; head?: string; runDir: string }): Promise<void> {
   const { worktree, base } = o;
   // Remembered: once the key was changed or removed here, nothing could tell that the old one is in there.
   const file = join(o.runDir, 'commits-with-keys.json');
   const known = ((await readState(file)) as string[] | undefined) ?? [];
   if (!hidesKeys() && !known.length) return;
   const mark = `commit-${randomUUID()} `;
-  const r = await exec('git', ['log', '-p', '-U0', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%w(0,1,1)%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
+  const r = await exec('git', ['log', '-p', '-U0', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%w(0,1,1)%B`, `${base}..${o.head ?? 'HEAD'}`], { cwd: worktree, timeoutMs: 120_000 });
   if (r.code !== 0 || r.stdout.includes(CUT)) throw new Error('The commits couldn\'t be searched for the app\'s keys, so nothing was pushed.');
   const commits = r.stdout.split(mark).slice(1).map((text) => ({ id: text.slice(0, text.indexOf('\n')), text }));
   // Without the lines a commit takes out: what was there before is published already, and a key added in between is in its own commit.

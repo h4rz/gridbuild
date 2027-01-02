@@ -10,7 +10,7 @@ import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
 import { atStop, firstLine, type Exec } from './exec.ts';
 import type { Job } from './job.ts';
-import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
+import { addSpend, everyProject, monthCapMessage, NO_SPEND, SpendingCapHit, taskBudget, taskSpend, type Spend, type TaskBudget } from './limits.ts';
 import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer, type BodyInput } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
@@ -50,6 +50,10 @@ export interface RunnerDeps {
   workdir?: string;
   /** Takes this machine for one job. Throws JobCantStart when it is taken or has no room. `once` and `check` run inside one; `watch` takes one for each piece of work. */
   startJob?: () => Promise<Job>;
+  /** What other machines have spent on the task. */
+  spentElsewhere?: Spend;
+  /** Called each time a fix is committed and saved in the task's progress. */
+  fixCommitted?: () => Promise<void>;
   /** Aborted on Ctrl-C. Work stops without failing the task, and resumes on the next start. */
   signal?: AbortSignal;
 }
@@ -399,7 +403,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   const progressFile = join(runDir, 'progress.json');
   await mkdir(runDir, { recursive: true });
   // Every AI engineer run in this task counts against `limits.perTaskUsd`.
-  const budget: TaskBudget = taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: taskSpend(await activity.read(), task.id) });
+  const budget: TaskBudget = taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: addSpend(taskSpend(await activity.read(), task.id), d.spentElsewhere ?? NO_SPEND) });
   d = { ...d, agent: budget.agent };
   // On a public repo, one run of a task has a time limit too, checked between steps.
   const clock = taskClock(config);
@@ -596,6 +600,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await persist();
       await save('fixed');
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix });
+      // Saved first: if it stops for a key now, another machine can go on from this fix.
+      await d.fixCommitted?.();
       await findKeys();
     } else {
       if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
@@ -686,6 +692,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       newFix(p, await head(exec, wt.path), asFixSummary(result.data, result.text));
       await persist();
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix, retry: p.retries });
+      await d.fixCommitted?.();
       await findKeys();
       await test();
       await filmAfter();
@@ -819,15 +826,8 @@ export async function refuseDuplicate(d: RunnerDeps, task: Task): Promise<void> 
   if (others.length) throw new Error(`${task.url ?? task.id} already has an open pull request: ${others.join(', ')}. Gridbuild won't open a second one.`);
 }
 
-/** `gridbuild once <task>`: work one task now. */
-export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest | undefined> {
-  await hideSavedKeys(d.exec, d.config);
-  const task = await resolveTask(d, ref);
-  await checkApprovals(d);
-  const existing = (await d.queue.list()).find((i) => i.task.id === task.id);
-  if (existing?.state === 'done') throw new Error(`Task ${task.id} is already done: ${existing.pr?.url}`);
-  if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
-  // Only a machine where the app opens with its keys takes its jobs.
+/** Only a machine where the app opens with its keys takes its jobs. Throws when this one can't start the task, or the task waits for a key. */
+export async function readyFor(d: RunnerDeps, task: Task): Promise<void> {
   await resumeJobs(d); // told to go on without a key, it may be ready already
   const job = async () => (await d.queue.list()).find((i) => i.task.id === task.id);
   const before = await job();
@@ -839,9 +839,20 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (now?.skippedKeys?.length && !waits) notReady = undefined;
   if (waits && !notReady) throw new Error(keyMessage(waits));
   if (notReady) throw new Error(`${notReady.replace(/\.$/, '')}. Nothing was started.`);
+}
+
+/** `gridbuild once <task>`: work one task now. */
+export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest | undefined> {
+  await hideSavedKeys(d.exec, d.config);
+  const task = await resolveTask(d, ref);
+  await checkApprovals(d);
+  const existing = (await d.queue.list()).find((i) => i.task.id === task.id);
+  if (existing?.state === 'done') throw new Error(`Task ${task.id} is already done: ${existing.pr?.url}`);
+  if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
+  await readyFor(d, task);
   if (!existing) await refuseDuplicate(d, task);
   if (await d.queue.add(task, d.dryRun)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
-  const capped = monthCapMessage(d.config, await d.activity.read());
+  const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) throw new Error(capped);
   const prCap = await openPrCap(d);
   if (prCap) throw new Error(prCap);

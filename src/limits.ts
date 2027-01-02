@@ -1,7 +1,11 @@
 // Spending limits: a cap per task and per calendar month, counted from the cost of each AI
-// engineer run in the activity log. A run whose cost the coding agent doesn't report (Codex
-// reports tokens, not dollars) counts as unknown: never guessed, and the caps can't count it.
-import type { Config } from './config.ts';
+// engineer run in the activity log. The month counts every project on this machine. Codex reports
+// tokens, so its cost is worked out from OpenAI's prices (see models.ts); a run with no cost even
+// then counts as unknown: never guessed, and the caps can't count it.
+import { appendFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileActivity } from './activity.ts';
+import { gridbuildHome, type Config } from './config.ts';
 import type { Activity, ActivityEvent, Agent } from './types.ts';
 
 export interface Spend {
@@ -9,6 +13,31 @@ export interface Spend {
   runs: number;
   /** Runs with no cost reported. */
   unknown: number;
+}
+
+export const NO_SPEND: Spend = { usd: 0, runs: 0, unknown: 0 };
+export const addSpend = (a: Spend, b: Spend): Spend => ({ usd: a.usd + b.usd, runs: a.runs + b.runs, unknown: a.unknown + b.unknown });
+
+/** Where projects with a state folder of their own keep it, one path per line, so their spending counts too. */
+const elsewhere = () => join(gridbuildHome(), 'state-folders');
+const readElsewhere = (): string[] => {
+  try { return readFileSync(elsewhere(), 'utf8').split('\n').filter(Boolean); } catch { return []; }
+};
+
+/** Call when a project starts work, so the others count what it spends. */
+export function rememberProject(config: Config): void {
+  const dir = resolve(config.stateDir);
+  if (dirname(dir) === gridbuildHome() || readElsewhere().includes(dir)) return;
+  mkdirSync(gridbuildHome(), { recursive: true });
+  appendFileSync(elsewhere(), `${dir}\n`);
+}
+
+/** The activity of every project on this machine: this one's, all in ~/.gridbuild, and those with a folder elsewhere. */
+export async function everyProject(config: Config, events: ActivityEvent[]): Promise<ActivityEvent[]> {
+  let names: string[] = [];
+  try { names = readdirSync(gridbuildHome()); } catch { /* only this one */ }
+  const others = [...new Set([...names.map((n) => join(gridbuildHome(), n)), ...readElsewhere()])].filter((dir) => dir !== resolve(config.stateDir));
+  return [events, ...(await Promise.all(others.map((dir) => fileActivity(dir).read())))].flat();
 }
 
 export function spend(events: ActivityEvent[], keep: (e: ActivityEvent) => boolean = () => true): Spend {
@@ -46,11 +75,12 @@ export function monthLine(config: Config, events: ActivityEvent[], now = new Dat
 
 /** Why new tasks can't start: the month's cap is reached. Undefined when they can. */
 export function monthCapMessage(config: Config, events: ActivityEvent[], now = new Date()): string | undefined {
-  const cap = config.limits.perMonthUsd;
-  if (cap === undefined) return undefined;
-  const s = monthSpend(events, now);
-  if (s.usd < cap) return undefined;
-  return `Gridbuild has spent ${usd(s.usd)} on AI this month${unknownNote(s)}, which reaches the monthly limit of ${usd(cap)} (limits.perMonthUsd). No new tasks start until next month, or until you raise the limit in gridbuild.json.`;
+  return monthCap(config.limits.perMonthUsd, monthSpend(events, now));
+}
+
+export function monthCap(cap: number | undefined, s: Spend): string | undefined {
+  if (cap === undefined || s.usd < cap) return undefined;
+  return `Gridbuild has spent ${usd(s.usd)} on AI this month${unknownNote(s)}, which reaches the monthly limit of ${usd(cap)} (limits.perMonthUsd). No new tasks start until next month, or until you raise the limit.`;
 }
 
 /** The task's cap is hit: the run stopped there. */

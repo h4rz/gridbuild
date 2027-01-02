@@ -94,6 +94,22 @@ Run it in your app's folder, and at the end it shows up to five open issues that
 - **Over SSH a Mac's Keychain is locked**, so its checks and builds run in the login session there. Someone has to be logged in on that Mac's screen.
 - **Your choices are in `~/.gridbuild/config.json`.** The model is used in every repo whose `gridbuild.json` uses the same coding agent and names no model.
 
+Then run `gridbuild watch` in the app's folder on each machine, the one in charge included:
+
+```sh
+gridbuild watch                        # on each machine: take jobs from the shared list
+gridbuild status                       # every machine, and where each job is
+gridbuild assign 42 studio             # give issue #42 to one machine
+gridbuild unassign 42                  # back in the list, for any free machine
+gridbuild stop 42                      # stop it
+```
+
+- **The machine in charge keeps the list.** It puts issues labelled `gridbuild` in it, gives each free machine a job it can run, works on jobs itself, and is the only one that opens pull requests. Keep it on: while it is off, no new job starts, and finished work waits for it.
+- **A job survives its machine.** When a machine stops answering for about 10 minutes, such as a laptop you closed, another one takes its job. If the fix was already committed, that fix moves over, and the new machine films and tests it again. If not, it starts over. A machine that wakes up later can't publish its old work.
+- **The machines talk over your own SSH.** There is no Gridbuild server and no open port.
+- **Limits count for the whole team.** A job's spending goes with it to the next machine.
+- A review is handled by the machine that did the job, and a task file stays on the machine you start it on.
+
 With no one at the terminal, give the addresses and `--yes`. A new machine also needs `--trust` with the code read on that machine:
 
 ```sh
@@ -180,7 +196,7 @@ Codex's `/model` lists the models your sign-in can use. If Codex says a model is
 - **A model per step:** `agent.models.plan` plans the fix and `agent.models.write` does the rest (the fix and the filming). Each defaults to `agent.model`.
 - **Allowed models:** with `agent.allowedModels` set, Gridbuild won't start with a model outside the list, or with no model set.
 - **Company AI account only:** with `"companyAccountOnly": true`, Gridbuild won't start on a personal subscription or OpenRouter. The coding agent needs an API key or your company's gateway in `agent.env`: `ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` for Claude Code, `OPENAI_API_KEY` (or `CODEX_API_KEY`) or `OPENAI_BASE_URL` for Codex.
-- **Cost by model:** `gridbuild status` adds up cost and tokens per model. Codex reports only tokens, so its cost shows as not reported.
+- **Cost by model:** `gridbuild status` adds up cost and tokens per model. Codex reports only tokens, so Gridbuild works its cost out from OpenAI's prices. A model it has no price for shows as not reported.
 
 ## When it can't reproduce the bug
 
@@ -222,7 +238,7 @@ gridbuild secret remove EXPO_PUBLIC_MAPS_KEY    # or --all
 
 If a job turns out to need a key you haven't given, it stops with its work saved, and other jobs go on. While `gridbuild watch` runs, your Mac shows one alert, and one reminder the next day, with the job's number and never the key's name. `gridbuild needs-you` opens a page on that Mac with everything that waits for you: keys, plans to approve and sign-ins that ended.
 
-Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and `gridbuild watch` carries on with the job. If you started it with `gridbuild once`, run that again. The same goes for a task from a file and a dry run. Or press Skip: the job then finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen. A key you already saved stays until you remove it.
+Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and `gridbuild watch` carries on with the job. In [a team](#using-more-than-one-machine), any machine that has the key and opened the app with it carries on, unless you stopped the job or gave it to another machine. The machines never tell each other the key's name or value for that. If you started it with `gridbuild once`, run that again. The same goes for a task from a file and a dry run. Or press Skip: the job then finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen. A key you already saved stays until you remove it.
 
 The page only answers on the Mac itself (`127.0.0.1`), not on your network. Its link works once and ends after ten minutes, and other websites can't use it. It runs only while `gridbuild watch` or `gridbuild needs-you` does.
 
@@ -235,9 +251,9 @@ The page only answers on the Mac itself (`127.0.0.1`), not on your network. Its 
 Both are in US dollars, counted from the cost of each AI run in the activity log. Leave either out for no limit.
 
 - **Per task:** each run may spend only what is left, and Claude Code stops itself there. Once the task reaches the limit, Gridbuild stops it, keeps what it has done, and says so on the issue. Raise the limit and run `gridbuild once <task id>` to carry on.
-- **Per month:** once this month's spend reaches the limit, `gridbuild once` won't start a new task until next month or until you raise it.
+- **Per month:** all your projects count, and every machine in a team. Once this month's spend reaches the limit, `gridbuild once` won't start a new task until next month or until you raise it.
 
-Codex reports tokens, not dollars, so its runs count as unknown cost and the limits can't count them. Use your OpenAI usage limits for Codex.
+Codex reports tokens, not dollars, so Gridbuild works out the cost from OpenAI's prices for the model. Name one in `agent.model`: a run on a model it has no price for counts as unknown cost, and the limits can't count it. A Codex run also can't stop itself halfway, so the last one can go over the limit.
 
 ## Regression tests
 
@@ -307,7 +323,7 @@ Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull 
 
 - **It waits for you.** While Xcode or Gradle is building, a GitHub Actions or Jenkins job is running, or a process you list in `watch.busy` is, it starts nothing. Its own builds don't count.
 - **One job at a time.** A machine runs one Gridbuild job at once, whatever repo it is for. `watch` waits its turn; `once` and `check` stop and say which job is running.
-- **Several machines, one backlog.** Run `gridbuild watch` on each. A machine claims an issue by creating its branch, `gridbuild/github-<n>`, on GitHub, and only one can create it. The issue gets the `gridbuild-working` label until its pull request is open.
+- **Several machines, one backlog.** Put them in [a team](#using-more-than-one-machine) so they share one list of jobs and take over from each other. Without a team you can still run `gridbuild watch` on each. A machine then claims an issue by creating its branch, `gridbuild/github-<n>`, on GitHub, and only one can create it. The issue gets the `gridbuild-working` label until its pull request is open.
 - **When it stops.** A task that fails gets `gridbuild-failed`; one that needs you (it couldn't reproduce the bug, or hit a limit) gets `gridbuild-blocked`, with a note on the issue. Remove the label and a machine tries again. Issues that already have an open pull request are skipped.
 - **Reviews.** When someone with write access asks for changes on one of its pull requests, it makes them on the same branch, runs the tests, films the app again, pushes, and says on the pull request what changed. After `watch.reviewRounds` rounds (2 by default) it leaves the rest to a person.
 - A plan waiting for approval goes on once approved, and Ctrl-C stops it: the task in progress carries on at the next start.
@@ -315,6 +331,8 @@ Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull 
 ```json
 "watch": { "label": "gridbuild", "minutes": 5, "busy": ["ffmpeg"], "reviewRounds": 2 }
 ```
+
+In a public repo, `watch` starts only when someone with write access added the label.
 
 `watch` needs a repo you can push to. From a fork, use `gridbuild once` for each issue.
 

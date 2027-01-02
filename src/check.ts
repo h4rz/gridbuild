@@ -9,7 +9,7 @@ import { ConfigError, type Config } from './config.ts';
 import { missingAppSettings } from './doctor.ts';
 import { firstLine, type Exec } from './exec.ts';
 import { resolveRepo, steeringCheck } from './github.ts';
-import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
+import { everyProject, monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
 import { fixChecks, slug, type CheckState } from './proof/checks.ts';
 import { toClip } from './proof/clip.ts';
@@ -157,7 +157,7 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   const { task } = target;
   if (!config.test && !config.proof.ios && !config.proof.android) throw new ConfigError('Nothing to check: set "test", proof.ios or proof.android in gridbuild.json.');
   if (o.testName !== undefined && !config.test) throw new ConfigError('--test-name needs a "test" command in gridbuild.json.');
-  const capped = monthCapMessage(config, await activity.read());
+  const capped = monthCapMessage(config, await everyProject(config, await activity.read()));
   if (capped) throw new ConfigError(capped);
   const started = new Date().toISOString();
   d = { ...d, agent: taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: { usd: 0, runs: 0, unknown: 0 }, next: 'run the check again' }).agent };

@@ -8,7 +8,7 @@ import { basename, join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { closeFile, fenced, fenceProblems, keyedDir } from '../src/agent/fence.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA, PR_SCHEMA } from '../src/agent/prompt.ts';
-import { dropAllKeys, dropKeys, hideAllKeys, hideSavedKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
+import { dropAllKeys, dropKeys, hasMarked, hideAllKeys, hideSavedKeys, isReady, jobKeys, keepKeys, keyMark, mayUseKeys, openedAt, readiness, savedKeys, waitsForKey, withoutKeyNames } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { issueToTask } from '../src/github.ts';
@@ -121,6 +121,18 @@ test('keys: Gridbuild builds in its closed folder, the AI engineer gets only wha
   assert.match(allText(t.state), /bundled EXPO_PUBLIC_SHOP_KEY is \[redacted\]/, 'the log is kept, without it');
   assert.deepEqual(readdirSync(keyedDir(), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()), [], 'the builds are gone');
   assert.ok(!allText(t.repo).includes('left while filming') && !execFileSync('git', ['log', '-p', '--all'], { cwd: t.repo }).toString().includes('stray'));
+});
+
+test('keys: a team\'s other machines can tell that they have the key a job needs, and never read its name', async () => {
+  const t = await setup(() => {});
+  const mark = keyMark(KEY);
+  assert.equal(hasMarked(REPO, mark), false);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  assert.deepEqual([hasMarked(REPO, mark), hasMarked(REPO, keyMark('EXPO_PUBLIC_OTHER_KEY'))], [true, false]);
+  assert.ok(!JSON.stringify(mark).includes(KEY));
+  assert.notEqual(keyMark(KEY).hash, mark.hash, 'another one for each stop');
+  assert.equal(openedAt(REPO), undefined, 'not before the app opened with it');
+  assert.equal(withoutKeyNames(REPO, `it doesn't build without the key ${KEY}`), 'it doesn\'t build without the key (a key)');
 });
 
 test('keys: a job from a stranger gets none, and what it can\'t show is NOT CHECKED', async () => {

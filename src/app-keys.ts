@@ -1,5 +1,6 @@
 // Which app has which keys on this machine, and whether the app opened here with them. Names and dates only: the
 // values are in the Keychain (see keychain.ts). A job gets its app's keys only when people with write access wrote it.
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -68,6 +69,20 @@ export const appsWithKeys = (): string[] => Object.entries(read()).filter(([, a]
 export const isReady = (repo: string): boolean => { const app = read()[id(repo)]; return !app || !Object.keys(app.keys).length || !!app.openedAt; };
 /** True from when a job here stops for a key until the app opens with it, or a person says to go on without. */
 export const waitsForKey = (repo: string): boolean => Object.keys(read()[id(repo)]?.waiting ?? {}).length > 0;
+
+/** When the app was last seen open here with the keys it has now. */
+export const openedAt = (repo: string): string | undefined => { const app = read()[id(repo)]; return app && Object.keys(app.keys).length ? app.openedAt : undefined; };
+
+/** Tells a team's other machines which key a job needs without its name: only one that has the same key can tell. Another one each time a job stops. */
+export interface KeyMark { salt: string; hash: string }
+export const keyMark = (name: string, salt: string = randomUUID()): KeyMark => ({ salt, hash: createHash('sha256').update(`${salt} ${name}`).digest('hex') });
+export const hasMarked = (repo: string, mark: KeyMark): boolean => savedKeys(repo).some((name) => keyMark(name, mark.salt).hash === mark.hash);
+/** Without the names of the app's keys, for what a team's other machines get to see. */
+export function withoutKeyNames(repo: string, text: string): string {
+  const app = read()[id(repo)];
+  const names = [...Object.keys(app?.keys ?? {}), ...Object.values(app?.waiting ?? {}), ...(app?.failed?.needs ? [app.failed.needs.name] : [])];
+  return names.sort((a, b) => b.length - a.length).reduce((t, name) => t.split(name).join('(a key)'), text);
+}
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; } };
 export type Readiness = { state: 'ready' } | { state: 'not tried'; why?: string } | { state: 'trying'; since: string } | { state: 'failed'; at: string; why: string; needs?: { name: string; wrong: boolean } };

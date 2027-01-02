@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
 import { claudeAgent } from '../src/agent/claude.ts';
-import { ConfigError, parseConfig } from '../src/config.ts';
+import { ConfigError, gridbuildHome, parseConfig } from '../src/config.ts';
 import { fileLessons } from '../src/lessons.ts';
-import { monthCapMessage, monthLine, monthSpend } from '../src/limits.ts';
+import { everyProject, monthCapMessage, monthLine, monthSpend, rememberProject } from '../src/limits.ts';
 import type { PrHost } from '../src/pr/host.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
@@ -124,4 +124,25 @@ test('limits: no new task starts once the month cap is reached; last month does 
   ];
   assert.equal(monthSpend(events, now).usd, 1.5);
   assert.equal(monthCapMessage(deps.config, events, now), undefined);
+});
+
+test('limits: the month counts every project on this machine, and this one once', async () => {
+  const { deps } = await setup({ limits: { perMonthUsd: 5 } }, costedAgent({}));
+  const cost = (dir: string, costUsd: number) => fileActivity(dir).log('agent.finished', { task: 'github-1', costUsd });
+  const other = join(gridbuildHome(), 'other-project');
+  try {
+    await cost(other, 4);
+    await cost(deps.config.stateDir, 2);
+    assert.equal(monthSpend(await everyProject(deps.config, await deps.activity.read())).usd, 6);
+    const own = { ...deps.config, stateDir: other };
+    rememberProject(deps.config);
+    rememberProject(deps.config);
+    assert.equal(monthSpend(await everyProject(own, await fileActivity(other).read())).usd, 6, 'a folder of its own counts too, once');
+    rmSync(join(gridbuildHome(), 'state-folders'));
+    const same = { ...deps.config, stateDir: other };
+    assert.equal(monthSpend(await everyProject(same, await fileActivity(other).read())).usd, 4);
+    await assert.rejects(runOnce(deps, '5'), /has spent \$6\.00 on AI this month/);
+  } finally {
+    rmSync(other, { recursive: true });
+  }
 });

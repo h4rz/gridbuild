@@ -4,7 +4,7 @@ import { hideAllKeys } from '../app-keys.ts';
 import type { Exec } from '../exec.ts';
 import { steeringCheck } from '../github.ts';
 import { hideKeys } from '../redact.ts';
-import { BLOCKED, FAILED, WORKING } from '../watch.ts';
+import { BLOCKED, FAILED, WORKING } from '../backlog.ts';
 import { bold, yellow, type Screen } from './screen.ts';
 import { plain } from './ssh.ts';
 

@@ -152,6 +152,10 @@ export interface AgentJob {
   keyedApp?: boolean;
   /** Stop the run once it has cost this many US dollars, where the coding agent can (Claude Code can). */
   maxUsd?: number;
+  /** Stops the run when aborted. */
+  signal?: AbortSignal;
+  /** Gets the process group the coding agent runs in. */
+  onStart?: (group: number) => void;
 }
 
 /** What one model cost in one run, as far as the coding agent reports it. */

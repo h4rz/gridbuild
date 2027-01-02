@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,7 @@ import { fileQueue, LockError, lockStateDir } from '../src/queue.ts';
 import { fileActivity } from '../src/activity.ts';
 import { isMac } from '../src/platform.ts';
 import { redact, writePrivate } from '../src/redact.ts';
+import { createWorktree, setAside, stopLeftovers } from '../src/worktree.ts';
 import { fixtureRepo, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const task = (id: string) => ({ id, source: 'github', ref: id, title: `Task ${id}`, body: '' });
@@ -416,4 +418,37 @@ test('config: pr.attribution is on unless set to false, and must be true or fals
   assert.equal(parseConfig({}, '/repo').pr.attribution, true);
   assert.equal(parseConfig({ pr: { attribution: false } }, '/repo').pr.attribution, false);
   assert.throws(() => parseConfig({ pr: { attribution: 'no' } }, '/repo'), /"pr.attribution" must be true or false/);
+});
+
+test('run: a signal stops one command, and keeps the next from starting', async () => {
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 100);
+  const began = Date.now();
+  const r = await run('/bin/sh', ['-c', 'sleep 20'], { signal: stop.signal });
+  assert.ok(r.code !== 0 && !r.timedOut && Date.now() - began < 10_000);
+  const late = await run('/bin/sh', ['-c', 'echo ran'], { signal: stop.signal });
+  assert.deepEqual([late.code, late.stdout], [130, '']);
+  assert.equal((await run('/bin/sh', ['-c', 'echo ran'], { signal: stop.signal, whileStopping: true })).stdout, 'ran\n', 'what puts things back still runs');
+});
+
+test('worktree: an earlier attempt is set aside with its work, and what still runs there is stopped', async () => {
+  const repoDir = await fixtureRepo({ 'a.txt': 'one\n' });
+  const stateDir = tempDir();
+  const o = { repoDir, stateDir, taskId: 'github-1' };
+  assert.equal(await setAside(run, o), undefined);
+  for (const n of [1, 2]) {
+    const wt = await createWorktree(run, { ...o, baseRef: 'main' });
+    writeFiles(wt.path, { 'half.txt': `try ${n}` });
+    const left = spawn('/bin/sh', ['-c', 'sleep 60 & wait'], { cwd: wt.path, stdio: 'ignore', detached: true });
+    const ended = new Promise((done) => left.on('exit', done));
+    const mine = spawn('/bin/sh', ['-c', 'sleep 60'], { cwd: wt.path, stdio: 'ignore', detached: true });
+    await stopLeftovers(run, wt.path, new Set([String(left.pid)]));
+    await ended;
+    assert.equal(mine.exitCode ?? mine.signalCode, null, 'what a person runs there goes on');
+    mine.kill('SIGKILL');
+    assert.equal(await setAside(run, o), `github-1-old-${n}`);
+    const old = join(stateDir, 'worktrees', `github-1-old-${n}`);
+    assert.equal(readFileSync(join(old, 'half.txt'), 'utf8'), `try ${n}`);
+    assert.equal(await gitIn(old, 'branch', '--show-current'), `gridbuild/github-1-old-${n}`);
+  }
 });
