@@ -269,8 +269,11 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
           await Promise.race([proc.done, sleep(10_000)]);
           await proc.stop('SIGINT', 5000);
           await sleep(1000); // let the device finish writing the file
-          await adbRun(['-s', deviceId, 'pull', remote, file], 120_000);
-          await exec(adb, ['-s', deviceId, 'shell', 'rm', '-f', remote], { timeoutMs: 10_000 });
+          const problem = await adbRun(['-s', deviceId, 'pull', remote, file], 120_000).then(() => undefined, (err: Error) => err);
+          // Also when it couldn't be copied: it may show a key.
+          const gone = await exec(adb, ['-s', deviceId, 'shell', 'rm', '-f', remote], { timeoutMs: 10_000, whileStopping: true });
+          if (gone.code !== 0) throw new Error(`${problem ? `${problem.message}. ` : ''}The recording couldn't be deleted from the device: ${remote}`);
+          if (problem) throw problem;
           if (early) throw new Error(`Android stopped recording before the filming was done (it never records longer than ${RECORD_LIMIT_SECONDS / 60} minutes)`);
         },
       };

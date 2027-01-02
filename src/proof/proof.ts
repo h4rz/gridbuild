@@ -242,7 +242,6 @@ export async function filmOnce(
     });
     // `seconds` is for moving through the app; the grace covers starting up and writing the answer.
     const result = await ctx.agent.run({ prompt, cwd, keyedApp: hasKeys(ctx), timeoutMs: (READY_SECONDS + ctx.config.proof.seconds + DRIVE_GRACE_SECONDS) * 1000, schema: DRIVE_SCHEMA, env: o.env });
-    await ctx.activity.log('agent.finished', agentEvent(o.task.id, `drive-${step}`, result));
     const answer = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
     const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
     const note = text(answer.note);
@@ -276,6 +275,8 @@ export async function filmOnce(
       if (ctx.keys && name && ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: cut(seen ?? note ?? 'The app can\'t get past this screen without it.', 300), wrong: name in ctx.keys.values });
       shown = { ok: false, why: ask.why || 'a key for this screen was missing' };
     }
+    // Last: if the log can't be written, a video with a key in it still has to go.
+    await ctx.activity.log('agent.finished', agentEvent(o.task.id, `drive-${step}`, result));
   } finally {
     try {
       recorded = await recording.finish();
@@ -283,6 +284,7 @@ export async function filmOnce(
       // A recorder that fails can still leave a video. What the AI engineer saw counts either way.
       if (!keyOnScreen) throw err;
       recorded = false;
+      await ctx.activity.log('recording.failed', { task: o.task.id, step, error: (err as Error).message }).catch(() => {});
     } finally {
       if (keyOnScreen) await rm(o.file, { force: true });
       // Also when the recording failed: that is often what the lesson is about.

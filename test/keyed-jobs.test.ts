@@ -14,6 +14,7 @@ import { run, type Exec } from '../src/exec.ts';
 import { issueToTask } from '../src/github.ts';
 import { JobCantStart } from '../src/job.ts';
 import { fileLessons } from '../src/lessons.ts';
+import { thisMachine } from '../src/machines/here.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
 import { keyedCheckout, keyedEnv, keyItNames, NeedsKey, refuseKeyInCommits } from '../src/proof/keyed.ts';
 import { defaultAsk, setup as initialize } from '../src/setup.ts';
@@ -373,6 +374,18 @@ test('keys: the trial build of init opens the app with the keys it has', async (
   assert.equal(isReady(REPO), true);
 });
 
+test('keys: a copy that can\'t be told to be the app\'s own is never said to open with its keys', async () => {
+  const t = await setup(() => undefined);
+  writeFiles(t.repo, { 'gridbuild.json': JSON.stringify({ stateDir: t.state, proof: { ios: { run: 'true' } } }) });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  const build = () => thisMachine({ exec: t.deps.exec, devices: t.deps.devices, env: {} })('build', { repo: REPO, config: {}, dir: t.repo });
+  await gitIn(t.repo, 'remote', 'set-url', 'origin', `git@work:${REPO}.git`);
+  await assert.rejects(build(), /has another address as its origin, so it can't be built with the app's keys/);
+  assert.equal(t.builds.length, 0);
+  await gitIn(t.repo, 'remote', 'set-url', 'origin', `https://github.com/${REPO}.git`);
+  assert.deepEqual([(await build()).map((x) => x.result), isReady(REPO)], [['opened'], true]);
+});
+
 test('keys: a video of a key that didn\'t work is never kept', async () => {
   const answer: Record<string, unknown> = { shown: false, note: 'refused', missingKey: { name: KEY, seen: 'Invalid API key' } };
   const t = await setup((_job, step) => (step === 'film' ? answer : undefined));
@@ -402,6 +415,12 @@ test('keys: a video of a key that didn\'t work is never kept', async () => {
   Object.assign(answer, given, { shown: true, missingKey: { name: 'none', seen: '' } });
   assert.equal((await film([])).videos.length, 1);
   Object.assign(answer, given);
+
+  // The log can't be written.
+  const { activity } = t.deps;
+  t.deps.activity = { ...activity, log: async (type, data) => { if (type === 'agent.finished') throw new Error('No space left'); await activity.log(type, data); } };
+  assert.deepEqual([(await film([])).videos, videos()], [[], []]);
+  t.deps.activity = activity;
 
   // A recorder that leaves a video, and then fails.
   const [ios] = t.deps.devices;
