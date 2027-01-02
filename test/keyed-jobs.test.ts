@@ -318,7 +318,8 @@ test('keys: a job told to go on without a saved key doesn\'t build with it', asy
 });
 
 test('keys: a video of a key that didn\'t work is never kept', async () => {
-  const t = await setup((_job, step) => (step === 'film' ? { shown: false, note: 'refused', missingKey: { name: KEY, seen: 'Invalid API key' } } : undefined));
+  const answer: Record<string, unknown> = { shown: false, note: 'refused', missingKey: { name: KEY, seen: 'Invalid API key' } };
+  const t = await setup((_job, step) => (step === 'film' ? answer : undefined));
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   const keys = (await jobKeys({ exec: t.deps.exec, config: t.deps.config, names: [KEY], allowed: async () => true }))!;
   const film = async (skipped: string[]) => {
@@ -331,6 +332,17 @@ test('keys: a video of a key that didn\'t work is never kept', async () => {
   await assert.rejects(film([]), NeedsKey);
   const videos = () => readdirSync(join(t.state, 'proof')).filter((f) => f.endsWith('.mp4'));
   assert.deepEqual(videos(), []);
+
+  // Whatever else it answers, a key it names was on screen.
+  const given = { ...answer };
+  for (const other of [{ missingKey: { name: 'the shop key', seen: 'Invalid API key' } }, { shown: true }, { shown: true, reproduced: true }]) {
+    Object.assign(answer, other);
+    assert.deepEqual([(await film([])).videos, videos()], [[], []], JSON.stringify(other));
+  }
+  // An empty name is no report.
+  Object.assign(answer, given, { shown: true, missingKey: { name: 'none', seen: '' } });
+  assert.equal((await film([])).videos.length, 1);
+  Object.assign(answer, given);
 
   // A recorder that leaves a video, and then fails.
   const [ios] = t.deps.devices;
