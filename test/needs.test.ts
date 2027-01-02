@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../src/app-keys.ts';
+import { dropKeys, keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
 import { writeFleet } from '../src/fleet.ts';
@@ -132,6 +132,10 @@ test('needs you: paste, save, a live check, and a clear word when the key is wro
   assert.deepEqual((await job()).steps.map((s) => [s.state, s.text]), [['ok', 'Saved on this Mac'], ['no', 'App didn\'t open on this Mac']]);
   await t.queue.awaitKey('github-42', { repo: 'octo/pocket-budget', repoDir: '/', name: KEY, why: 'It says "Invalid API key".', wrong: true });
   assert.equal((await job()).wrong, 'It says "Invalid API key".');
+  // Removed while it was tried: then nothing opened with it.
+  await t.queue.keySettled('github-42', true);
+  await dropKeys(t.exec, 'octo/pocket-budget');
+  assert.deepEqual((await job()).steps.map((s) => [s.state, s.text]), [['no', 'Not saved on this Mac'], ['no', 'App wasn\'t opened on this Mac']]);
   const files = ['queue.json', 'activity.jsonl'].map((f) => readFileSync(join(t.stateDir, f), 'utf8')).join();
   assert.ok(!files.includes(GOOD) && !JSON.stringify(await t.list()).includes(GOOD));
 });

@@ -362,6 +362,10 @@ async function build(d: HereDeps, o: App): Promise<Tried[]> {
   const dir = await copyOf(d, o);
   if (!o.dir && !(await inGit(d, dir))) await writeFile(join(dir, CONFIG_FILE), JSON.stringify(o.config, null, 2) + '\n');
   const config = await loadConfig(dir, d.exec);
+  // Keys go by where a copy came from. One that can't be told would be built without them, and "opened" would say nothing about them.
+  if (savedKeys(o.repo).length && (await keysRepo(d.exec, dir))?.toLowerCase() !== o.repo.toLowerCase()) {
+    throw new ConfigError(`The copy of ${o.repo} in ${dir} has another address as its origin, so it can't be built with the app's keys. Set it there: \`git remote set-url origin https://github.com/${o.repo}.git\`.`);
+  }
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];

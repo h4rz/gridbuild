@@ -164,7 +164,8 @@ export function needsActions(o: NeedsOptions): Actions {
       if (waits && app.state === 'failed' && !(app.needs && app.needs.name !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
       const steps: Step[] = [
         (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },
-        app.state === 'ready' ? { state: 'ok', text: `App opened on ${self}` }
+        // Without the key it counts as ready as well, when it was removed since.
+        app.state === 'ready' ? (savedAt(k.repo, k.name) ? { state: 'ok', text: `App opened on ${self}` } : { state: 'no', text: `App wasn't opened on ${self}` })
           // The job goes on all the same: it was told to, without the key the app stopped for.
           : app.state === 'failed' && !waits ? { state: 'no', text: `App didn't open on ${self}`, note: app.why }
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
