@@ -3,7 +3,7 @@
 // restart resumes where it stopped.
 import { verifyRegression, regressionCheck, parseRegression, restoreRegression } from './proof/regression.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, PR_SCHEMA, prPrompt, readPrTemplate, readRepoRules, readRepoSkills, type FixDevice, type FixSummary, type Plan } from './agent/prompt.ts';
 import { keysAreKept } from './agent/fence.ts';
@@ -11,7 +11,6 @@ import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
 import { firstLine, type Exec } from './exec.ts';
 import type { Job } from './job.ts';
-import { keysDir } from './keychain.ts';
 import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
 import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer, type BodyInput } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
@@ -26,7 +25,7 @@ import { missingAppSettings } from './doctor.ts';
 import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
-import { cut, hideKeys, hideKeysInState, hidesKeys, redact, writePrivate } from './redact.ts';
+import { cut, hideKeysInState, hidesKeys, redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
@@ -115,9 +114,13 @@ export interface Progress {
 
 class Stopped extends Error {}
 
+/** On a machine with app keys, one could be in any loose file, and a copy is one the AI engineer can read. So none is made there: a person decides. */
+const noCopies = () => keysAreKept() || hidesKeys();
+
 /** Keeps a copy of the changes nobody committed in `dir`. True once it is safe to throw them away. */
 async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: string): Promise<boolean> {
   if (!(await hasChanges(d.exec, dir))) return true;
+  if (noCopies()) return false;
   // The copy leaves out what git ignores, such as a .env. With the old ignore rules back, those files would be thrown away too.
   // An `ios` or `android` folder with nothing committed in it is a build's, such as Expo's, and comes with its own .gitignore:
   // the next build makes it again.
@@ -128,32 +131,11 @@ async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: strin
     if (!native || (await git(d.exec, dir, ['ls-tree', 'HEAD', '--', native]))) return false;
   }
   const file = join(runDir, `interrupted-${Date.now()}.patch`);
-  const diff = (to: string, ...what: string[]) => ['diff', '--binary', '--no-ext-diff', '--no-textconv', `--output=${to}`, ...what];
+  const diff = (to: string, ...what: string[]) => ['diff', '--binary', `--output=${to}`, ...what];
   // Staged work can differ from what is in the files now, so it gets a copy of its own.
   const staged = (await d.exec('git', ['diff', '--cached', '--quiet'], { cwd: dir, timeoutMs: 60_000 })).code !== 0;
-  const files = [file, ...(staged ? [file.replace('.patch', '-staged.patch')] : [])];
-  // Made where the AI engineer can't look, and moved only once they are seen to have no key: someone may have put a .env there.
-  const guard = keysAreKept() || hidesKeys();
-  if (guard) await mkdir(keysDir(), { recursive: true, mode: 0o700 });
-  const closed = guard ? await mkdtemp(join(keysDir(), 'copy-')) : undefined;
-  const made = files.map((f) => (closed ? join(closed, basename(f)) : f));
-  try {
-    const works = async (...args: string[]) => (await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code === 0;
-    // The staged copy is made and searched before `add`, which drops a staged file that is gone from the folder.
-    for (const what of [...(staged ? ['--cached'] : []), 'HEAD']) {
-      if (what === 'HEAD' && !(await works('add', '-A', '--intent-to-add'))) return false;
-      if (!(await works(...diff(made[what === 'HEAD' ? 0 : 1], what)))) return false;
-      if (!closed) continue;
-      // Searched as text: in the copy itself, a file git takes for a binary one is packed.
-      const plain = join(closed, 'plain');
-      if (!(await works(...diff(plain, what), '--text'))) return false;
-      const text = await readFile(plain, 'utf8');
-      // Throwing it away could lose the key.
-      if (hideKeys(text) !== text) throw new Error(`The uncommitted changes in ${dir} have one of the app's keys in them, so nothing was copied or thrown away. Take that file out of there, and out of what is staged, then run \`gridbuild once ${task.id}\` again.`);
-    }
-    if (closed) for (const [i, f] of made.entries()) await copyFile(f, files[i]);
-  } finally {
-    if (closed) await rm(closed, { recursive: true, force: true });
+  for (const args of [...(staged ? [diff(file.replace('.patch', '-staged.patch'), '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(file, 'HEAD')]) {
+    if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
   }
   await d.activity.log('worktree.changes-saved', { task: task.id, file });
   return true;
@@ -631,7 +613,9 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       }
       await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
       // Left by a try that was cut short, or by someone: only committed work is tested and filmed.
-      if (!(await copyChanges(d, task, wt.path, runDir))) throw new Error(`Couldn't keep a full copy of the uncommitted changes in ${wt.path} (one that changes a .gitignore is left alone, so no file it hides gets lost). Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
+      if (!(await copyChanges(d, task, wt.path, runDir))) {
+        throw new Error(`${noCopies() ? `There are uncommitted changes in ${wt.path}. This machine keeps app keys and one could be in there, so Gridbuild made no copy and left them alone.` : `Couldn't keep a full copy of the uncommitted changes in ${wt.path} (one that changes a .gitignore is left alone, so no file it hides gets lost).`} Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
+      }
       await discardChanges(exec, wt.path);
       const now = await head(exec, wt.path);
       if (now !== p.fix) {

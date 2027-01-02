@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'no
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
-import { fenced, fenceProblems, keyedDir } from '../src/agent/fence.ts';
+import { closeFile, fenced, fenceProblems, keyedDir } from '../src/agent/fence.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA, PR_SCHEMA } from '../src/agent/prompt.ts';
 import { dropAllKeys, dropKeys, hideAllKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
@@ -504,7 +504,7 @@ test('keys: a dry run that started from commits GitHub doesn\'t have never goes 
   assert.equal(t.pushed.length, 1);
 });
 
-test('keys: work done while a job waits for its key is tested and filmed again, and loose edits are kept aside', async () => {
+test('keys: work done while a job waits for its key is tested and filmed again, and loose edits wait for a person', async () => {
   let asked = false;
   const t = await setup((job, step) => {
     if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
@@ -523,34 +523,15 @@ test('keys: work done while a job waits for its key is tested and filmed again, 
 
   await new Promise((r) => setTimeout(r, 5));
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await runOnce(t.deps, '42');
+  assert.match((await t.deps.queue.list())[0].error!, /uncommitted changes in .*made no copy and left them alone/);
+  assert.equal(readFileSync(join(worktree, 'draft.ts'), 'utf8'), 'my draft');
+  renameSync(join(worktree, 'draft.ts'), join(t.state, 'draft.ts'));
   assert.ok(await runOnce(t.deps, '42'));
   assert.match(t.opened[0].body, /tests.*FAIL/i);
-  const run = join(t.state, 'runs/github-42');
-  const aside = readdirSync(run).filter((f) => f.startsWith('interrupted-'));
-  assert.match(aside.map((f) => readFileSync(join(run, f), 'utf8')).join(), /my draft/);
 });
 
-test('keys: a settings file left in a paused job\'s folder is never copied or thrown away', async () => {
-  let asked = false;
-  const t = await setup((job, step) => {
-    if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
-    if (step === 'fix' || job.prompt.includes('before the fix') || asked) return undefined;
-    asked = true;
-    return { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } };
-  });
-  await runOnce(t.deps, '42');
-  const file = join(t.state, 'worktrees/github-42/my.env');
-  writeFiles(join(t.state, 'worktrees/github-42'), { 'my.env': `${KEY}=${GOOD}\n` });
-  await new Promise((r) => setTimeout(r, 5));
-  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
-  await runOnce(t.deps, '42');
-  const [item] = await t.deps.queue.list();
-  assert.match(item.error!, /have one of the app's keys in them, so nothing was copied or thrown away/);
-  assert.deepEqual([t.pushed, readFileSync(file, 'utf8')], [[], `${KEY}=${GOOD}\n`]);
-  assert.ok(!allText(join(t.state, 'runs')).includes(GOOD));
-});
-
-for (const when of ['git stops halfway', 'git packs the file as a binary one', 'the staged file is gone']) test(`keys: a copy of loose work is made where the AI engineer can't look, also when ${when}`, async () => {
+for (const key of ['this app\'s', 'one kept only on another machine']) test(`keys: a file left in a paused job's folder is never copied or thrown away, staged or not (${key})`, async () => {
   let asked = false;
   const t = await setup((job, step) => {
     if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
@@ -560,21 +541,27 @@ for (const when of ['git stops halfway', 'git packs the file as a binary one', '
   });
   await runOnce(t.deps, '42');
   const worktree = join(t.state, 'worktrees/github-42');
-  writeFiles(worktree, { 'my.env': `${KEY}=${GOOD}\n` });
+  const [staged, loose] = ['made-up-staged-value', 'made-up-loose-value'];
+  writeFiles(worktree, { 'my.env': `${KEY}=${staged}\n` });
   await gitIn(worktree, 'add', 'my.env');
-  // Git can't add a repo without a commit, so it stops after the staged part was copied.
-  if (when === 'the staged file is gone') renameSync(join(worktree, 'my.env'), join(worktree, '../moved.env'));
-  else if (when === 'git stops halfway') { mkdirSync(join(worktree, 'nested')); await gitIn(join(worktree, 'nested'), 'init', '-q'); } else writeFiles(worktree, { '.gitattributes': '*.env binary\n' });
+  renameSync(join(worktree, 'my.env'), join(t.state, 'moved.env'));
+  writeFiles(worktree, { 'other.env': `${KEY}=${loose}\n` });
   await new Promise((r) => setTimeout(r, 5));
-  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
-  const copies: string[] = [];
-  const exec = t.deps.exec;
-  t.deps.exec = (async (cmd, args, opts) => { copies.push(...args.filter((a) => a.startsWith('--output=')).map((a) => a.slice(9))); return exec(cmd, args, opts); }) as Exec;
-  await runOnce(t.deps, '42').catch(() => {});
-  assert.ok(copies.length && copies.every((f) => f.startsWith(join(homedir(), '.gridbuild/keys/')) && !existsSync(f)), copies.join());
-  assert.deepEqual(readdirSync(join(t.state, 'runs/github-42')).filter((f) => f.startsWith('interrupted-')), []);
-  assert.ok(!allText(join(t.state, 'runs')).includes(GOOD));
-  assert.equal(await gitIn(worktree, 'show', ':my.env'), `${KEY}=${GOOD}`, 'still staged');
+  if (key === 'this app\'s') await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  else { closeFile(join(worktree, 'other.env')); await requestSkip(t.state, 'github-42'); }
+  await runOnce(t.deps, '42');
+  const [item] = await t.deps.queue.list();
+  assert.match(item.error!, /made no copy and left them alone/);
+  assert.deepEqual([t.pushed, readFileSync(join(worktree, 'other.env'), 'utf8'), await gitIn(worktree, 'show', ':my.env')], [[], `${KEY}=${loose}\n`, `${KEY}=${staged}`]);
+  assert.doesNotMatch(allText(join(t.state, 'runs')), /made-up-(staged|loose)/);
+});
+
+test('keys: no job starts while another app\'s key can\'t be read', async () => {
+  const t = await setup(() => undefined);
+  await keepKeys(t.deps.exec, 'octo/other', { [KEY]: 'made-up-other-key' });
+  t.mac.broken.on = /find-generic.*octo\/other/;
+  await assert.rejects(runOnce(t.deps, '42'), /Not every key saved on this Mac can be read/);
+  assert.deepEqual([await t.deps.queue.list(), t.agent.jobs.length], [[], 0]);
 });
 
 test('keys: text from before a key was added has none of it in a job: the task, and the lessons of other apps', async () => {
