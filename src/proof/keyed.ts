@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { keyedDir } from '../agent/fence.ts';
 import { savedKeys, type JobKeys } from '../app-keys.ts';
 import type { Config } from '../config.ts';
-import { CUT, type Exec } from '../exec.ts';
+import { atStop, CUT, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
 import { hideKeys, hidesKeys } from '../redact.ts';
 import { readState, writeState } from '../state-file.ts';
@@ -47,6 +47,7 @@ const folder = (config: Config, task: string) => join(keyedDir(), `${basename(co
 export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec' | 'keys'>, task: string, commit: string, fresh = false): Promise<string> {
   const { config, exec } = ctx;
   const path = join(folder(config, task), 'app');
+  hold(ctx, task);
   // What was built with another value may still have it in a file the next build takes over.
   const [stamp, now] = [join(folder(config, task), 'keys'), createHash('sha256').update(JSON.stringify(ctx.keys ? stillSaved(ctx.keys) : {})).digest('hex')];
   const same = (await readFile(stamp, 'utf8').catch(() => '')) === now;
@@ -61,6 +62,7 @@ export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec' | 'keys'>, 
     }
   }
   await dropKeyed(ctx, task);
+  hold(ctx, task);
   await mkdir(folder(config, task), { recursive: true, mode: 0o700 });
   await writeFile(stamp, now, { mode: 0o600 });
   await createDetachedWorktree(exec, { repoDir: config.repoDir, path, commit });
@@ -69,8 +71,18 @@ export async function keyedCheckout(ctx: Pick<Ctx, 'config' | 'exec' | 'keys'>, 
   return path;
 }
 
+/** The checkouts in use, each with what deletes it. */
+const held = new Map<string, () => Promise<void>>();
+/** Ctrl-C waits until it is gone. */
+function hold(ctx: Pick<Ctx, 'config' | 'exec'>, task: string): void {
+  const dir = folder(ctx.config, task);
+  if (!held.has(dir)) held.set(dir, atStop(() => remove(ctx, task).finally(() => { held.delete(dir); })));
+}
+
 /** Deletes everything built with keys for this task. */
-export async function dropKeyed(ctx: Pick<Ctx, 'config' | 'exec'>, task: string): Promise<void> {
+export const dropKeyed = (ctx: Pick<Ctx, 'config' | 'exec'>, task: string): Promise<void> => (held.get(folder(ctx.config, task)) ?? (() => remove(ctx, task)))();
+
+async function remove(ctx: Pick<Ctx, 'config' | 'exec'>, task: string): Promise<void> {
   const dir = folder(ctx.config, task);
   if (!existsSync(keyedDir())) return;
   // Also on Ctrl-C: a checkout whose folder goes while git has it locked stays in git's list, and can't be made again.
