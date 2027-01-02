@@ -209,6 +209,14 @@ test('exact proof: a file hidden by a .gitignore change nobody committed is neve
   assert.equal(await t.once(), undefined);
   assert.equal(readFileSync(join(t.wt, 'local/.env'), 'utf8'), 'KEY=2\n');
   rmSync(join(t.wt, 'local'), { recursive: true });
+  // And inside a native project that is committed.
+  writeFiles(t.wt, { 'ios/App.swift': '// app\n' });
+  await gitIn(t.wt, 'add', 'ios');
+  await gitIn(t.wt, 'commit', '-qm', 'Native project');
+  writeFiles(t.wt, { 'ios/keys/.gitignore': '*.p8\n', 'ios/keys/key.p8': 'KEY=3\n' });
+  assert.equal(await t.once(), undefined);
+  assert.equal(readFileSync(join(t.wt, 'ios/keys/key.p8'), 'utf8'), 'KEY=3\n');
+  rmSync(join(t.wt, 'ios/keys'), { recursive: true });
   // Once it is committed, the task goes on.
   writeFiles(t.wt, { '.gitignore': '.env\n', '.env': 'KEY=1\n' });
   await gitIn(t.wt, 'add', '.gitignore');

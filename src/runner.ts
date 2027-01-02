@@ -109,9 +109,13 @@ class Stopped extends Error {}
 async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: string): Promise<boolean> {
   if (!(await hasChanges(d.exec, dir))) return true;
   // The copy leaves out what git ignores, such as a .env. With the old ignore rules back, those files would be thrown away too.
-  // New `ios` and `android` folders are a build's, such as Expo's, and come with their own .gitignore: the next build makes them again.
+  // An `ios` or `android` folder with nothing committed in it is a build's, such as Expo's, and comes with its own .gitignore:
+  // the next build makes it again.
   const changed = (await git(d.exec, dir, ['status', '--porcelain', '-z', '--untracked-files=all'])).split('\0');
-  if (changed.some((f) => /(^|[ /])\.gitignore$/.test(f) && !/^\?\? (.*\/)?(ios|android)\//.test(f))) return false;
+  for (const f of changed.filter((x) => /(^|[ /])\.gitignore$/.test(x))) {
+    const native = /^\?\? ((?:.*?\/)?(?:ios|android))\//.exec(f)?.[1];
+    if (!native || (await git(d.exec, dir, ['ls-tree', 'HEAD', '--', native]))) return false;
+  }
   const file = join(runDir, `interrupted-${Date.now()}.patch`);
   const diff = (to: string, ...what: string[]) => ['diff', '--binary', `--output=${to}`, ...what];
   // Staged work can differ from what is in the files now, so it gets a copy of its own.
