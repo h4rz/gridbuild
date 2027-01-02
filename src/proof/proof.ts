@@ -188,7 +188,7 @@ export async function recordPhase(
         await ctx.activity.log('proof.failed', { task: o.task.id, step, file, reason: shown.why });
       }
     } catch (err) {
-      if (err instanceof NeedsKey) { await discardChanges(ctx.exec, o.worktree); throw err; }
+      if (err instanceof NeedsKey) { await discardChanges(ctx.exec, o.worktree).catch(() => {}); throw err; }
       const why = (err as Error).message;
       notChecked.push(`${device.name} ${o.phase} video: ${why}`);
       await ctx.activity.log('proof.skipped', { task: o.task.id, step, reason: why });
@@ -214,14 +214,14 @@ export async function filmOnce(
   let shown: { ok: boolean; why?: string };
   // An earlier video must never pass for this one.
   await rm(o.file, { force: true });
+  const cwd = ctx.workdir ?? o.worktree;
+  const clean = cwd !== o.worktree && !(await hasChanges(ctx.exec, cwd));
   const recording = await recordWhenAsked(device, deviceId, o.file);
   let recorded: boolean;
   let lesson: string | undefined;
   let needsKey: NeedsKey | undefined;
   /** An app may show a key it can't use, and nothing can take that out of a video. */
   let keyOnScreen = false;
-  const cwd = ctx.workdir ?? o.worktree;
-  const clean = cwd !== o.worktree && !(await hasChanges(ctx.exec, cwd));
   try {
     const prompt = drivePrompt({
       task: o.task,
@@ -266,24 +266,25 @@ export async function filmOnce(
       // What it saw came from the missing key, so it says nothing about the problem or the fix.
       delete tried.reproduced;
       delete tried.reason;
-      keyOnScreen = hasKeys(ctx);
+      // Also when this build got none: the app may still show one it kept from before.
+      keyOnScreen = true;
       const ask = canAsk(ctx.keys, name);
       if (ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: (text(missing.seen) ?? note ?? 'The app can\'t get past this screen without it.').slice(0, 300), wrong: name in ctx.keys.values });
       shown = { ok: false, why: ask.why || 'a key for this screen was missing' };
     }
   } finally {
-    // It may only look: what it changed next to the app goes, as it does when it works in the app's own folder.
-    if (clean) await discardChanges(ctx.exec, cwd);
     try {
       recorded = await recording.finish();
     } catch (err) {
       // A recorder that fails can still leave a video. What the AI engineer saw counts either way.
-      if (!keyOnScreen && !needsKey) throw err;
+      if (!keyOnScreen) throw err;
       recorded = false;
     } finally {
       if (keyOnScreen) await rm(o.file, { force: true });
       // Also when the recording failed: that is often what the lesson is about.
       await saveProcessLesson(ctx, o.task, step, lesson);
+      // It may only look: what it changed next to the app goes, as it does when it works in the app's own folder.
+      if (clean) await discardChanges(ctx.exec, cwd).catch((err) => { if (!needsKey) throw err; });
     }
   }
   if (needsKey) throw needsKey;

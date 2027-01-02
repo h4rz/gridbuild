@@ -11,7 +11,7 @@ import type { JobKeys } from '../app-keys.ts';
 import type { Config } from '../config.ts';
 import { CUT, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
-import { hideKeys } from '../redact.ts';
+import { hideKeys, hidesKeys } from '../redact.ts';
 import { readState, writeState } from '../state-file.ts';
 import type { Activity, DeviceProvider, KeyNeeded } from '../types.ts';
 import { createDetachedWorktree, discardChanges, git, hasChanges, head, onlyCodeChanged, removeDetachedWorktree, stopServers } from '../worktree.ts';
@@ -205,12 +205,12 @@ export async function withBuilds<T>(
 }
 
 /** A key in a commit would be published with it. */
-export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; runDir: string; keys?: JobKeys }): Promise<void> {
+export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; runDir: string }): Promise<void> {
   const { worktree, base } = o;
   // Remembered: once the key was changed or removed here, nothing could tell that the old one is in there.
   const file = join(o.runDir, 'commits-with-keys.json');
   const known = ((await readState(file)) as string[] | undefined) ?? [];
-  if (!o.keys && !known.length) return;
+  if (!hidesKeys() && !known.length) return;
   const mark = `commit-${randomUUID()} `;
   const r = await exec('git', ['log', '-p', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
   if (r.code !== 0 || r.stdout.includes(CUT)) throw new Error('The commits couldn\'t be searched for the app\'s keys, so nothing was pushed.');

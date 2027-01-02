@@ -22,6 +22,9 @@ const PATTERNS: [RegExp, string][] = [
 /** The app's own keys, in every form they may turn up in. Kept for as long as this process runs. */
 const hidden = new Set<string>();
 
+/** Whether there is anything to hide. */
+export const hidesKeys = (): boolean => hidden.size > 0;
+
 /** What base64 makes of it, also in the middle of something longer: there it starts at any of three places. */
 function packed(value: string): string[] {
   return [0, 1, 2].map((before) => {

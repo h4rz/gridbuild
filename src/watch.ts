@@ -348,19 +348,21 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     await installPackages(d, { task: task.id, dir: wt.path });
     // Nothing the install left behind may reach the fix.
     await discardChanges(exec, wt.path);
+    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: progress.base, runDir });
     const prompt = fixPrompt({ task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch, review: r.feedback });
     await activity.log('agent.started', { task: task.id, step: 'review', agent: d.agent.name });
     const result = await budget.agent.run({ prompt, cwd: wt.path, timeoutMs: config.agent.minutes * 60_000, schema: FIX_SCHEMA, keyedApp: true });
+    await refuseKeys(); // it may have made a commit itself
     await writePrivate(join(runDir, `review-${r.round}.txt`), result.text || result.error || '');
     await activity.log('agent.finished', agentEvent(task.id, 'review', result));
     if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
     if (!(await commitCode(exec, wt.path, `Address review on ${prTitle(task)}\n\n${taskTrailer(task.id, config.pr.attribution)}`))) {
       throw new Error(`The AI engineer made no changes. It said: ${firstLine(result.text) || '(nothing)'}`);
     }
+    await refuseKeys();
     await discardChanges(exec, wt.path);
     const allowed = async () => !noKeys && await mayUseKeys(d.sources, task);
     const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed, skipped: r.item.skippedKeys }));
-    await refuseKeyInCommits(exec, { worktree: wt.path, base: progress.base, runDir, keys });
     if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
     // No one is asked for a key here: the pull request is open, and the comment says what wasn't filmed.
     const ctx = { ...d, agent: budget.agent, keys: keys && { ...keys, skipped: keys.names }, workdir: hasKeys({ keys }) ? wt.path : undefined };
@@ -368,7 +370,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     if (config.test) await installPackages(ctx, { task: task.id, dir: wt.path });
     const tests = await runTests(ctx, { worktree: wt.path, outDir });
     const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base, doubt: fixNotSeen }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
-    await refuseKeyInCommits(exec, { worktree: wt.path, base: progress.base, runDir, keys });
+    await refuseKeys();
     await d.host.push({ branch: wt.branch, worktree: wt.path });
     const links = await publishVideos(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { changed?: unknown };
