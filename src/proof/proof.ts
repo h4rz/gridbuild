@@ -262,14 +262,14 @@ export async function filmOnce(
       : answer.shown === false ? { ok: false, why: note ?? 'it could not reach the screen' } : { ok: true };
     const missing = (answer.missingKey && typeof answer.missingKey === 'object' ? answer.missingKey : {}) as Record<string, unknown>;
     const name = text(missing.name);
-    if (ctx.keys && name && !/^(none|null|undefined|n\/?a|-)$/i.test(name)) {
+    if (name && !/^(none|null|undefined|n\/?a|-)$/i.test(name)) {
       // What it saw came from the missing key, so it says nothing about the problem or the fix.
       delete tried.reproduced;
       delete tried.reason;
-      // Whatever else it answered, and also when this build got none: the app may still show one it kept from before.
+      // Whatever else it answered, and also when this build got none, or no key is known any more: the app may still show one it kept from before.
       keyOnScreen = true;
-      const ask = result.ok && answer.shown === false && ctx.keys.names.includes(name) ? canAsk(ctx.keys, name) : { ok: false, why: undefined };
-      if (ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: (text(missing.seen) ?? note ?? 'The app can\'t get past this screen without it.').slice(0, 300), wrong: name in ctx.keys.values });
+      const ask = result.ok && answer.shown === false && ctx.keys?.names.includes(name) ? canAsk(ctx.keys, name) : { ok: false, why: undefined };
+      if (ctx.keys && ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: (text(missing.seen) ?? note ?? 'The app can\'t get past this screen without it.').slice(0, 300), wrong: name in ctx.keys.values });
       shown = { ok: false, why: ask.why || 'a key for this screen was missing' };
     }
   } finally {

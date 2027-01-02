@@ -169,6 +169,32 @@ test('keys: told to go on without one, the job finishes and never says PASS for 
   assert.ok(!body.includes(KEY));
 });
 
+test('keys: a job told to go on without one key still takes another one that comes later', async () => {
+  const OTHER = 'EXPO_PUBLIC_MAPS_KEY';
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' }); }, { run: `[ -n "$${OTHER}" ] || { echo "${OTHER} is not set"; exit 1; }` });
+  writeFiles(t.repo, { 'maps.ts': `start(process.env.${OTHER});\n` });
+  await gitIn(t.repo, 'add', '-A');
+  await gitIn(t.repo, 'commit', '-qm', 'Add maps');
+  await gitIn(t.repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const { queue, exec } = t.deps;
+  const needs = (name: string) => ({ repo: REPO, repoDir: t.repo, name, why: '', wrong: false });
+  await queue.add(issue);
+  await queue.claim('github-42');
+  await queue.awaitKey('github-42', needs(OTHER));
+  await queue.keySettled('github-42', true);
+  await queue.claim('github-42');
+  await queue.awaitKey('github-42', needs(KEY));
+  await assert.rejects(runOnce(t.deps, 'github-42'), /Job 42 needs the key EXPO_PUBLIC_SHOP_KEY/);
+
+  t.builds.length = 0;
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(exec, REPO, { [KEY]: GOOD });
+  assert.ok(await runOnce(t.deps, 'github-42'));
+  assert.equal(t.builds[0].env[KEY], GOOD, 'the new key was tried');
+  assert.equal((await queue.list())[0].state, 'done');
+  assert.match(t.opened[0].body, /NOT CHECKED/);
+});
+
 test('keys: an app that doesn\'t open with its key takes no jobs, and says why', async () => {
   const t = await setup(() => undefined, { run: `[ -z "$${KEY}" ] || { echo "error: bad key $${KEY}"; exit 1; }` });
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
@@ -339,6 +365,9 @@ test('keys: a video of a key that didn\'t work is never kept', async () => {
     Object.assign(answer, other);
     assert.deepEqual([(await film([])).videos, videos()], [[], []], JSON.stringify(other));
   }
+  // Also once no key is known here any more: the installed app may still have one.
+  const without = await recordPhase({ ...t.deps, workdir: undefined }, { task: issue, worktree: t.repo, outDir: join(t.state, 'proof'), phase: 'after' });
+  assert.deepEqual([without.videos, videos()], [[], []]);
   // An empty name is no report.
   Object.assign(answer, given, { shown: true, missingKey: { name: 'none', seen: '' } });
   assert.equal((await film([])).videos.length, 1);

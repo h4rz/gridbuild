@@ -20,7 +20,7 @@ import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Vid
 import { installPackages } from './packages.ts';
 import { hideSavedKeys, jobKeys, jobWaits, mayUseKeys, type JobKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
-import { keyMessage, resumeJobs } from './needs/jobs.ts';
+import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
 import { hideKeysInState, redact, writePrivate } from './redact.ts';
@@ -747,9 +747,14 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
   // Only a machine where the app opens with its keys takes its jobs.
   await resumeJobs(d); // told to go on without a key, it may be ready already
-  const notReady = await makeReady({ ...d, locked: true, skipped: (await d.queue.list()).find((i) => i.task.id === task.id)?.skippedKeys });
+  const job = async () => (await d.queue.list()).find((i) => i.task.id === task.id);
+  const before = await job();
+  // A key that just came has to be tried, also for a job told to go on without another one.
+  let notReady = await makeReady({ ...d, locked: true, skipped: before && keyCame(before) ? undefined : before?.skippedKeys });
   await resumeJobs(d);
-  const waits = (await d.queue.list()).find((i) => i.task.id === task.id && i.state === 'needs-key');
+  const now = await job();
+  const waits = now?.state === 'needs-key' ? now : undefined;
+  if (now?.skippedKeys?.length && !waits) notReady = undefined;
   if (waits && !notReady) throw new Error(keyMessage(waits));
   if (notReady) throw new Error(`${notReady.replace(/\.$/, '')}. Nothing was started.`);
   if (!existing) await refuseDuplicate(d, task);

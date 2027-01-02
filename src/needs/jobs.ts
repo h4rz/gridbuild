@@ -73,23 +73,28 @@ const skipFile = (stateDir: string, task: string) => join(stateDir, 'skips', `${
 /** A note for the next look: only the process with the state folder's lock changes the task list. */
 export const requestSkip = (stateDir: string, task: string) => writeState(skipFile(stateDir, task), { at: new Date().toISOString() });
 
+/** Whether the key this job waits for was given since it stopped. */
+export const keyCame = (item: QueueItem): boolean => item.state === 'needs-key' && !!item.needsKey && (savedAt(item.needsKey.repo, item.needsKey.name) ?? '') > (item.waitingSince ?? '');
+
 /** Queues again the tasks whose key is here and works, and the ones to go on without. */
 export async function resumeJobs(d: Pick<RunnerDeps, 'queue' | 'activity' | 'config'>): Promise<void> {
   for (const item of await d.queue.list()) {
     const file = skipFile(d.config.stateDir, item.task.id);
     const skip = !!(await readState(file).catch(() => ({})));
     const k = item.state === 'needs-key' ? item.needsKey : undefined;
-    if (k && (skip || ((savedAt(k.repo, k.name) ?? '') > (item.waitingSince ?? '') && isReady(k.repo)))) {
+    const app = k ? readiness(k.repo) : undefined;
+    /** Another key the app's build stopped for. */
+    const other = k && app?.state === 'failed' && app.needs && app.needs.name !== k.name ? app.needs : undefined;
+    const ready = !!k && (isReady(k.repo) || (!!other && !!item.skippedKeys?.includes(other.name)));
+    if (k && (skip || (keyCame(item) && ready))) {
       await d.queue.keySettled(item.task.id, skip);
       await jobGoesOn(k.repo, item.task.id);
       await d.activity.log(skip ? 'task.key-skipped' : 'task.key-added', { task: item.task.id });
-    }
-    // The key is fine, and the app's build stopped for another one: ask for that.
-    const app = k && !skip ? readiness(k.repo) : undefined;
-    if (k && app?.state === 'failed' && app.needs && app.needs.name !== k.name && (savedAt(k.repo, k.name) ?? '') > (item.waitingSince ?? '')) {
-      await d.queue.awaitKey(item.task.id, { ...k, ...app.needs, why: app.needs.wrong ? 'The app\'s build says it isn\'t right.' : 'The app didn\'t build without it.' });
-      await jobWaits(k.repo, item.task.id, app.needs.name);
-      await d.activity.log('task.needs-key', { task: item.task.id, key: app.needs.name, wrong: app.needs.wrong });
+    } else if (k && other && keyCame(item)) {
+      // The key is fine, and the app's build stopped for another one: ask for that.
+      await d.queue.awaitKey(item.task.id, { ...k, ...other, why: other.wrong ? 'The app\'s build says it isn\'t right.' : 'The app didn\'t build without it.' });
+      await jobWaits(k.repo, item.task.id, other.name);
+      await d.activity.log('task.needs-key', { task: item.task.id, key: other.name, wrong: other.wrong });
     }
     if (skip) await rm(file, { force: true });
   }
