@@ -3,10 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
+import { keepKeys, keyStamp } from '../src/app-keys.ts';
 import { approve } from '../src/approval.ts';
 import { BLOCKED, connect, FAILED } from '../src/backlog.ts';
 import { parseConfig } from '../src/config.ts';
@@ -27,6 +28,7 @@ import type { RunnerDeps } from '../src/runner.ts';
 import type { AgentJob, AgentResult, Source, Task } from '../src/types.ts';
 import { watchStep } from '../src/watch.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
+import { pretendMac } from './pretend-mac.ts';
 
 const free = { usd: 0, runs: 0, unknown: 0 };
 
@@ -35,7 +37,7 @@ async function team() {
   const world = tempDir('gridbuild-work-');
   await gitIn(world, 'clone', '-q', '--bare', await fixtureRepo({ 'a.txt': 'Helo\n' }), 'origin.git');
   const clock = { now: Date.now() };
-  const jobs = jobList(join(world, 'grid.db'), { now: () => clock.now });
+  const jobs = jobList(join(world, 'grid.db'), { now: () => clock.now, keyStamp });
   const github = { labels: new Set(['gridbuild']), labelledBy: 'maya', opened: [] as OpenRequest[], openPrs: undefined as number | undefined };
   const task: Task = { id: 'github-7', source: 'github', ref: '7', title: 'Greeting is wrong', body: 'Helo', url: 'https://github.com/acme/app/issues/7' };
   const exec = gitAndFakes((cmd, args) => {
@@ -241,6 +243,43 @@ test('a saved key in an issue\'s title reaches no command, commit or other machi
   });
   assert.equal(w.github.opened.length, 1);
   assert.ok(!JSON.stringify([w.calls, w.github.opened]).includes(value));
+});
+
+test('a saved fix goes to another machine only once it was searched for a key saved after it, and never with one', async (c) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  c.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  for (const [text, kept] of [['made-up-key-in-a-fix', false], ['nothing special', true]] as const) {
+    process.env.HOME = tempDir('gridbuild-home-');
+    const w = await team();
+    const mac = pretendMac();
+    const { exec } = w.desk.d;
+    w.desk.d.exec = (async (cmd, args, o) => {
+      const r = mac.handle(cmd, args, o?.input);
+      return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : exec(cmd, args, o);
+    }) as typeof exec;
+    const { repoDir } = (await w.machine('laptop')).d.config;
+    const base = await gitIn(repoDir, 'rev-parse', 'HEAD');
+    await gitIn(repoDir, 'checkout', '-qb', 'gridbuild/github-7');
+    writeFiles(repoDir, { 'b.txt': `${text}\n` });
+    await gitIn(repoDir, 'add', '-A');
+    await gitIn(repoDir, 'commit', '-qm', 'Fix it');
+    await gitIn(repoDir, 'bundle', 'create', '-q', 'fix.bundle', `${base}..gridbuild/github-7`);
+    const fix = { base, commit: await gitIn(repoDir, 'rev-parse', 'HEAD'), bundle: readFileSync(join(repoDir, 'fix.bundle')).toString('base64') };
+    const ask = (name: string) => w.jobs.ask({ name, platforms: ['android'], agents: ['claude'], repos: ['acme/app'], month: '2026-01', spent: free });
+    w.jobs.add({ repo: 'acme/app', task: w.issue, platforms: ['android'], agent: 'claude' });
+    w.jobs.tend('acme/app', {});
+    const a = ask('laptop') as Work;
+    const claim = { machine: 'laptop', job: a.job, attempt: a.attempt };
+    w.jobs.renew(claim, free, fix);
+    w.jobs.end(claim, free, { state: 'waiting' });
+
+    await keepKeys(w.desk.d.exec, 'acme/app', { [KEY]: 'made-up-key-in-a-fix' });
+    assert.match((ask('studio') as { wait: string }).wait, /first searches its saved fix/);
+    const b = await w.inCharge(async () => ask('studio')) as Work;
+    assert.deepEqual([b.attempt, b.fix?.bundle], [2, kept ? fix.bundle : undefined]);
+    assert.equal(await gitIn(w.desk.d.config.repoDir, 'for-each-ref', 'refs/gridbuild/github-7'), '');
+  }
 });
 
 test('a failed job waits for a person to remove its label, then starts over', async () => {

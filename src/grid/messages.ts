@@ -13,7 +13,7 @@ import type { Spend } from '../limits.ts';
 import { GridError, type Claim, type GridStatus, type Job, type JobList, type Machine, type NewJob, type Outcome, type PackedFix, type Platform, type PrText, type Work } from './jobs.ts';
 
 /** Raised when a message changes shape, so an older Gridbuild is told to update instead of guessing. */
-const VERSION = 1;
+const VERSION = 2;
 /** Starts the reply's line. A shell's startup files may print lines of their own before it. */
 const MARK = 'gridbuild-reply ';
 

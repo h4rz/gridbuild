@@ -1,5 +1,6 @@
 // Whether this machine works in a team, and how it reaches the job list: directly on the machine in charge, over SSH from the others.
 import { join } from 'node:path';
+import { keyStamp } from '../app-keys.ts';
 import { gridbuildHome } from '../config.ts';
 import type { Exec } from '../exec.ts';
 import type { Fleet } from '../fleet.ts';
@@ -19,7 +20,7 @@ export interface Team {
 }
 
 /** The list, on the machine in charge. */
-export const openJobs = (): JobList => jobList(join(gridbuildHome(), 'grid.db'));
+export const openJobs = (): JobList => jobList(join(gridbuildHome(), 'grid.db'), { keyStamp });
 
 /** Undefined for one machine on its own, and for a repo the team doesn't work on. */
 export function findTeam(exec: Exec, fleet: Fleet, repo?: string): Team | undefined {

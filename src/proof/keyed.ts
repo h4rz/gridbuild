@@ -222,6 +222,8 @@ export async function withBuilds<T>(
   }
 }
 
+export class KeyInCommit extends Error {}
+
 /** A key in a commit would be published with it. */
 export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; head?: string; runDir: string }): Promise<void> {
   const { worktree, base } = o;
@@ -238,7 +240,7 @@ export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base
   const added = (text: string) => text.split('\n').filter((l) => !l.startsWith('-')).map((l) => l.replace(/^\+/, '')).join('\n');
   const found = commits.filter((c) => hideKeys(added(c.text)) !== added(c.text)).map((c) => c.id);
   if (found.some((id) => !known.includes(id))) await writeState(file, [...new Set([...known, ...found])]);
-  if (found.length || commits.some((c) => known.includes(c.id))) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
+  if (found.length || commits.some((c) => known.includes(c.id))) throw new KeyInCommit(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }
 
 /** The lines of a build's output that name this setting, without the ones that only quote code. */

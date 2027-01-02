@@ -9,7 +9,7 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
-import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, keysRepo, MAC_ONLY, NOT_SHOWN, notTried, readiness, savedKeys } from './app-keys.ts';
+import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, keysRepo, keyStamp, MAC_ONLY, NOT_SHOWN, notTried, readiness, savedKeys } from './app-keys.ts';
 import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
 import { openLink } from './needs/alert.ts';
 import { keyMessage, resumeJobs, type Need } from './needs/jobs.ts';
@@ -542,6 +542,9 @@ export async function status(config: Config, exec: Exec = run): Promise<number> 
   const team = repo ? findTeam(run, fleet, repo) : undefined;
   if (team) {
     try {
+      // Only here can the text be searched for this machine's keys.
+      const stamp = keyStamp();
+      if (await hideAllKeys(exec)) team.jobs?.hide(hideKeys, stamp);
       const jobs = await team.grid('status', {});
       // Before it is cut short, as above.
       out(known ? formatTeam(hideKeysIn(jobs), { machines: fleet.machines.map((m) => m.name), inCharge: team.inCharge }) : NOT_SHOWN);
