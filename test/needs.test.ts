@@ -17,7 +17,7 @@ import { serveNeeds } from '../src/needs/server.ts';
 import { fileActivity } from '../src/activity.ts';
 import { fileQueue } from '../src/queue.ts';
 import { writeState } from '../src/state-file.ts';
-import { fakeExec, tempDir } from './fakes.ts';
+import { fakeExec, gitIn, tempDir } from './fakes.ts';
 import { pretendMac } from './pretend-mac.ts';
 
 Object.defineProperty(process, 'platform', { value: 'darwin' });
@@ -209,9 +209,15 @@ test('needs you: going on without a key that didn\'t work never tries it again',
   await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it closed');
   const before = readiness('octo/pocket-budget');
   writeFileSync(join(t.config.repoDir, 'gridbuild.json'), JSON.stringify({ stateDir: t.stateDir }));
+  await gitIn(t.config.repoDir, 'init', '-q');
+  await gitIn(t.config.repoDir, 'remote', 'add', 'origin', 'https://github.com/octo/pocket-budget.git');
+  // Should it try after all, it never gets to the real Keychain.
+  const [bin, path] = [tempDir(), process.env.PATH];
+  writeFileSync(join(bin, 'security'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
   const need = (await t.list()).needs[0];
   await t.actions.skip({ id: need.id });
-  await tryKeyOf(need);
+  try { await tryKeyOf(need); } finally { process.env.PATH = path; }
   assert.deepEqual([(await t.queue.list())[0].state, readiness('octo/pocket-budget')], ['queued', before]);
 });
 
