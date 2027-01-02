@@ -7,10 +7,10 @@ import { DRIVE_SCHEMA, drivePrompt, READY_SECONDS, readRepoSkills } from '../age
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
-import { cut, hideKeys, redact, writePrivate } from '../redact.ts';
+import { cut, hideKeys, redact } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Source, Task } from '../types.ts';
-import type { JobKeys } from '../app-keys.ts';
+import { writeLog, type JobKeys } from '../app-keys.ts';
 import { discardChanges, hasChanges } from '../worktree.ts';
 import { canAsk, hasKeys, keyedEnv, keyItNames, NeedsKey } from './keyed.ts';
 import { clearReports, readReports } from './native-results.ts';
@@ -106,7 +106,7 @@ export async function buildAndOpen(
     ...own,
     ...(hasKeys(ctx) ? { env: { ...own.env, ...(await keyedEnv(o.worktree, ctx.keys!, own.env)) } } : {}),
   });
-  await writePrivate(join(o.outDir, `build-${o.step}.log`), build.stdout + build.stderr);
+  await writeLog(ctx.exec, join(o.outDir, `build-${o.step}.log`), build.stdout + build.stderr);
   if (build.code !== 0) {
     throw new BuildFailed(`the app did not build and launch${build.timedOut ? ` within ${ctx.config.proof.buildMinutes} minutes` : ` (exit code ${build.code})`}; see build-${o.step}.log`, hideKeys(build.stdout + build.stderr));
   }
@@ -331,7 +331,7 @@ export async function runTests(ctx: ProofContext, o: { worktree: string; outDir:
   const output = hideKeys((r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trimEnd());
   const file = join(o.outDir, o.name ?? 'tests.txt');
   await mkdir(o.outDir, { recursive: true });
-  await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${fresh ? await readReports(ctx.exec, o.worktree) : ''}`);
+  await writeLog(ctx.exec, file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${fresh ? await readReports(ctx.exec, o.worktree) : ''}`);
   // Files the tests leave behind (snapshots, reports) must not end up in a later commit.
   if (o.cleanup !== false) await discardChanges(ctx.exec, o.worktree);
   return { command, passed: r.code === 0, code: r.code, timedOut: r.timedOut, tail: hideKeys(output).split('\n').slice(-40).join('\n'), file };

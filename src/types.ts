@@ -83,8 +83,8 @@ export interface QueueItem {
   planApproved?: Approval;
   /** With `needs-key`: which one, since `waitingSince`. */
   needsKey?: KeyNeeded;
-  /** The last one it waited for, once it was given. */
-  givenKey?: KeyNeeded;
+  /** The others it waited for, once they were given or its app stopped for another one: one may be taken away again. */
+  givenKeys?: KeyNeeded[];
   /** Keys a person said to go on without. */
   skippedKeys?: string[];
   /** Last worked on with `--dry-run`, so `watch` leaves it alone: it would open a real pull request. */
@@ -108,7 +108,8 @@ export interface Queue {
   /** Queues a `plan-proposed` task again, recording who approved it. */
   approve(id: string, by: string): Promise<QueueItem>;
   /** Parks a claimed task until the key is there. The attempt does not count. */
-  awaitKey(id: string, key: KeyNeeded): Promise<void>;
+  /** `since`: a key given after that counts. */
+  awaitKey(id: string, key: KeyNeeded, since?: string): Promise<void>;
   /** Queues a `needs-key` task again: the key is there, or `skip` says to go on without it. */
   keySettled(id: string, skip: boolean): Promise<void>;
   /** Ends the task: the bug could not be reproduced. `gridbuild once` tries again. */

@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
-import { dropKeys, keepKeys, keyStamp } from '../src/app-keys.ts';
+import { dropKeys, keepKeys, keyStamp, keyTimes, tried } from '../src/app-keys.ts';
 import { approve } from '../src/approval.ts';
 import { BLOCKED, connect, FAILED } from '../src/backlog.ts';
 import { parseConfig } from '../src/config.ts';
@@ -337,15 +337,28 @@ test('a key that is taken away before the job it came for goes on is asked for a
   await w.inCharge(async () => {
     await laptop.step();
     assert.ok(w.job().needsKey);
+    const take = async () => takeJob(laptop.d, laptop.t, { repo: 'acme/app', look: { wait: 'nothing' }, own: await ownTasks(laptop.d, laptop.t, 'acme/app'), start: async () => {} });
+    // With it, the app shows that it needs a second one. Then the first goes, and a person skips the second.
+    await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-for-a-while' });
+    const other = 'EXPO_PUBLIC_SECOND_KEY';
+    await tried('acme/app', keyTimes('acme/app'), 'It did not build', { name: other, wrong: false });
+    await resumeJobs(laptop.d);
+    const asked = async () => (await laptop.d.queue.list())[0].needsKey?.name;
+    assert.equal(await asked(), other);
+    await dropKeys(laptop.d.exec, 'acme/app');
+    await requestSkip(laptop.d.config.stateDir, 'github-7');
+    await resumeJobs(laptop.d);
+    assert.deepEqual([await take(), await asked()], [{ wait: 'nothing' }, KEY]);
+
     await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-for-a-while' });
     mac.elsewhere('acme/app', KEY, 'made-up-key-for-a-while');
     await resumeJobs(laptop.d);
     const state = async () => (await laptop.d.queue.list())[0].state;
     assert.equal(await state(), 'queued');
     await dropKeys(laptop.d.exec, 'acme/app');
-    const take = async () => takeJob(laptop.d, laptop.t, { repo: 'acme/app', look: { wait: 'nothing' }, own: await ownTasks(laptop.d, laptop.t, 'acme/app'), start: async () => {} });
     assert.deepEqual(await take(), { wait: 'nothing' });
     assert.deepEqual([w.job().state, !!w.job().needsKey, w.job().attempts.length, await state()], ['blocked', true, 1, 'needs-key']);
+
     await requestSkip(laptop.d.config.stateDir, 'github-7');
     await resumeJobs(laptop.d);
     assert.deepEqual(await take(), { task: 'github-7' });

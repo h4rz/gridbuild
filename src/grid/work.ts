@@ -3,7 +3,7 @@
 // and that machine opens the pull request.
 import { appendFileSync, existsSync } from 'node:fs';
 import { hasLogin } from '../agent/account.ts';
-import { hasMarked, hideAllKeys, jobGoesOn, jobWaits, keyMark, keysRepo, knowAllKeys, openedAt, UNREADABLE, withoutKeyNames, type KeyMark } from '../app-keys.ts';
+import { hasMarked, hideAllKeys, jobGoesOn, jobWaits, keyMark, keysRepo, knowAllKeys, openedAt, savedAt, UNREADABLE, withoutKeyNames, type KeyMark } from '../app-keys.ts';
 import { waitingMessage } from '../approval.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -118,7 +118,7 @@ export async function ownTasks(d: RunnerDeps, t: Team, repo: string): Promise<Ow
     }
     const mine = !!job && job.attempts.at(-1)?.machine === t.me && job.attempts.length === (await savedAttempt(d, id));
     if (mine) own.push({ item, job });
-    if (mine && job.needsKey && item.state === 'claimed') await askAgain(d, item);
+    if (mine && job.needsKey && item.state === 'claimed') await askAgain(d, item, job.needsKey);
     if (!['claimed', 'queued', 'needs-key'].includes(item.state)) continue;
     // Gridbuild stopped here while the job went on without it.
     if (mine && job.state === 'done') await d.queue.done(id, { url: job.pr!, number: prNumber(job.pr!), branch: branchFor(id), worktree: join(d.config.stateDir, 'worktrees', id) });
@@ -136,13 +136,16 @@ export const lookForJob = async (d: RunnerDeps, t: Team, repo: string) => t.grid
 /** False when the key it stopped for was taken away again before the job got to it. Then a person is asked again. */
 async function mayGoOn(d: RunnerDeps, { item, job }: Own): Promise<boolean> {
   if (!job?.needsKey || keySettled(await keysRepo(d.exec, d.config.repoDir), job.needsKey, item)) return true;
-  await askAgain(d, item);
+  await askAgain(d, item, job.needsKey);
   return false;
 }
-async function askAgain(d: RunnerDeps, { state, givenKey, task }: QueueItem): Promise<void> {
-  if (!givenKey || (state !== 'queued' && state !== 'claimed')) return;
-  await d.queue.awaitKey(task.id, givenKey);
-  await jobWaits(givenKey.repo, task.id, givenKey.name);
+async function askAgain(d: RunnerDeps, { state, givenKeys, task }: QueueItem, mark: KeyMark): Promise<void> {
+  const key = givenKeys?.find((k) => keyMark(k.name, mark.salt).hash === mark.hash);
+  if (!key || (state !== 'queued' && state !== 'claimed')) return;
+  // Still saved, so it is another one that is missing: then it counts as given, and the app's next try says which.
+  const saved = savedAt(key.repo, key.name);
+  await d.queue.awaitKey(task.id, key, saved && new Date(Date.parse(saved) - 1).toISOString());
+  await jobWaits(key.repo, task.id, key.name);
 }
 
 /**

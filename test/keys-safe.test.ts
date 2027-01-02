@@ -11,6 +11,7 @@ import { buildAgent } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
 import { run } from '../src/exec.ts';
 import { githubHost } from '../src/pr/host.ts';
+import { runTests } from '../src/proof/proof.ts';
 import { parseRemote } from '../src/github.ts';
 import { keychainFile } from '../src/keychain.ts';
 import { readKeysFile } from '../src/machines/app-keys.ts';
@@ -55,6 +56,27 @@ test('keys: one saved a moment ago is left out of the next pull request, questio
   mac.elsewhere(REPO, KEY, later);
   await fileActivity(dir, undefined, () => hideAllKeys(exec)).log('failed', { error: later });
   assert.ok(!readFileSync(join(dir, 'activity.jsonl'), 'utf8').includes(later));
+});
+
+test('keys: one saved while a command runs is left out of its log, and a log is not kept when the keys can\'t be read', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const mac = pretendMac();
+  const late = 'made-up-key-while-the-tests-run';
+  const exec = fakeExec((cmd, args, o) => {
+    const r = mac.handle(cmd, args, o?.input);
+    if (r) return r;
+    if (cmd !== '/bin/sh') return { stdout: '' };
+    mac.elsewhere(REPO, KEY, late);
+    return { stdout: `calls ${late}` };
+  });
+  await keepKeys(exec, REPO, { [KEY]: 'made-up-key-from-before' });
+  const dir = tempDir();
+  const ctx = { exec, config: parseConfig({ test: 'run them' }, dir, 'x') } as Parameters<typeof runTests>[0];
+  const log = async () => { const r = await runTests(ctx, { worktree: dir, outDir: dir, cleanup: false }); return readFileSync(r!.file, 'utf8'); };
+  assert.match(await log(), /calls \[redacted\]/);
+  mac.broken.on = /find-generic-password/;
+  await new Promise((r) => setTimeout(r, 5));
+  assert.match(await log(), /^\(not shown/);
 });
 
 test('keys: only a real GitHub address gets an app\'s keys', () => {

@@ -28,10 +28,12 @@ export function pretendMac(o: { open?: boolean } = {}) {
     }
     return { stdout: out };
   };
+  let times = 0;
   /** As if another process replaced a saved key and opened the app with it: nothing in this one knows. */
   const elsewhere = (repo: string, key: string, value: string) => {
     for (const [id] of items) if (id.includes(key)) items.set(id, Buffer.from(value).toString('base64'));
-    const at = new Date().toISOString();
+    // Never the same time twice.
+    const at = new Date(Date.now() + ++times).toISOString();
     writeFiles(join(process.env.HOME!, '.gridbuild/keys'), { 'apps.json': JSON.stringify({ [repo]: { keys: { [key]: at }, openedAt: at } }) });
   };
   return { items, lines, broken, handle, elsewhere };

@@ -352,17 +352,23 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
         if (held && !has(held.repo) && !lapsed(held)) return { wait: `${machine.name} has ${held.id}` };
         let mine = held && has(held.repo) ? held : undefined;
         // Its key was taken away while Gridbuild was stopped there.
-        if (mine?.neededKey && !o.look && !keyIsHere(mine, machine)) { giveBack(mine); mine = undefined; }
+        const lostKey = !!mine?.neededKey && !o.look && !keyIsHere(mine, machine);
+        if (lostKey) { giveBack(mine!); mine = undefined; }
         let job: State['jobs'][number] | undefined;
         if (o.job) {
-          put(s, o.job);
+          const added = put(s, o.job);
           job = find(s, `${o.job.repo}#${o.job.task.ref}`);
           const busy = holder(job);
           const moved = job.state === 'stopped' && !job.unlabelled ? 'a person stopped it' : job.only && job.only !== machine.name ? `it was given to ${job.only}` : undefined;
           const keyed = job.needsKey ?? job.neededKey;
           const why = mismatch(job, machine) ?? (moved && `${moved}. Run \`gridbuild assign ${job.task.ref} ${machine.name}\` first`) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined
             : keyed && !keyIsHere(job, machine) ? `it needs a key, and the app hasn't opened with that key on ${machine.name}. To try it there anyway, run \`gridbuild assign ${job.task.ref} ${machine.name}\` first` : closed(s, job));
-          if (why) throw new GridError(`Can't start ${job.id}: ${why}`);
+          if (why) {
+            if (!lostKey) throw new GridError(`Can't start ${job.id}: ${why}`);
+            // Not an error, which would undo that the other job was given back.
+            if (added) s.jobs = s.jobs.filter((j) => j !== job);
+            return { wait: why };
+          }
           if (job !== mine) {
             if (mine) giveBack(mine);
             putBack(job);

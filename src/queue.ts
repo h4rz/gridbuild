@@ -74,6 +74,8 @@ export function lockStateDir(stateDir: string): { release(): void } {
 /** In a task's `authors`: someone nobody can name, so they never count as having write access. GitHub's deleted users are this too. */
 export const UNKNOWN = '';
 
+const noteGiven = (i: QueueItem) => { if (i.needsKey) i.givenKeys = [...(i.givenKeys ?? []).filter((k) => k.name !== i.needsKey!.name), i.needsKey]; };
+
 export function fileQueue(stateDir: string): Queue {
   const file = join(stateDir, 'queue.json');
 
@@ -157,9 +159,10 @@ export function fileQueue(stateDir: string): Queue {
       });
     },
 
-    async awaitKey(id: string, key: KeyNeeded) {
+    async awaitKey(id: string, key: KeyNeeded, since = new Date().toISOString()) {
       await change(id, (i) => {
-        Object.assign(i, { state: 'needs-key', needsKey: key, error: `waiting for a key: ${key.name}`, waitingSince: new Date().toISOString(), attempts: i.state === 'claimed' ? Math.max(0, i.attempts - 1) : i.attempts });
+        noteGiven(i);
+        Object.assign(i, { state: 'needs-key', needsKey: key, error: `waiting for a key: ${key.name}`, waitingSince: since, attempts: i.state === 'claimed' ? Math.max(0, i.attempts - 1) : i.attempts });
         delete i.pid;
         delete i.claimedAt;
       });
@@ -169,7 +172,7 @@ export function fileQueue(stateDir: string): Queue {
       await change(id, (i) => {
         if (i.state !== 'needs-key' || !i.needsKey) return;
         if (skip) i.skippedKeys = [...new Set([...(i.skippedKeys ?? []), i.needsKey.name])];
-        else i.givenKey = i.needsKey;
+        else noteGiven(i);
         i.state = 'queued';
         delete i.needsKey;
         delete i.error;

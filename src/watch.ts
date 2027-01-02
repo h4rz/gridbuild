@@ -17,7 +17,7 @@ import type { Team } from './grid/team.ts';
 import { lookForJob, ownTasks, takeJob, type Own } from './grid/work.ts';
 import { JobCantStart, type Job } from './job.ts';
 import { steeringCheck } from './github.ts';
-import { hideSavedKeys, jobKeys, knowAllKeys, mayUseKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys, knowAllKeys, mayUseKeys, writeLog } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
 import { endedSignIn, resumeJobs, type Need } from './needs/jobs.ts';
 import { watchNeeds } from './needs/needs.ts';
@@ -29,7 +29,7 @@ import { prTitle, taskTrailer } from './pr/body.ts';
 import { videoLink } from './proof/clip.ts';
 import { recordPhase, runTests, agentEvent, stillBroken, testLine } from './proof/proof.ts';
 import { openPrCap } from './public-repo.ts';
-import { hideKeysInState, redact, writePrivate } from './redact.ts';
+import { hideKeysInState, redact } from './redact.ts';
 import { filmFix, fixNotSeen, publishVideos, stillPublished, runOnce, type Progress, type RunnerDeps } from './runner.ts';
 import { noteWatch } from './queue.ts';
 import { readState, writeState } from './state-file.ts';
@@ -339,7 +339,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     await activity.log('agent.started', { task: task.id, step: 'review', agent: d.agent.name });
     const result = await budget.agent.run({ prompt, cwd: wt.path, timeoutMs: config.agent.minutes * 60_000, schema: FIX_SCHEMA, keyedApp: true });
     await refuseKeys(); // it may have made a commit itself
-    await writePrivate(join(runDir, `review-${r.round}.txt`), result.text || result.error || '');
+    await writeLog(exec, join(runDir, `review-${r.round}.txt`), result.text || result.error || '');
     await activity.log('agent.finished', agentEvent(task.id, 'review', result));
     if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
     if (!(await commitCode(exec, wt.path, `Address review on ${prTitle(task)}\n\n${taskTrailer(task.id, config.pr.attribution)}`))) {

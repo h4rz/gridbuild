@@ -11,7 +11,7 @@ import type { Exec } from './exec.ts';
 import { resolveRepo } from './github.ts';
 import { keychainFile, keysDir, readKeychain, removeFromKeychain, saveToKeychain } from './keychain.ts';
 import { isMac } from './platform.ts';
-import { hideKeys } from './redact.ts';
+import { hideKeys, writePrivate } from './redact.ts';
 import { writeState } from './state-file.ts';
 import type { Source, Task } from './types.ts';
 
@@ -210,6 +210,8 @@ export async function hideAllKeys(exec: Exec, again = false): Promise<boolean> {
 /** Right before something leaves this machine: a job takes long, and a key may have been saved since it began. */
 export async function knowAllKeys(exec: Exec): Promise<void> { if (!await hideAllKeys(exec)) throw new ConfigError(UNREADABLE); }
 export const NOT_SHOWN = '(not shown: the saved keys can\'t be read now, and one may be in it)';
+/** Keeps the output of a command or the AI engineer, which may have taken long, without a key saved since it began. */
+export const writeLog = async (exec: Exec, file: string, text: string): Promise<void> => writePrivate(file, await hideAllKeys(exec) ? text : `${NOT_SHOWN}\n`);
 
 /** A project's settings, for another machine. Someone may have put a key in a command there, and no one said yes to sending it. */
 export async function keylessConfig(exec: Exec, config: object): Promise<object> {

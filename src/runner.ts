@@ -19,12 +19,12 @@ import { toClip, videoLink } from './proof/clip.ts';
 import { deviceSession, devicesEnv, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, startDeviceSession, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { installPackages } from './packages.ts';
-import { hideSavedKeys, jobKeys, jobWaits, knowAllKeys, mayUseKeys, type JobKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys, jobWaits, knowAllKeys, mayUseKeys, writeLog, type JobKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
 import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
-import { cut, hideKeysInState, redact, writePrivate } from './redact.ts';
+import { cut, hideKeysInState, redact } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, dropChanges, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
@@ -293,7 +293,7 @@ async function makePlan(d: RunnerDeps, task: Task, worktree: string, runDir: str
   const dirty = await hasChanges(d.exec, worktree);
   await d.activity.log('agent.started', { task: task.id, step: 'plan', agent: d.agent.name });
   const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs, schema: PLAN_SCHEMA, model: d.config.agent.models.plan, keyedApp: true });
-  await writePrivate(join(runDir, 'plan.txt'), result.text || result.error || '');
+  await writeLog(d.exec, join(runDir, 'plan.txt'), result.text || result.error || '');
   await d.activity.log('agent.finished', agentEvent(task.id, 'plan', result));
   // Planning must never change the code. Changes from before it are someone's work: the fix step stops for those.
   if (!dirty) await discardChanges(d.exec, worktree);
@@ -537,7 +537,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (!p.plan.posted) {
         const note = planNote(d, task, p.plan);
         // Kept on this machine too, for tasks with no issue to post on, such as a task file.
-        await writePrivate(planFile, redact(note) + '\n');
+        await writeLog(exec, planFile, redact(note) + '\n');
         await report(note);
         p.plan.posted = true;
         await persist();
@@ -582,7 +582,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         await activity.log('agent.started', { task: task.id, step: 'fix', agent: d.agent.name });
         const result = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, 'fix'));
         await refuseKeys(); // it may have made a commit itself
-        await writePrivate(join(runDir, 'agent.txt'), result.text || result.error || '');
+        await writeLog(exec, join(runDir, 'agent.txt'), result.text || result.error || '');
         await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
         if (d.signal?.aborted) throw new Stopped();
         if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
@@ -684,7 +684,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       const result = await tidied(d, tidy, async () => {
         const r = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, `fix-again-${p.retries}`));
         await refuseKeys();
-        await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), r.text || r.error || '');
+        await writeLog(exec, join(runDir, `agent-again-${p.retries}.txt`), r.text || r.error || '');
         await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, r));
         if (d.signal?.aborted) throw new Stopped();
         return r.ok && (await commitCode(exec, wt.path, `${prTitle(task)}: make the fix work on the device\n\n${taskTrailer(task.id, d.config.pr.attribution)}`)) ? r : undefined;

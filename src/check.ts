@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { endLeftoverDeviceSessions, NO_DEVICE_TOOLS } from './devices/tools.ts';
-import { hideSavedKeys, jobKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys, knowAllKeys } from './app-keys.ts';
 import { ConfigError, type Config } from './config.ts';
 import { missingAppSettings } from './doctor.ts';
 import { firstLine, type Exec } from './exec.ts';
@@ -237,6 +237,7 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
       costUsd: spent.unknown ? null : Math.round(spent.usd * 100) / 100,
       folder,
     };
+    await knowAllKeys(exec);
     await writeFile(join(folder, 'result.json'), checkJson(report) + '\n');
     await activity.log('check.finished', { task: task.id, result: report.result, reason: report.reason });
     return report;

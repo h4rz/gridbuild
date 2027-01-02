@@ -470,6 +470,13 @@ test('a machine that lost the key while it was off gives its job back, and one t
   assert.equal(got(g.jobs.ask(machine('a', { keysFor }))).attempt, 1, 'it may go on, also with what it had opened when it stopped');
   assert.deepEqual(g.jobs.ask(machine('a')), { wait: 'no job for this machine' });
   assert.deepEqual([g.job(7).state, !!g.job(7).needsKey], ['blocked', true]);
+
+  // Also when a person asks for a job by number there: another machine can take it at once.
+  for (const n of [7, 8]) {
+    got(g.jobs.ask(machine('b', { keysFor }), { job: want(7) }));
+    assert.match((g.jobs.ask(machine('b', { platforms: ['ios'] }), { job: { ...want(n), platforms: n === 8 ? ['android'] : ['ios'] } }) as { wait: string }).wait, n === 7 ? /needs a key/ : /can't run Android/);
+    assert.deepEqual([g.jobs.status().jobs.length, g.job(7).state], [1, 'blocked']);
+  }
 });
 
 test('a job that stopped for a key doesn\'t go on once its issue lost the label', () => {
