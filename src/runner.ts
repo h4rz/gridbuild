@@ -117,6 +117,14 @@ class Stopped extends Error {}
 /** On a machine with app keys, one could be in any loose file, and a copy is one the AI engineer can read. So none is made there: a person decides. */
 const noCopies = () => keysAreKept() || hidesKeys();
 
+/** Whether all that is uncommitted here is the old code a test was run on, as Gridbuild put it there. */
+async function onlyOldCode(exec: Exec, dir: string, base: string): Promise<boolean> {
+  const same = async (...args: string[]) => (await exec('git', ['--literal-pathspecs', 'diff', '--quiet', ...args], { cwd: dir, timeoutMs: 60_000 })).code === 0;
+  const loose = await git(exec, dir, ['ls-files', '--others', '--exclude-standard']);
+  const staged = (await git(exec, dir, ['diff', '--cached', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean);
+  return !loose && await same() && (!staged.length || await same('--cached', base, '--', ...staged));
+}
+
 /** Keeps a copy of the changes nobody committed in `dir`. True once it is safe to throw them away. */
 async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: string): Promise<boolean> {
   if (!(await hasChanges(d.exec, dir))) return true;
@@ -611,10 +619,11 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
         throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
       }
-      await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
+      // It throws away what is uncommitted. With someone's own edits in there too, the next step leaves it all to a person.
+      if (!noCopies() || await onlyOldCode(exec, wt.path, p.base)) await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
       // Left by a try that was cut short, or by someone: only committed work is tested and filmed.
       if (!(await copyChanges(d, task, wt.path, runDir))) {
-        throw new Error(`${noCopies() ? `There are uncommitted changes in ${wt.path}. This machine keeps app keys and one could be in there, so Gridbuild made no copy and left them alone.` : `Couldn't keep a full copy of the uncommitted changes in ${wt.path} (one that changes a .gitignore is left alone, so no file it hides gets lost).`} Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
+        throw new Error(`${noCopies() ? `There are uncommitted changes in ${wt.path}. This machine keeps app keys and one could be in there, so Gridbuild made no copy and left them alone. If it was stopped while testing the old code, part of them is that old code: discard it, don't commit it.` : `Couldn't keep a full copy of the uncommitted changes in ${wt.path} (one that changes a .gitignore is left alone, so no file it hides gets lost).`} Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
       }
       await discardChanges(exec, wt.path);
       const now = await head(exec, wt.path);
