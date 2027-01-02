@@ -220,6 +220,12 @@ test('needs you: one alert, one reminder the next day, and never the key\'s name
   const due = async (h: number) => (await dueAlerts(needs, now + h * 3600_000)).length;
   assert.deepEqual([await due(0), await due(1), await due(25), await due(26), await due(80)], [2, 0, 2, 0, 0]);
 
+  // A sign-in that ends again later is a new one.
+  const signIn = [{ id: 'sign-in/mini/Claude', kind: 'sign-in', where: 'mini', title: 'Sign in to Claude again' }] as Need[];
+  const again: number[] = [];
+  for (const h of [0, 1, 25, 26, 50, 900, 901, 925]) again.push((await dueAlerts(signIn, now + h * 3600_000)).length);
+  assert.deepEqual(again, [1, 0, 1, 0, 0, 1, 0, 1]);
+
   const calls: { args: string[]; input?: string }[] = [];
   const exec = fakeExec((cmd, args, o) => { assert.equal(cmd, 'osascript'); calls.push({ args, input: o.input }); return { stdout: 'button returned:Open, gave up:false\n' }; });
   assert.equal(await showAlert(exec, [needs[0]]), true);
