@@ -59,7 +59,9 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}ul:empty{display:non
   const later = (fn, ms) => { const on = screen; timer = setTimeout(() => { if (on === screen) fn(); }, ms); };
 
   const list = () => quiet((async () => {
+    const on = screen;
     const r = await ask('list');
+    if (on !== screen) return;
     const open = { key: 'Add key', plan: 'Read plan', 'sign-in': 'See how' };
     const what = (n) => n.kind === 'key' ? (n.key.saved ? 'Checking a key' : n.key.wrong ? 'A key didn\\'t work' : 'Add a key') : n.kind === 'plan' ? 'Approve a plan' : n.title;
     const app = (n) => r.needs.some((x) => x.at && x.where === n.where && x.at.repo !== n.at.repo) ? n.at.repo : n.where;
@@ -133,7 +135,7 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}ul:empty{display:non
       const r = await ask('job', { id: n.id });
       if (on !== screen) return;
       // It needs another key too, or the same one again.
-      if (r.need && r.need.id !== n.id) { const all = await ask('list'); const next = all.needs.find((x) => x.id === r.need.id); if (next) return openNeed(next, all.goesTo); }
+      if (r.need && r.need.id !== n.id) { const all = await ask('list'); if (on !== screen) return; const next = all.needs.find((x) => x.id === r.need.id); if (next) return openNeed(next, all.goesTo); }
       if (r.missing) return key(r.need, goesTo);
       if (r.wrong) return wrong(r.need || n, goesTo, r.wrong);
       rows.replaceChildren(...lines(r.steps));

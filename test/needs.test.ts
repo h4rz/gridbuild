@@ -81,7 +81,7 @@ test('needs you: a link works once and runs out, and only this page\'s own reque
 });
 
 /** A project with one job that needs a key and one with a plan. */
-async function project(ssh: (args: string[], input: string) => object = () => ({})) {
+async function project(ssh: (args: string[], input: string) => object | Promise<object> = () => ({})) {
   process.env.HOME = tempDir('gridbuild-home-');
   const stateDir = defaultStateDir('github.com/octo/pocket-budget');
   const config = parseConfig({ stateDir }, tempDir());
@@ -203,6 +203,38 @@ test('needs you: a key goes only to the machine your team has, not to another on
   assert.match(await step(), /App opened on studio/, 'one device is enough, as on this Mac');
   built = [opened, failed];
   assert.match(await step(), /App didn't open on studio: failed/);
+});
+
+test('needs you: of two keys given one after the other, every machine ends with the last one', async () => {
+  const got: string[] = [];
+  let first = () => {};
+  const t = await project(async (args, input) => {
+    const action = /machines here \W*(\w+)/.exec(args.at(-1)!)?.[1];
+    if (args[0] === '-G') return { stdout: 'user me\nhostname studio.example\nport 22\n' };
+    if (!action) return {};
+    if (action === 'takeKeys') {
+      if (input.includes('made-up-wrong-key')) await new Promise<void>((done) => { first = done; });
+      got.push(input.includes(GOOD) ? 'right' : 'wrong');
+    }
+    return { stdout: `gridbuild-here ${JSON.stringify({ v: 2, ok: true, value: action === 'keys' ? { own: { type: 'ssh-ed25519', key: 'AAAAstudio' }, host: [], user: 'me' } : action === 'build' ? [{ platform: 'ios', result: 'opened', detail: '' }] : true })}\n` };
+  });
+  writeFileSync(join(t.config.repoDir, 'gridbuild.json'), '{}');
+  await writeFleet({ machines: [{ name: 'mini' }, { name: 'studio', ssh: 'me@studio.example', id: 'AAAAstudio' }], thisMachine: 'mini', inCharge: 'mini', repos: ['octo/pocket-budget'], models: {}, limits: {} });
+  const { id } = (await t.list()).needs[0];
+  const studio = async () => ((await t.actions.job({ id })) as { there: { text: string }[] }).there.map((s) => s.text).join();
+  const until = async (ok: () => Promise<boolean> | boolean) => { for (let i = 0; i < 300 && !await ok(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(await ok()); };
+  const start = first;
+  await t.actions.save({ id, value: 'made-up-wrong-key', machines: ['studio'] });
+  await until(() => first !== start);
+  // Not ticked this time: how the last one goes there still shows.
+  await t.actions.save({ id, value: GOOD });
+  assert.equal(await studio(), 'Saving on studio');
+  await t.actions.save({ id, value: GOOD, machines: ['studio'] });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual([got, await studio()], [[], 'Saving on studio']);
+  first();
+  await until(async () => (await studio()) === 'Saved on studio,App opened on studio');
+  assert.deepEqual(got, ['wrong', 'right']);
 });
 
 test('needs you: going on without a key, and approving a plan, are left for the process that does the work', async () => {

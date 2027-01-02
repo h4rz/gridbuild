@@ -36,9 +36,13 @@ const text = (err: unknown) => hideKeys(plain(err instanceof Error ? err.message
 
 export function needsActions(o: NeedsOptions): Actions {
   /** Keys saved on this page, so it can show how each goes after the job has left the list. */
-  const saved = new Map<string, { need: Need; others: Map<string, Step[]>; trying: boolean }>();
+  const saved = new Map<string, { need: Need; trying: boolean }>();
   /** Jobs the page has shown, for the same reason: a key saved for one job may be what another waited for. */
   const listed = new Map<string, Need>();
+  /** One after the other on each machine, so a key given later is also the one that stays. */
+  const sending = new Map<string, Promise<void>>();
+  /** How the key given last goes on each other machine. What was given before it is no longer shown, or sent. */
+  const sent = new Map<string, { repo: string; name: string; steps: Step[] }>();
   let signIns: { at: number; needs: Promise<Need[]> } | undefined;
 
   const all = async (): Promise<Need[]> => {
@@ -126,15 +130,18 @@ export function needsActions(o: NeedsOptions): Actions {
       const problem = keyProblem(k.name, key);
       if (problem) throw new Say(problem);
       try { await keepKeys(o.exec, k.repo, { [k.name]: key }); } catch (err) { throw new Say(text(err)); }
-      const steps = new Map<string, Step[]>();
-      const now = { need, others: steps, trying: true };
+      const now = { need, trying: true };
       saved.set(need.id, now);
       const picked = Array.isArray(machines) ? machines : [];
       for (const m of (await others(k.repo)).machines.filter((x) => picked.includes(x.name))) {
-        steps.set(m.name, [{ state: 'wait', text: `Saving on ${m.name}` }]);
-        void (async () => {
+        const which = `${k.repo} ${k.name} ${m.name}`;
+        const before = sending.get(m.name);
+        const mine = { repo: k.repo, name: k.name, steps: [{ state: 'wait', text: `Saving on ${m.name}`, note: before && `After what ${m.name} does now` }] as Step[] };
+        sent.set(which, mine);
+        const send = async () => {
+          if (sent.get(which) !== mine) return;
           const done: Step[] = [];
-          const show = (...now: Step[]) => steps.set(m.name, [...done, ...now]);
+          const show = (...now: Step[]) => { mine.steps = [...done, ...now]; };
           try {
             await on(m, async (here) => {
               await sameMachine(m, here);
@@ -154,7 +161,9 @@ export function needsActions(o: NeedsOptions): Actions {
               } finally { clearInterval(ticking); }
             });
           } catch (err) { show({ state: 'no', text: done.length ? `App wasn't tried on ${m.name}` : `Not saved on ${m.name}`, note: text(err) }); }
-        })();
+        };
+        const last = (before ?? Promise.resolve()).then(send).finally(() => { if (sending.get(m.name) === last) sending.delete(m.name); });
+        sending.set(m.name, last);
       }
       void Promise.resolve(o.poke(need)).catch(() => {}).finally(() => { now.trying = false; });
       return {};
@@ -172,14 +181,8 @@ export function needsActions(o: NeedsOptions): Actions {
       if ('why' in app && app.why) app.why = shown(app.why);
       const { self } = await others(k.repo);
       const waits = item?.state === 'needs-key' && item.waitingSince === since;
-      // How it goes on the other machines, for each key given on this page for this job.
-      const sent = new Map<string, Step[]>();
-      for (const s of saved.values()) {
-        if (s.need.at!.task !== task || s.need.at!.stateDir !== stateDir) continue;
-        const name = s.need.key!.name;
-        for (const [machine, steps] of s.others) sent.set(`${name} ${machine}`, name === k.name ? steps : steps.map((x) => ({ ...x, text: `${x.text} (${name})` })));
-      }
-      const there = [...sent.values()].flat();
+      // How it goes on the other machines, for each key of this app given on this page.
+      const there = [...sent.values()].filter((s) => s.repo === k.repo).flatMap(({ name, steps }) => (name === k.name ? steps : steps.map((x) => ({ ...x, text: `${x.text} (${name})` }))));
       // The job tried again with this key, and stopped for one again.
       if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: shown(item.needsKey!.why), there };
       if (waits && app.state === 'failed' && !(app.needs && app.needs.name !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}`, there };
@@ -200,7 +203,7 @@ export function needsActions(o: NeedsOptions): Actions {
       const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`${need.at!.folder ? ` in ${need.at!.folder}` : ''}.`;
       const next = (await startAgain(need)) ?? 'You can close this page.';
       // Nothing moves until a person does something, so the job may also go on without.
-      return { steps, job, next, stuck: waits && app.state === 'not tried' && (!!app.why || (!known?.trying && !watched(stateDir))) };
+      return { steps, there, job, next, stuck: waits && app.state === 'not tried' && (!!app.why || (!known?.trying && !watched(stateDir))) };
     },
 
     async skip({ id }) {
