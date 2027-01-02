@@ -13,7 +13,7 @@ import { checkChange, checkErrorJson, checkExitCode, checkJson, findTarget, form
 import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
-import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
+import { describeDeviceTools, endDeviceDaemons, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
@@ -521,11 +521,15 @@ if (import.meta.main) {
       err('\nStopping (this can take a minute). A task in progress resumes on the next start.');
       stop.abort();
       startNothingNew();
-      try { await endOpenDeviceSessions((cmd, args, o) => run(cmd, args, { ...o, whileStopping: true })); } catch { /* best effort */ }
-      // A simulator isn't a child process, so `shutdown` doesn't stop it.
-      // Each command it takes has its own time limit.
-      await Promise.all([...devicesInUse].map(shutDown));
+      const late: typeof run = (cmd, args, o) => run(cmd, args, { ...o, whileStopping: true });
+      try { await endOpenDeviceSessions(late); } catch { /* best effort */ }
+      // An emulator ends with its command, so what was changed on it is put back first. A simulator outlives every
+      // command, and a build or agent-device still running could boot it again, so it goes last. Each step has its own time limit.
+      const [simulators, emulators] = [true, false].map((ios) => [...devicesInUse].filter((x) => (x.platform === 'ios') === ios));
+      await Promise.all(emulators.map(shutDown));
       await shutdown();
+      await endDeviceDaemons(late);
+      await Promise.all(simulators.map(shutDown));
       for (const cleanup of cleanups) {
         try { await cleanup(); } catch (e) { err(`Cleanup failed: ${(e as Error).message}`); }
       }
