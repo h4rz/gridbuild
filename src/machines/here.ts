@@ -6,7 +6,7 @@ import { mkdir, readFile, realpath, statfs, writeFile } from 'node:fs/promises';
 import { homedir, hostname, totalmem, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { dropAllKeys, dropKeys, keepKeys, keysRepo, savedKeys } from '../app-keys.ts';
-import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig } from '../config.ts';
+import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig, parseConfig, repoIdentity } from '../config.ts';
 import { androidEmulator } from '../devices/android.ts';
 import { iosSimulator } from '../devices/ios.ts';
 import { firstLine, type Exec } from '../exec.ts';
@@ -214,7 +214,9 @@ async function act(d: HereDeps, action: string, body: any): Promise<unknown> {
     case 'hello': return hello(d.exec);
     case 'build': return build(d, body);
     case 'missingKeys': {
-      const config = await loadConfig(await copyOf(d, body), d.exec);
+      // Only a question, so it writes no settings: the ones sent along are used from memory.
+      const dir = await copyOf(d, body);
+      const config = body.dir || await inGit(d, dir) ? await loadConfig(dir, d.exec) : parseConfig(body.config, dir, await repoIdentity(dir, d.exec));
       const repo = await keysRepo(d.exec, config.repoDir);
       const has = repo ? savedKeys(repo) : [];
       return (await missingFromJobs(d.exec, config)).filter((n) => KEY_NAME.test(n) && !has.includes(n));
@@ -341,7 +343,7 @@ async function takeKeys(d: HereDeps, o: { repo: string; keys: Record<string, str
   return true;
 }
 
-/** This machine's copy of the app's repo, with the settings to use when it has none in git. */
+/** This machine's copy of the app's repo. */
 async function copyOf(d: HereDeps, o: App): Promise<string> {
   if (!REPO.test(o.repo)) throw new ConfigError('Not a valid repo name');
   let dir = o.dir;
@@ -351,14 +353,15 @@ async function copyOf(d: HereDeps, o: App): Promise<string> {
       const r = await d.exec('gh', ['repo', 'clone', o.repo, dir], { timeoutMs: 20 * 60_000 });
       if (r.code !== 0) throw new Error(`Couldn't get a copy of ${o.repo}: ${firstLine(r.stderr)}`);
     }
-    const tracked = await d.exec('git', ['ls-files', '--error-unmatch', CONFIG_FILE], { cwd: dir, timeoutMs: 15_000 });
-    if (tracked.code !== 0) await writeFile(join(dir, CONFIG_FILE), JSON.stringify(o.config, null, 2) + '\n');
   }
   return dir;
 }
+const inGit = async (d: HereDeps, dir: string) => (await d.exec('git', ['ls-files', '--error-unmatch', CONFIG_FILE], { cwd: dir, timeoutMs: 15_000 })).code === 0;
 
 async function build(d: HereDeps, o: App): Promise<Tried[]> {
-  const config = await loadConfig(await copyOf(d, o), d.exec);
+  const dir = await copyOf(d, o);
+  if (!o.dir && !(await inGit(d, dir))) await writeFile(join(dir, CONFIG_FILE), JSON.stringify(o.config, null, 2) + '\n');
+  const config = await loadConfig(dir, d.exec);
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];

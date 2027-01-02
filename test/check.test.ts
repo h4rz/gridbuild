@@ -7,7 +7,7 @@ import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA } from '../src/agent/prompt.ts';
 import { keepKeys } from '../src/app-keys.ts';
 import { checkChange, checkExitCode, checkJson, findTarget, formatCheck, type CheckOptions } from '../src/check.ts';
-import { parseConfig } from '../src/config.ts';
+import { parseConfig, type Config } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
@@ -185,6 +185,13 @@ test('check: keys are only for a pull request by someone who can still write to 
     const t = await setup({ 'src/greeting.js': NEW }, { access });
     assert.equal(await (await findTarget(t.exec, t.deps.config, '7')).mayUseKeys(), may, access);
   }
+});
+
+test('check: a branch gets keys only when it is on the repo itself, not on a fork of it', async () => {
+  const t = await setup({ 'src/greeting.js': NEW });
+  const may = async (fork?: object) => (await findTarget(t.exec, { ...t.deps.config, github: { ...t.deps.config.github, fork } } as Config, 'fix-greeting')).mayUseKeys();
+  assert.equal(await may(), true);
+  assert.equal(await may({ upstream: 'up/app', fork: 'o/app', owner: 'o', remote: 'origin' }), false);
 });
 
 test('check: a branch, here or on origin, and what can not be checked', async () => {

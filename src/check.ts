@@ -74,6 +74,8 @@ const FORK = "comes from a fork, so anyone could have written it, and checking i
 /** Finds the change on GitHub or in this clone, and the exact commits to compare. */
 export async function findTarget(exec: Exec, config: Config, ref: string, allowFork = false): Promise<Target> {
   const { repoDir } = config;
+  // First of all: the text of the change is shortened below.
+  await hideSavedKeys(exec, repoDir);
   const remote = config.github.fork?.remote ?? 'origin';
   const pr = /^(?:#?(\d+)|https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)(?:[/?#].*)?)$/.exec(ref);
   let found: { branch: string; base: string; after: string; title: string; body: string; id: string; mayUseKeys: Target['mayUseKeys']; pullRequest?: Target['pullRequest'] };
@@ -111,7 +113,8 @@ export async function findTarget(exec: Exec, config: Config, ref: string, allowF
     const pushed = there.code === 0 && there.stdout.split(/\s/)[0] === after;
     const base = await baseCommit(exec, repoDir, config.baseBranch, true, config.github.fork?.remote);
     const commits = await git(exec, repoDir, ['log', '--reverse', '--max-count=30', '--format=%B', `${base}..${after}`]);
-    found = { branch: ref, base, after, mayUseKeys: async () => pushed, title: `Branch ${ref}`, body: commits && `Commit messages:\n\n${commits}`, id: `check-${slug(ref)}-${createHash('sha256').update(ref).digest('hex').slice(0, 8)}` };
+    found = { branch: ref, base, after, // Working through a fork, `origin` is that fork, not the repo.
+      mayUseKeys: async () => pushed && !config.github.fork, title: `Branch ${ref}`, body: commits && `Commit messages:\n\n${commits}`, id: `check-${slug(ref)}-${createHash('sha256').update(ref).digest('hex').slice(0, 8)}` };
   }
   const split = await exec('git', ['merge-base', found.base, found.after], { cwd: repoDir, timeoutMs: 60_000 });
   const before = split.stdout.trim();
@@ -156,7 +159,6 @@ export async function checkChange(d: RunnerDeps, target: Target, o: CheckOptions
   if (o.testName !== undefined && !config.test) throw new ConfigError('--test-name needs a "test" command in gridbuild.json.');
   const capped = monthCapMessage(config, await activity.read());
   if (capped) throw new ConfigError(capped);
-  await hideSavedKeys(exec, config.repoDir);
   const started = new Date().toISOString();
   d = { ...d, agent: taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: { usd: 0, runs: 0, unknown: 0 }, next: 'run the check again' }).agent };
   const goOn = () => { if (d.signal?.aborted) throw new Error('Stopped.'); };

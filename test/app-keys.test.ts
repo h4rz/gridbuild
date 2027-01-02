@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildAgent } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
@@ -182,6 +183,13 @@ test('app keys: a machine names what its builds won\'t have, without a value', a
   await gitIn(dir, 'add', '-A');
   await gitIn(dir, 'commit', '-qm', 'Newer');
   assert.deepEqual(await here('missingKeys', { repo: 'octo/shop', config: null, dir: copy }), ['EXPO_PUBLIC_NEW_KEY', STORE].sort());
+  // Asking changes nothing: the settings someone made on that machine stay as they are.
+  const bare = await fixtureRepo({ 'a.ts': `use(process.env.${STORE});\n` });
+  const theirs = join(homedir(), '.gridbuild/repos/octo/bare');
+  await run('git', ['clone', '-q', bare, theirs]);
+  writeFiles(theirs, { 'gridbuild.json': '{"mine": true}' });
+  assert.deepEqual(await here('missingKeys', { repo: 'octo/bare', config: { proof: { ios: { run: 'build' } } } }), [STORE]);
+  assert.equal(readFileSync(join(theirs, 'gridbuild.json'), 'utf8'), '{"mine": true}');
   const slow = thisMachine({ exec: async (cmd, args, o) => (args.includes('grep') ? { code: 143, stdout: '', stderr: '', timedOut: true } : run(cmd, args, o)), env: {} });
   await assert.rejects(slow('missingKeys', { repo: 'octo/shop', config: null, dir }), /couldn't be searched.*timed out/);
   const odd = overSsh(async () => ({ code: 0, stdout: 'gridbuild-here {"v":2,"ok":true,"value":["PATH"]}\n', stderr: '', timedOut: false }));
