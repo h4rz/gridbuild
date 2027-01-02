@@ -3,7 +3,7 @@
 // and that machine opens the pull request.
 import { appendFileSync, existsSync } from 'node:fs';
 import { hasLogin } from '../agent/account.ts';
-import { hasMarked, hideAllKeys, isReady, jobGoesOn, jobWaits, keyMark, keysRepo, knowAllKeys, openedAt, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
+import { hasMarked, hideAllKeys, jobGoesOn, jobWaits, keyMark, keysRepo, knowAllKeys, openedAt, UNREADABLE, withoutKeyNames, type KeyMark } from '../app-keys.ts';
 import { waitingMessage } from '../approval.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -50,14 +50,21 @@ async function canRun(d: RunnerDeps): Promise<boolean> {
   return command !== provider || env.some((name) => process.env[name]) || (await hasLogin(d.exec, provider));
 }
 
-/** The jobs of this repo that stopped for a key, here or elsewhere, and can go on here: this machine has that key, and the app opened with it. */
+/** Whether the key a job stopped for is here, and the app opens with it, or a person said to go on without. `item`: that job on this machine. */
+const keySettled = (app: string | undefined, mark: KeyMark, item?: QueueItem): boolean => item?.state !== 'needs-key'
+  && (!!item?.skippedKeys?.some((name) => keyMark(name, mark.salt).hash === mark.hash) || (!!app && hasMarked(app, mark) && (!!openedAt(app) || !!item?.skippedKeys?.length)));
+
+/** The jobs of this repo that stopped for a key, here or elsewhere, and can go on here. */
 async function keysFor(d: RunnerDeps, t: Team, repo: string) {
   const app = await keysRepo(d.exec, d.config.repoDir);
-  const opened = app && openedAt(app);
-  if (!opened) return undefined;
+  const items = (await d.queue.list()).filter((i) => i.task.source === 'github' && !i.dryRun);
+  if (!(app && openedAt(app)) && !items.some((i) => i.skippedKeys?.length)) return undefined;
   const { jobs } = await t.grid('status', {});
-  const marks = jobs.filter((j) => j.repo.toLowerCase() === repo.toLowerCase()).flatMap((j) => j.needsKey ?? j.neededKey ?? []);
-  return { opened, stops: marks.filter((m) => hasMarked(app, m)).map((m) => m.salt) };
+  const stops = jobs.filter((j) => j.repo.toLowerCase() === repo.toLowerCase()).flatMap((j) => {
+    const mark = j.needsKey ?? j.neededKey;
+    return mark && keySettled(app, mark, items.find((i) => i.task.ref === j.task.ref)) ? [mark.salt] : [];
+  });
+  return { opened: (app && openedAt(app)) ?? 'not yet', stops };
 }
 
 /** What this machine tells the one in charge about itself. */
@@ -111,6 +118,7 @@ export async function ownTasks(d: RunnerDeps, t: Team, repo: string): Promise<Ow
     }
     const mine = !!job && job.attempts.at(-1)?.machine === t.me && job.attempts.length === (await savedAttempt(d, id));
     if (mine) own.push({ item, job });
+    if (mine && job.needsKey && item.state === 'claimed') await askAgain(d, item);
     if (!['claimed', 'queued', 'needs-key'].includes(item.state)) continue;
     // Gridbuild stopped here while the job went on without it.
     if (mine && job.state === 'done') await d.queue.done(id, { url: job.pr!, number: prNumber(job.pr!), branch: branchFor(id), worktree: join(d.config.stateDir, 'worktrees', id) });
@@ -125,18 +133,16 @@ export async function ownTasks(d: RunnerDeps, t: Team, repo: string): Promise<Ow
  */
 export const lookForJob = async (d: RunnerDeps, t: Team, repo: string) => t.grid('ask', { ...(await describeMachine(d, t, repo)), look: true });
 
-/** Whether the key the job stopped for is still here, and the app opens with it, or a person said to go on without. */
+/** False when the key it stopped for was taken away again before the job got to it. Then a person is asked again. */
 async function mayGoOn(d: RunnerDeps, { item, job }: Own): Promise<boolean> {
-  const mark = job?.needsKey;
-  if (!mark || item.skippedKeys?.some((name) => keyMark(name, mark.salt).hash === mark.hash)) return true;
-  const app = await keysRepo(d.exec, d.config.repoDir);
-  if (app && hasMarked(app, mark) && (isReady(app) || item.skippedKeys?.length)) return true;
-  // Taken away again before the job got to it: a person is asked again.
-  if (item.state === 'queued' && item.givenKey) {
-    await d.queue.awaitKey(item.task.id, item.givenKey);
-    await jobWaits(item.givenKey.repo, item.task.id, item.givenKey.name);
-  }
+  if (!job?.needsKey || keySettled(await keysRepo(d.exec, d.config.repoDir), job.needsKey, item)) return true;
+  await askAgain(d, item);
   return false;
+}
+async function askAgain(d: RunnerDeps, { state, givenKey, task }: QueueItem): Promise<void> {
+  if (!givenKey || (state !== 'queued' && state !== 'claimed')) return;
+  await d.queue.awaitKey(task.id, givenKey);
+  await jobWaits(givenKey.repo, task.id, givenKey.name);
 }
 
 /**
@@ -158,9 +164,11 @@ export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; look: A
     if (o.issue) return work;
   }
   if ('wait' in o.look && !o.issue) return o.look;
-  if (o.issue) await knowAllKeys(d.exec);
-  const ask = { ...(await describeMachine(d, t, o.repo)), job: o.issue && { repo: o.repo, platforms: platformsOf(d), agent: d.config.agent.provider, issue: o.issue.ref, title: withoutKeyNames(redact(o.issue.title)) || o.issue.ref } };
+  const about = await describeMachine(d, t, o.repo);
   await o.start();
+  // Nothing waits between this look and the sending, here and below.
+  if (o.issue) await knowAllKeys(d.exec);
+  const ask = { ...about, job: o.issue && { repo: o.repo, platforms: platformsOf(d), agent: d.config.agent.provider, issue: o.issue.ref, title: withoutKeyNames(redact(o.issue.title)) || o.issue.ref } };
   const work = await t.grid('ask', ask);
   return 'job' in work ? { task: await workJob(d, t, work) } : { wait: 'wait' in work ? work.wait : NO_JOB };
 }
@@ -193,8 +201,9 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
   };
   const end = async (state: Outcome['state'], reason = '', needsKey?: Outcome['needsKey']) => {
     await sure(async () => {
+      const total = await spent();
       const said = await hideAllKeys(d.exec) ? withoutKeyNames(redact(reason)) : UNREADABLE;
-      await t.grid('end', { ...claim, spent: await spent(), outcome: { state, reason: said || undefined, needsKey } });
+      await t.grid('end', { ...claim, spent: total, outcome: { state, reason: said || undefined, needsKey } });
     });
   };
 
@@ -203,13 +212,16 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     const p = (await readState(progressFile(d, id))) as Progress;
     const branch = await git(d.exec, d.config.repoDir, ['rev-parse', `refs/heads/${branchFor(id)}`]);
     if (branch !== p.fix) throw new Error(`${branchFor(id)} has a commit that isn't part of the fix Gridbuild made, so it wasn't sent.`);
-    await refuseKeyInCommits(d.exec, { worktree: d.config.repoDir, base: p.base, head: p.fix, runDir: runDir(d, id) });
     const file = join(runDir(d, id), 'fix.bundle');
     await git(d.exec, d.config.repoDir, ['bundle', 'create', file, `refs/heads/${branchFor(id)}`, `^${p.base}`], 120_000);
     const data = await readFile(file);
     if (data.length > MAX_BUNDLE) throw new Error(`The fix is ${Math.ceil(data.length / 1024 ** 2)} MB, too big to send to ${t.inCharge}.`);
-    return { base: p.base, commit: p.fix!, summary: shared(p.summary), authors: (await attemptOf(d, id)).authors, bundle: data.toString('base64') };
+    const { authors } = await attemptOf(d, id);
+    // Last, and it learns of new keys, so the text below is without them too.
+    await refuseKeyInCommits(d.exec, { worktree: d.config.repoDir, base: p.base, head: p.fix, runDir: runDir(d, id) });
+    return { base: p.base, commit: p.fix!, summary: shared(p.summary), authors, bundle: data.toString('base64') };
   };
+  const sendFix = async () => { const total = await spent(); const fix = await pack(); return t.grid('renew', { ...claim, spent: total, fix }); };
 
   const host: PrHost = {
     publishProof: (task, files) => d.host.publishProof(task, files),
@@ -218,8 +230,9 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     async push() {},
     async open(req): Promise<PullRequest> {
       held(await sure(async () => {
+        const total = await spent();
         const fix = await pack();
-        return t.grid('ready', { ...claim, spent: await spent(), fix, pr: { title: redact(req.title), body: redact(req.body), draft: req.draft, labels: req.labels ?? [] } });
+        return t.grid('ready', { ...claim, spent: total, fix, pr: { title: redact(req.title), body: redact(req.body), draft: req.draft, labels: req.labels ?? [] } });
       }));
       await d.activity.log('job.ready', { task: id, commit: ((await readState(progressFile(d, id))) as Progress).fix, to: t.inCharge });
       for (;;) {
@@ -268,7 +281,7 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
         agent: { ...d.agent, run: (job) => d.agent.run({ ...job, signal: lost, onStart }) },
         fixCommitted: async () => {
           try {
-            held(await t.grid('renew', { ...claim, spent: await spent(), fix: await pack() }));
+            held(await sendFix());
           } catch (err) {
             // It is sent again with the pull request.
             if (!(err instanceof Unreachable)) throw err;
@@ -297,7 +310,7 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
   if (item.state === 'needs-key') {
     // Maybe the list was out of reach when it was committed, and another machine may go on from here.
     try {
-      if (((await readState(progressFile(d, id))) as Progress | undefined)?.fix) await sure(async () => t.grid('renew', { ...claim, spent: await spent(), fix: await pack() }));
+      if (((await readState(progressFile(d, id))) as Progress | undefined)?.fix) await sure(sendFix);
     } catch (err) {
       await d.activity.log('job.fix-not-saved', { task: id, error: message(err) });
     }

@@ -30,7 +30,7 @@ export interface Machine {
   /** All it spent on AI this month, in every project, jobs from this list or not. `month` is like "2026-11". */
   month: string;
   spent: Spend;
-  /** The stops for a key it has (the salt of each `KeyMark`), and when the app opened there with its keys. */
+  /** The stops for a key it has, or goes on without (the salt of each `KeyMark`), and when the app opened there with its keys. */
   keysFor?: { stops: string[]; opened: string };
 }
 
@@ -350,7 +350,9 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
 
         const held = s.jobs.find((j) => holder(j) === machine.name);
         if (held && !has(held.repo) && !lapsed(held)) return { wait: `${machine.name} has ${held.id}` };
-        const mine = held && has(held.repo) ? held : undefined;
+        let mine = held && has(held.repo) ? held : undefined;
+        // Its key was taken away while Gridbuild was stopped there.
+        if (mine?.neededKey && !o.look && !keyIsHere(mine, machine)) { giveBack(mine); mine = undefined; }
         let job: State['jobs'][number] | undefined;
         if (o.job) {
           put(s, o.job);
@@ -442,7 +444,9 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
         if (!j) return { wait: 'the job is no longer with this machine' };
         const held = s.jobs.find((x) => holder(x) === c.machine);
         const why = held ? `${c.machine} has ${held.id}` : closed(s, j);
-        return why ? { wait: why } : handOver(begin(j));
+        if (why) return { wait: why };
+        delete j.keyStops?.[c.machine];
+        return handOver(begin(j));
       });
     },
 

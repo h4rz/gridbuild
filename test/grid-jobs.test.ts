@@ -459,6 +459,19 @@ test('asked for by number, a job that needs a key goes only to a machine that ha
   assert.equal(got(g.jobs.ask(machine('c'), { job: want(7) })).attempt, 3);
 });
 
+test('a machine that lost the key while it was off gives its job back, and one that goes on without it keeps it', () => {
+  const g = setup();
+  g.add(7);
+  const needsKey = { ...keyMark('EXPO_PUBLIC_MAPS_KEY'), opened: 'monday' };
+  const a = claim('a', got(g.jobs.ask(machine('a'))));
+  g.jobs.end(a, free, { state: 'blocked', reason: 'needs a key', needsKey });
+  got(g.jobs.resume(a, free));
+  const keysFor = { stops: [needsKey.salt], opened: 'monday' };
+  assert.equal(got(g.jobs.ask(machine('a', { keysFor }))).attempt, 1, 'it may go on, also with what it had opened when it stopped');
+  assert.deepEqual(g.jobs.ask(machine('a')), { wait: 'no job for this machine' });
+  assert.deepEqual([g.job(7).state, !!g.job(7).needsKey], ['blocked', true]);
+});
+
 test('a job that stopped for a key doesn\'t go on once its issue lost the label', () => {
   const g = setup();
   g.add(1, { labelled: true });

@@ -283,24 +283,28 @@ test('a saved fix goes to another machine only once it was searched for a key sa
   }
 });
 
-test('a key that another Gridbuild saves while the AI engineer works is found before its fix is sent', async (c) => {
+for (const moment of ['the AI engineer works', 'the fix is packed', 'the fix is searched']) test(`a key that another Gridbuild saves while ${moment} is found before its fix is sent`, async (c) => {
   const [{ HOME }, platform] = [process.env, process.platform];
   c.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
   process.env.HOME = tempDir('gridbuild-home-');
   Object.defineProperty(process, 'platform', { value: 'darwin' });
-  const late = 'made-up-key-saved-meanwhile';
+  const late = `made-up-key-saved-while-${moment.replaceAll(' ', '-')}`;
   const mac = pretendMac();
   const w = await team();
   const laptop = await w.machine('laptop', (job) => {
     if (job.schema !== FIX_SCHEMA) return {};
     writeFiles(job.cwd, { 'b.txt': late });
-    mac.elsewhere('acme/app', KEY, late);
+    if (moment === 'the AI engineer works') mac.elsewhere('acme/app', KEY, late);
     return {};
   });
   await keyedApp(laptop, () => ['maya']);
   laptop.d.config.proof.android!.run = 'true';
   const { exec } = laptop.d;
+  let packed = false;
   laptop.d.exec = (async (cmd, args, o) => {
+    // The last search before it is sent.
+    if (moment === 'the fix is packed' ? args[0] === 'bundle' : packed && args[0] === 'log') mac.elsewhere('acme/app', KEY, late);
+    packed ||= args[0] === 'bundle';
     const r = mac.handle(cmd, args, o?.input);
     return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : exec(cmd, args, o);
   }) as typeof exec;

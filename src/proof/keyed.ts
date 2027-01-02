@@ -7,7 +7,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { keyedDir } from '../agent/fence.ts';
-import { knowAllKeys, savedKeys, type JobKeys } from '../app-keys.ts';
+import { keyStamp, knowAllKeys, savedKeys, type JobKeys } from '../app-keys.ts';
 import type { Config } from '../config.ts';
 import { atStop, CUT, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
@@ -227,6 +227,7 @@ export class KeyInCommit extends Error {}
 /** A key in a commit would be published with it. */
 export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; head?: string; runDir: string }): Promise<void> {
   const { worktree, base } = o;
+  const stamp = keyStamp();
   await knowAllKeys(exec);
   // Remembered: once the key was changed or removed here, nothing could tell that the old one is in there.
   const file = join(o.runDir, 'commits-with-keys.json');
@@ -242,6 +243,8 @@ export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base
   const found = commits.filter((c) => hideKeys(added(c.text)) !== added(c.text)).map((c) => c.id);
   if (found.some((id) => !known.includes(id))) await writeState(file, [...new Set([...known, ...found])]);
   if (found.length || commits.some((c) => known.includes(c.id))) throw new KeyInCommit(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
+  // One was saved during the search.
+  if (keyStamp() !== stamp) await refuseKeyInCommits(exec, o);
 }
 
 /** The lines of a build's output that name this setting, without the ones that only quote code. */
