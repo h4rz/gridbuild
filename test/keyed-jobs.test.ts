@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { fenced, fenceProblems, keyedDir } from '../src/agent/fence.ts';
-import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
+import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA, PR_SCHEMA } from '../src/agent/prompt.ts';
 import { dropAllKeys, dropKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
@@ -15,6 +15,8 @@ import { fileLessons } from '../src/lessons.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
 import { keyedCheckout, keyedEnv, keyItNames, NeedsKey, refuseKeyInCommits } from '../src/proof/keyed.ts';
 import { writeState } from '../src/state-file.ts';
+import { dryRunHost } from '../src/pr/dryrun.ts';
+import { hideValues } from '../src/redact.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
@@ -444,12 +446,68 @@ test('keys: a changed key never builds on top of what the old one left', async (
   const t = await setup(() => undefined);
   const commit = (await gitIn(t.repo, 'rev-parse', 'HEAD')).trim();
   const checkout = (value: string) => keyedCheckout({ ...t.deps, keys: { repo: REPO, repoDir: t.repo, values: { [KEY]: value }, names: [KEY], skipped: [] } }, 'x', commit);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   const path = await checkout('made-up-old-key');
   writeFiles(path, { 'out/made': 'made-up-old-key' });
   await checkout('made-up-old-key');
   assert.ok(existsSync(join(path, 'out/made')));
   await checkout(GOOD);
   assert.ok(!existsSync(join(path, 'out/made')));
+
+  // Removed while the job runs: the next build doesn't get it, nor what was built with it.
+  const keys = { repo: REPO, repoDir: t.repo, values: { [KEY]: GOOD }, names: [KEY], skipped: [] };
+  writeFiles(path, { 'out/made': GOOD });
+  assert.equal((await keyedEnv(path, keys, {}))[KEY], GOOD);
+  await dropKeys(t.deps.exec, REPO);
+  await checkout(GOOD);
+  assert.ok(!existsSync(join(path, 'out/made')));
+  assert.equal((await keyedEnv(path, keys, {}))[KEY], undefined);
+});
+
+test('keys: no step of a job can reach the server that has the app with its keys', async () => {
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' }); });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  t.deps.config.plan.check = true;
+  assert.ok(await runOnce(t.deps, '42'));
+  const schemas = t.agent.jobs.map((j) => j.schema);
+  for (const schema of [PLAN_SCHEMA, FIX_SCHEMA, DRIVE_SCHEMA, PR_SCHEMA]) assert.ok(schemas.includes(schema));
+  assert.ok(t.agent.jobs.every((j) => j.keyedApp === true));
+});
+
+test('keys: one in a commit GitHub doesn\'t have yet is found when a dry run goes on for real', async () => {
+  const t = await setup((job, step) => {
+    if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
+    return step === 'film' && !allText(keyedDir()).includes(GOOD) ? { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } } : undefined;
+  });
+  mkdirSync(keyedDir(), { recursive: true });
+  await gitIn(t.repo, 'checkout', '-q', '-B', 'main');
+  writeFiles(t.repo, { 'notes.ts': `const k = '${GOOD}';\n` });
+  await gitIn(t.repo, 'add', '-A');
+  await gitIn(t.repo, 'commit', '-qm', 'Not pushed yet');
+  await runOnce({ ...t.deps, dryRun: true }, '42');
+  assert.equal((await t.deps.queue.list())[0].state, 'needs-key');
+
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await runOnce(t.deps, '42');
+  const [item] = await t.deps.queue.list();
+  assert.deepEqual([t.pushed, item.state], [[], 'failed']);
+  assert.match(item.error!, /has one of the app's keys in it, so nothing was pushed/);
+});
+
+test('keys: the patch a dry run leaves has none, also not in the lines around the change', async () => {
+  const t = await setup(() => undefined);
+  hideValues([GOOD]);
+  writeFiles(t.repo, { 'notes.ts': `const k = '${GOOD}';\nold\n` });
+  await gitIn(t.repo, 'add', '-A');
+  await gitIn(t.repo, 'commit', '-qm', 'Before');
+  const base = (await gitIn(t.repo, 'rev-parse', 'HEAD')).trim();
+  writeFiles(t.repo, { 'notes.ts': `const k = '${GOOD}';\nnew\n` });
+  await gitIn(t.repo, 'commit', '-qam', 'Change');
+  const run = join(t.state, 'runs', basename(t.repo));
+  mkdirSync(run, { recursive: true });
+  await dryRunHost({ stateDir: t.state, baseBranch: base }).push({ branch: 'x', worktree: t.repo });
+  assert.match(readFileSync(join(run, 'diff.patch'), 'utf8'), /\[redacted\]';\n-old\n\+new/);
 });
 
 test('keys: only output that says a key is missing counts, not an error that quotes the code it is in', () => {

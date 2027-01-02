@@ -258,7 +258,7 @@ async function makePlan(d: RunnerDeps, task: Task, worktree: string, runDir: str
   const prompt = planPrompt({ task, rules: await readRepoRules(worktree), lessons: await d.lessons.read(worktree), skills: await readRepoSkills(worktree) });
   const dirty = await hasChanges(d.exec, worktree);
   await d.activity.log('agent.started', { task: task.id, step: 'plan', agent: d.agent.name });
-  const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs, schema: PLAN_SCHEMA, model: d.config.agent.models.plan });
+  const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs, schema: PLAN_SCHEMA, model: d.config.agent.models.plan, keyedApp: true });
   await writePrivate(join(runDir, 'plan.txt'), result.text || result.error || '');
   await d.activity.log('agent.finished', agentEvent(task.id, 'plan', result));
   // Planning must never change the code. Changes from before it are someone's work: the fix step stops for those.
@@ -300,7 +300,7 @@ async function writePullRequest(d: RunnerDeps, worktree: string, input: BodyInpu
   try {
     const prompt = prPrompt({ task, rules: await readRepoRules(worktree), template: await readPrTemplate(worktree), defaultTemplate: DEFAULT_PR_TEMPLATE, facts: prFacts({ ...input, agent }) });
     await d.activity.log('agent.started', { task: task.id, step: 'write-pr', agent: d.agent.name });
-    const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs: 10 * 60_000, schema: PR_SCHEMA });
+    const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs: 10 * 60_000, schema: PR_SCHEMA, keyedApp: true });
     await d.activity.log('agent.finished', agentEvent(task.id, 'write-pr', result));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { title?: unknown; body?: unknown };
     const body = result.ok && typeof data.body === 'string' ? fillPrBody(data.body, input) : undefined;
@@ -424,12 +424,16 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     await activity.log('worktree.ready', { task: task.id, branch: wt.branch, path: wt.path, base: p.base });
     if (!saved) await save('started');
 
+    /** A dry run starts from the local branch, which may have commits GitHub doesn't: going on without --dry-run publishes those too. */
+    const published = saved && !d.dryRun ? await baseCommit(exec, config.repoDir, config.baseBranch, true, config.github.fork?.remote) : undefined;
     /** Also right after each fix, before anything else can stop the task: a key may be changed here before it goes on. */
-    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, runDir });
+    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, published, runDir });
     /** Looked up again after each fix: it may read a setting the app didn't read before. */
     const findKeys = async () => {
       const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys }));
       d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
+      // The last one was removed: what was built with it goes too, and the server that still has it.
+      if (!hasKeys(d)) await dropKeyed(d, task.id);
       return keys;
     };
     await refuseKeys();
