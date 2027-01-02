@@ -133,8 +133,11 @@ export function needsActions(o: NeedsOptions): Actions {
               try {
                 const config = JSON.parse(await readFile(join(k.repoDir, CONFIG_FILE), 'utf8')) as object;
                 const tried = await here('build', { repo: k.repo, config: await keylessConfig(o.exec, config) }, 2 * 3600_000);
-                const bad = tried.find((t) => t.result !== 'opened');
-                show(bad ? { state: 'no', text: `App didn't open on ${m.name}`, note: bad.detail } : { state: 'ok', text: `App opened on ${m.name}` });
+                // As on this Mac: it takes jobs once the app opened on one device and failed on none.
+                const failed = tried.find((t) => t.result === 'failed');
+                show(failed ? { state: 'no', text: `App didn't open on ${m.name}`, note: failed.detail }
+                  : tried.some((t) => t.result === 'opened') ? { state: 'ok', text: `App opened on ${m.name}` }
+                  : { state: 'no', text: `App wasn't tried on ${m.name}`, note: tried[0]?.detail });
               } finally { clearInterval(ticking); }
             });
           } catch (err) { show({ state: 'no', text: done.length ? `App wasn't tried on ${m.name}` : `Not saved on ${m.name}`, note: text(err) }); }

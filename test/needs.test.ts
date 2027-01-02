@@ -152,21 +152,23 @@ test('needs you: another machine gets a key only when you ticked it', async () =
 test('needs you: a key goes only to the machine your team has, not to another one its address leads to now', async () => {
   const sent: string[] = [];
   let own = 'AAAAother';
+  let built: { platform: string; result: string; detail: string }[] = [];
   const t = await project((args, input) => {
     const action = /machines here \W*(\w+)/.exec(args.at(-1)!)?.[1];
     if (args[0] === '-G') return { stdout: 'user me\nhostname studio.example\nport 22\n' };
     if (!action) return {};
     sent.push(action);
     assert.ok(action === 'takeKeys' || !input.includes(GOOD));
-    return { stdout: `gridbuild-here ${JSON.stringify({ v: 2, ok: true, value: action === 'keys' ? { own: { type: 'ssh-ed25519', key: own }, host: [], user: 'me' } : action === 'build' ? [] : true })}\n` };
+    return { stdout: `gridbuild-here ${JSON.stringify({ v: 2, ok: true, value: action === 'keys' ? { own: { type: 'ssh-ed25519', key: own }, host: [], user: 'me' } : action === 'build' ? built : true })}\n` };
   });
+  writeFileSync(join(t.config.repoDir, 'gridbuild.json'), '{}');
   const team = (id?: string) => writeFleet({ machines: [{ name: 'mini' }, { name: 'studio', ssh: 'me@studio.example', id }], thisMachine: 'mini', inCharge: 'mini', repos: ['octo/pocket-budget'], models: {}, limits: {} });
   const { id } = (await t.list()).needs[0];
   const step = async () => {
     await t.actions.save({ id, value: GOOD, machines: ['studio'] });
     for (let i = 0; i < 200; i++) {
-      const s = ((await t.actions.job({ id })) as { steps: { state: string; text: string; note?: string }[] }).steps.find((x) => / on studio/.test(x.text))!;
-      if (s.state !== 'wait') return `${s.text}: ${s.note}`;
+      const s = ((await t.actions.job({ id })) as { steps: { state: string; text: string; note?: string }[] }).steps.find((x) => / on studio/.test(x.text) && x.text !== 'Saved on studio');
+      if (s && s.state !== 'wait') return `${s.text}: ${s.note}`;
       await new Promise((r) => setTimeout(r, 10));
     }
     return 'nothing';
@@ -178,8 +180,15 @@ test('needs you: a key goes only to the machine your team has, not to another on
   assert.ok(!sent.includes('takeKeys'));
   own = 'AAAAstudio';
   await team(own);
-  assert.match(await step(), /Saved on studio/);
+  assert.match(await step(), /App wasn't tried on studio/, 'nothing was built');
   assert.ok(sent.includes('takeKeys'));
+  const [opened, failed, not] = ['opened', 'failed', 'not tried'].map((result) => ({ platform: 'ios', result, detail: result }));
+  built = [not];
+  assert.match(await step(), /App wasn't tried on studio: not tried/);
+  built = [not, opened];
+  assert.match(await step(), /App opened on studio/, 'one device is enough, as on this Mac');
+  built = [opened, failed];
+  assert.match(await step(), /App didn't open on studio: failed/);
 });
 
 test('needs you: going on without a key, and approving a plan, are left for the process that does the work', async () => {
