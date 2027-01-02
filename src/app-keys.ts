@@ -10,6 +10,7 @@ import type { Exec } from './exec.ts';
 import { resolveRepo } from './github.ts';
 import { keychainFile, keysDir, readKeychain, removeFromKeychain, saveToKeychain } from './keychain.ts';
 import { isMac } from './platform.ts';
+import { hideKeys } from './redact.ts';
 import { writeState } from './state-file.ts';
 import type { Source, Task } from './types.ts';
 
@@ -88,10 +89,10 @@ export const tried = (repo: string, withKeys: Record<string, string>, why?: stri
   if (!isDeepStrictEqual(a.keys, withKeys)) return;
   delete a.openedAt;
   delete a.failed;
-  if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why, ...(needs ? { needs } : {}) };
+  if (why === undefined) a.openedAt = now(); else a.failed = { at: now(), why: hideKeys(why), ...(needs ? { needs } : {}) };
 });
 /** It couldn't be tried at all, such as with no simulator: nothing was learned about the keys. */
-export const notTried = (repo: string, why: string) => change(repo, (a) => { delete a.trying; a.notTried = why; });
+export const notTried = (repo: string, why: string) => change(repo, (a) => { delete a.trying; a.notTried = hideKeys(why); });
 export const jobWaits = (repo: string, task: string, name: string) => change(repo, (a) => { (a.waiting ??= {})[task] = name; });
 export const jobGoesOn = (repo: string, task: string) => change(repo, (a) => { delete a.waiting?.[task]; });
 

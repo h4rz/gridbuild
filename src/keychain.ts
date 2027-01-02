@@ -74,7 +74,7 @@ const account = (repo: string, name: string) => `${repo.toLowerCase()} ${name}`;
 
 /** Throws when one couldn't be read back. */
 export async function saveToKeychain(exec: Exec, repo: string, keys: Record<string, string>): Promise<void> {
-  hideValues(Object.values(keys));
+  hideValues(Object.values(keys), repo);
   await open(exec);
   for (const [name, value] of Object.entries(keys)) await security(exec, [add(account(repo, name), value, keychainFile())]);
   const saved = await readKeychain(exec, repo, Object.keys(keys));
@@ -93,7 +93,7 @@ export async function readKeychain(exec: Exec, repo: string, names: string[]): P
     const value = r.failed ? '' : decode(r.stdout);
     // No answer isn't the same as no key.
     if (!value) throw new ConfigError(r.locked ? LOCKED : `The Keychain didn't answer about ${name}. Try again.`);
-    hideValues([value]);
+    hideValues([value], repo);
     found[name] = value;
   }
   return found;

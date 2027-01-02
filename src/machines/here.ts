@@ -12,7 +12,7 @@ import { iosSimulator } from '../devices/ios.ts';
 import { firstLine, type Exec } from '../exec.ts';
 import { NAME, parseFleet, readFleet, REPO, writeFleet, type Fleet } from '../fleet.ts';
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
-import { hideKeys, hideKeysIn, hideValues } from '../redact.ts';
+import { hideKeys, hideKeysInState, hideValues } from '../redact.ts';
 import { look } from '../setup.ts';
 import { missingFromJobs, openWithKeys, tryBuilds, type Tried } from '../trial.ts';
 import type { DeviceProvider } from '../types.ts';
@@ -136,15 +136,17 @@ const OLD = 'It has another version of Gridbuild. Update both machines.';
 
 /** `gridbuild machines here <action>`: the reply to print. */
 export async function answerHere(here: Here, action: string, input: string): Promise<string> {
-  const reply = (r: object) => `${MARK}${JSON.stringify(hideKeysIn({ v: VERSION, ...r }))}`;
+  const reply = (r: object) => `${MARK}${JSON.stringify({ v: VERSION, ...r })}`;
   let m: { v?: number; body?: any };
   // What Node says about a question it can't read quotes it, and there may be a key in it.
   try { m = JSON.parse(input); } catch { return reply({ ok: false, error: 'The question makes no sense' }); }
   try {
     if (m.v !== VERSION) throw new ConfigError(OLD);
-    return reply({ ok: true, value: await here(action as Action, m.body, HOUR * 2) });
+    const value = await here(action as Action, m.body, HOUR * 2);
+    // These two are names and SSH keys only, and have to arrive as they are.
+    return reply({ ok: true, value: ['missingKeys', 'keys'].includes(action) ? value : hideKeysInState(value) });
   } catch (err) {
-    return reply({ ok: false, error: (err as Error).message });
+    return reply({ ok: false, error: hideKeys((err as Error).message) });
   }
 }
 
@@ -329,7 +331,7 @@ async function hello(exec: Exec): Promise<{ ok: boolean; why?: string }> {
 async function takeKeys(d: HereDeps, o: { repo: string; keys: Record<string, string> }): Promise<true> {
   const keys = Object.entries(o.keys && typeof o.keys === 'object' ? o.keys : {});
   // Before anything can go wrong with them.
-  hideValues(keys.map(([, value]) => value).filter((v) => typeof v === 'string'));
+  hideValues(keys.map(([, value]) => value).filter((v) => typeof v === 'string'), REPO.test(o.repo) ? o.repo : '');
   if (!REPO.test(o.repo)) throw new ConfigError('Not a valid repo name');
   const problem = keys.length ? keys.map(([name, value]) => keyProblem(name, value)).find(Boolean) : 'No keys were sent.';
   if (problem) throw new ConfigError(problem);

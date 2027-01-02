@@ -33,9 +33,9 @@ function packed(value: string): string[] {
   });
 }
 
-/** From now on these values are left out of all that Gridbuild publishes, logs, or tells the AI engineer. */
-export function hideValues(values: string[]): void {
-  for (const value of values.map((v) => v.trim()).filter(Boolean)) {
+/** From now on these values are left out of all that Gridbuild publishes, logs, or tells the AI engineer. One that is part of the repo's own name is no secret: every link has it. */
+export function hideValues(values: string[], repo = ''): void {
+  for (const value of values.map((v) => v.trim()).filter((v) => v && !repo.toLowerCase().includes(v.toLowerCase()))) {
     const hex = Buffer.from(value).toString('hex');
     for (const form of [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), hex, hex.toUpperCase(), ...packed(value).flatMap((p) => [p, p.replaceAll('+', '-').replaceAll('/', '_')])]) {
       if (form.length >= 6) hidden.add(form);
@@ -80,13 +80,19 @@ function hideBroken(text: string, forms: string[]): string {
   return out + text.slice(done);
 }
 
-/** The same, in every string of a value. */
-export function hideKeysIn<T>(value: T): T {
+/** The same, in every string of a value. The fields in `keep` stay as they are. */
+export function hideKeysIn<T>(value: T, keep?: Set<string>): T {
   if (typeof value === 'string') return hideKeys(value) as T;
-  if (Array.isArray(value)) return value.map(hideKeysIn) as T;
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [hideKeys(k), hideKeysIn(v)])) as T;
+  if (Array.isArray(value)) return value.map((v) => hideKeysIn(v, keep)) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => (keep ? [k, keep.has(k) ? v : hideKeysIn(v, keep)] : [hideKeys(k), hideKeysIn(v)]))) as T;
   return value;
 }
+
+/** What Gridbuild finds its own things by. A setting may have the same value as one of these, such as "github" or the name of a folder. */
+const OURS = new Set(['id', 'source', 'ref', 'url', 'authors', 'repoDir', 'repo', 'state', 'phase', 'platform', 'result', 'name', 'file', 'files', 'video', 'links', 'command', 'base', 'fix', 'skippedKeys']);
+
+/** For what Gridbuild saves and reads back: the keys go out of the text in it, and it still finds everything. */
+export const hideKeysInState = <T>(value: T): T => hideKeysIn(value, OURS);
 
 export function redact(text: string, env: NodeJS.ProcessEnv = process.env): string {
   let out = hideKeys(text);

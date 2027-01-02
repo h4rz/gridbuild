@@ -23,7 +23,7 @@ import { missingAppSettings } from './doctor.ts';
 import { keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
-import { redact, writePrivate } from './redact.ts';
+import { hideKeysInState, redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
@@ -410,7 +410,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     if (budget.hit()) throw new SpendingCapHit();
     const p: Progress = saved ?? { phase: 'started', base: await baseCommit(exec, config.repoDir, config.baseBranch, !d.dryRun, config.github.fork?.remote) };
     const finished = (phase: Phase) => PHASES.indexOf(p.phase) >= PHASES.indexOf(phase);
-    const persist = () => writeState(progressFile, p);
+    const persist = () => writeState(progressFile, hideKeysInState(p));
     const save = async (phase: Phase, update: Partial<Progress> = {}) => {
       // A phase cut short by Ctrl-C, or by the task's spending limit, is never recorded as finished.
       if (d.signal?.aborted) throw new Stopped();

@@ -41,7 +41,7 @@ export function keyProblem(name: string, value: unknown): string | undefined {
 }
 
 /** Reads the settings called `names`, and nothing else, from a file such as .env. */
-export async function readKeysFile(path: string, names: string[], from = process.cwd()): Promise<Record<string, string>> {
+export async function readKeysFile(path: string, names: string[], from = process.cwd(), repo = ''): Promise<Record<string, string>> {
   const file = resolve(from, path.trim().replace(/^~(?=\/|$)/, homedir()));
   const shown = plain(file);
   // Also behind a link with another name.
@@ -62,7 +62,7 @@ export async function readKeysFile(path: string, names: string[], from = process
   // What Node says about a file it can't read may quote it.
   try { all = parseEnv(text); } catch { throw new ConfigError(`${shown} isn't a settings file with a NAME=value on each line.`); }
   const found = Object.fromEntries(names.filter((n) => all[n]).map((n) => [n, all[n]!]));
-  hideValues(Object.values(found));
+  hideValues(Object.values(found), repo);
   if (isMac() && Object.keys(found).length) closeFile(real);
   for (const [name, value] of Object.entries(found)) {
     const problem = keyProblem(name, value);
@@ -100,7 +100,7 @@ export async function sendAppKeys(o: SendKeys): Promise<string[]> {
   if (!o.interactive && !o.file) return todo(short);
 
   write(`\n${yellow('!')} ${RISK}`);
-  const values = o.file ? await readKeysFile(o.file, names, o.dir) : await askValues(o, names);
+  const values = o.file ? await readKeysFile(o.file, names, o.dir, o.repo) : await askValues(o, names);
   const given = Object.keys(values);
   if (o.file && !given.length) throw new ConfigError(`${plain(o.file)} has none of them. Nothing was sent.`);
 
@@ -133,7 +133,7 @@ async function askValues(o: SendKeys, names: string[]): Promise<Record<string, s
       const path = await screen.text('Path of the file: ');
       if (!path) continue;
       try {
-        const found = await readKeysFile(path, names, o.dir);
+        const found = await readKeysFile(path, names, o.dir, o.repo);
         const absent = names.filter((n) => !found[n]);
         if (absent.length) write(yellow(`Not in that file: ${absent.join(', ')}`));
         if (absent.length < names.length) return found;
@@ -145,7 +145,7 @@ async function askValues(o: SendKeys, names: string[]): Promise<Record<string, s
       for (;;) {
         const value = (await screen.secret(`${name} (hidden, Enter skips it): `)).trim();
         if (!value) break;
-        hideValues([value]);
+        hideValues([value], o.repo);
         const problem = keyProblem(name, value);
         if (!problem) { values[name] = value; break; }
         write(yellow(problem));

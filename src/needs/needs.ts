@@ -101,7 +101,7 @@ export function needsActions(o: NeedsOptions): Actions {
       const need = await find(id, 'key');
       const k = need.key!;
       const key = typeof value === 'string' ? value.trim() : '';
-      if (key) hideValues([key]);
+      if (key) hideValues([key], k.repo);
       const problem = keyProblem(k.name, key);
       if (problem) throw new Say(problem);
       try { await keepKeys(o.exec, k.repo, { [k.name]: key }); } catch (err) { throw new Say(text(err)); }

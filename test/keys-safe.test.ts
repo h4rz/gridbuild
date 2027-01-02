@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeFile, fenced } from '../src/agent/fence.ts';
-import { dropAllKeys, keepKeys, savedAt, savedKeys } from '../src/app-keys.ts';
+import { dropAllKeys, dropKeys, keepKeys, notTried, readiness, savedAt, savedKeys } from '../src/app-keys.ts';
 import { run } from '../src/exec.ts';
 import { parseRemote } from '../src/github.ts';
 import { keychainFile } from '../src/keychain.ts';
 import { readKeysFile } from '../src/machines/app-keys.ts';
-import { hideKeys, hideValues } from '../src/redact.ts';
+import { fileQueue } from '../src/queue.ts';
+import { hideKeys, hideKeysInState, hideValues } from '../src/redact.ts';
 import { fakeExec, tempDir, writeFiles } from './fakes.ts';
 import { pretendMac } from './pretend-mac.ts';
 
@@ -93,4 +94,26 @@ test('keys: a settings file they came from is closed to the AI engineer too', as
   closeFile(join(dir, 'not-there'));
   assert.equal((await fenced(run)('/bin/cat', [join(dir, 'other')], { timeoutMs: 10_000 })).stdout, 'open\n');
   assert.equal((await fenced(run)('/bin/cat', [join(dir, '.env')], { timeoutMs: 10_000 })).stdout, '');
+});
+
+test('keys: a value that is also a name Gridbuild uses breaks nothing, and stays out of the text it saves', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const { handle } = pretendMac();
+  const exec = fakeExec((cmd, args, o) => handle(cmd, args, o?.input) ?? {});
+  const repo = 'octo/pocket-budget';
+  await keepKeys(exec, repo, { EXPO_PUBLIC_A_KEY: 'pocket-budget', EXPO_PUBLIC_B_KEY: 'github-77' });
+  await notTried(repo, 'it printed github-77');
+  assert.deepEqual(readiness(repo), { state: 'not tried', why: 'it printed [redacted]' });
+  assert.equal(hideKeys(`https://github.com/${repo}`), `https://github.com/${repo}`);
+
+  const queue = fileQueue(tempDir());
+  await queue.add({ id: 'github-77', source: 'github', ref: '77', title: 'About github-77', body: 'It is github-77.' });
+  await queue.fail('github-77', 'it said github-77');
+  const [item] = await queue.list();
+  assert.deepEqual([item.task.id, item.task.title, item.task.body, item.error], ['github-77', 'About [redacted]', 'It is [redacted].', 'it said [redacted]']);
+  assert.deepEqual(hideKeysInState({ file: 'github-77/a.mp4', steps: ['saw github-77'] }), { file: 'github-77/a.mp4', steps: ['saw [redacted]'] });
+
+  assert.equal((await dropKeys(exec, repo)).length, 2);
+  assert.deepEqual(savedKeys(repo), []);
 });
