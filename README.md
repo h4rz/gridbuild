@@ -300,7 +300,7 @@ Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull 
 "watch": { "label": "gridbuild", "minutes": 5, "busy": ["ffmpeg"], "reviewRounds": 2 }
 ```
 
-In a public repo, `watch` starts only when someone with write access added the label, or someone in `approval.allowedUsers`.
+In a public repo, `watch` starts only when someone with write access added the label.
 
 `watch` needs a repo you can push to. From a fork, use `gridbuild once` for each issue.
 

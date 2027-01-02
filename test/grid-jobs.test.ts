@@ -40,6 +40,8 @@ function setup() {
   };
 }
 
+const want = (n: number) => ({ repo: 'acme/app', task: task(n), platforms: ['ios' as const], agent: 'claude' as const });
+
 function got(r: ReturnType<JobList['ask']>): Work {
   assert.ok('job' in r, `got no job: ${JSON.stringify(r)}`);
   return r;
@@ -229,8 +231,8 @@ test('no job starts while the repo is on hold, has enough pull requests coming, 
   const g = setup();
   g.add(1);
   g.add(2);
-  g.jobs.tend('acme/app', { hold: 'the month is spent' });
-  assert.deepEqual(g.jobs.ask(machine('a')), { wait: 'the month is spent' });
+  g.jobs.tend('acme/app', { perMonthUsd: 5 });
+  assert.match((g.jobs.ask(machine('a', { spent: cost(6) })) as { wait: string }).wait, /has spent \$6\.00/, 'with what it says right now');
   g.jobs.tend('acme/app', { room: 1 });
   const a = claim('a', got(g.jobs.ask(machine('a'))));
   assert.match((g.jobs.ask(machine('b')) as { wait: string }).wait, /maxOpenPrs/);
@@ -239,7 +241,7 @@ test('no job starts while the repo is on hold, has enough pull requests coming, 
   assert.equal(g.jobs.renew(a, free), true, 'work that started goes on');
   g.jobs.tend('acme/app', {});
   g.off(4);
-  assert.throws(() => g.jobs.ask(machine('b'), { job: 'acme/app#2' }), /isn't running for acme\/app/);
+  assert.throws(() => g.jobs.ask(machine('b'), { job: want(2) }), /isn't running for acme\/app/);
 });
 
 test('a look takes nothing, and asking for one job gets that one or the reason', () => {
@@ -248,9 +250,15 @@ test('a look takes nothing, and asking for one job gets that one or the reason',
   g.add(2);
   assert.deepEqual(g.jobs.ask(machine('a'), { look: true }), { ready: true });
   assert.equal(g.job(1).state, 'waiting');
-  assert.equal(got(g.jobs.ask(machine('a'), { job: 'acme/app#2' })).job, 'acme/app#2');
-  assert.throws(() => g.jobs.ask(machine('b'), { job: 'acme/app#2' }), /a is working on it/);
-  assert.throws(() => g.jobs.ask(machine('linux', { platforms: [] }), { job: 'acme/app#1' }), /can't run iOS/);
+  assert.equal(got(g.jobs.ask(machine('a'), { job: want(2) })).job, 'acme/app#2');
+  assert.throws(() => g.jobs.ask(machine('b'), { job: want(2) }), /a is working on it/);
+  assert.throws(() => g.jobs.ask(machine('linux', { platforms: [] }), { job: want(1) }), /can't run iOS/);
+  assert.throws(() => g.jobs.ask(machine('b', { platforms: [] }), { job: want(3) }), GridError);
+  assert.equal(g.jobs.status().jobs.length, 2, 'refused, so it is not left in the list');
+  g.jobs.stop('1');
+  assert.throws(() => g.jobs.ask(machine('b'), { job: want(1) }), /a person stopped it/);
+  g.jobs.assign('1', 'a');
+  assert.throws(() => g.jobs.ask(machine('b'), { job: want(1) }), /given to a/);
 });
 
 test('a job that waits for a person goes on as the same attempt, unless it moved meanwhile', () => {
@@ -260,17 +268,42 @@ test('a job that waits for a person goes on as the same attempt, unless it moved
   g.jobs.end(a, free, { state: 'blocked', reason: 'plan' });
   assert.equal(got(g.jobs.resume(a, free)).attempt, 1);
   g.jobs.end(a, free, { state: 'blocked', reason: 'plan' });
+  g.jobs.tend('acme/app', { hold: 'the limit' });
+  assert.deepEqual(g.jobs.resume(a, free), { wait: 'the limit' });
+  g.tend();
+  g.add(2);
+  g.jobs.ask(machine('a'));
+  assert.deepEqual(g.jobs.resume(a, free), { wait: 'a has acme/app#2' });
   g.jobs.unassign('1');
   assert.ok('wait' in g.jobs.resume(a, free));
 });
 
-test('a job goes when its label does, but only while nobody works on it', () => {
+test('a label that goes takes its job out of the list, but never its attempts, fix and spending', () => {
+  const g = setup();
+  for (const n of [1, 2]) g.add(n, { labelled: true });
+  g.add(3);
+  const a = claim('a', got(g.jobs.ask(machine('a'))));
+  g.jobs.renew(a, cost(2), fix);
+  g.jobs.unassign('1');
+  for (const n of [1, 2, 3]) g.jobs.seen(g.job(n), undefined);
+  assert.deepEqual(g.jobs.status().jobs.map((j) => [j.id, j.state]), [['acme/app#1', 'stopped'], ['acme/app#3', 'waiting']]);
+  assert.equal(g.jobs.seen(g.job(1), ['gridbuild']), true, 'the label is back');
+  assert.equal(g.jobs.ready(a, free, fix, pr), false);
+  const b = got(g.jobs.ask(machine('b')));
+  assert.deepEqual([b.attempt, b.fix, b.spentElsewhere.usd], [2, fix, 2]);
+});
+
+test('what GitHub said before a job changed does nothing', () => {
   const g = setup();
   g.add(1, { labelled: true });
-  g.add(2);
-  g.jobs.drop('acme/app#1');
-  g.jobs.drop('acme/app#2');
-  assert.deepEqual(g.jobs.status().jobs.map((j) => j.id), ['acme/app#2'], 'one a person asked for stays');
+  const a = claim('a', got(g.jobs.ask(machine('a'))));
+  g.jobs.end(a, free, { state: 'failed' });
+  g.jobs.setLabel('acme/app#1', 'gridbuild-failed');
+  const before = g.job(1);
+  g.jobs.stop('1');
+  assert.equal(g.jobs.seen(before, ['gridbuild']), false);
+  assert.equal(g.jobs.seen(g.job(1), ['gridbuild']), false, 'and a job a person stopped stays stopped');
+  assert.equal(g.job(1).state, 'stopped');
 });
 
 test('many processes asking at once never get the same job', async () => {

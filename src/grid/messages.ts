@@ -21,12 +21,11 @@ type ClaimRef = Omit<Claim, 'machine'>;
 
 /** Every message, and what it gets back. */
 interface Messages {
-  ask: [Omit<Machine, 'name'> & { look?: boolean; job?: string }, Work | { wait: string } | { ready: true }];
+  ask: [Omit<Machine, 'name'> & { look?: boolean; job?: Omit<NewJob, 'task'> & { issue: string; title: string } }, Work | { wait: string } | { ready: true }];
   renew: [ClaimRef & { spent: Spend; fix?: PackedFix }, boolean];
   ready: [ClaimRef & { spent: Spend; fix: PackedFix; pr: PrText }, boolean];
   end: [ClaimRef & { spent: Spend; outcome: Outcome }, boolean];
   resume: [ClaimRef & { spent: Spend }, Work | { wait: string }];
-  add: [Omit<NewJob, 'task'> & { issue: string; title: string }, boolean];
   assign: [{ job: string; to: string }, Job];
   unassign: [{ job: string }, Job];
   stop: [{ job: string }, Job];
@@ -70,6 +69,15 @@ const spend = (v: unknown): Spend => {
   return { usd: amount(s.usd, 'spent.usd'), runs: amount(s.runs, 'spent.runs'), unknown: amount(s.unknown, 'spent.unknown') };
 };
 
+const newJob = (v: unknown): NewJob => {
+  const j = object(v, 'job');
+  const issue = match(j.issue, /^\d+$/, 'job.issue');
+  return {
+    repo: match(j.repo, REPO, 'job.repo'), platforms: platforms(j.platforms), agent: oneOf(j.agent, ['claude', 'codex'], 'job.agent'),
+    task: { id: `github-${issue}`, source: 'github', ref: issue, title: text(j.title, 'job.title'), body: '' },
+  };
+};
+
 function apply(jobs: JobList, from: string, type: unknown, b: Fields): unknown {
   const claim = (): Claim => ({ machine: from, job: text(b.job, 'job'), attempt: amount(b.attempt, 'attempt') });
   switch (type) {
@@ -83,7 +91,7 @@ function apply(jobs: JobList, from: string, type: unknown, b: Fields): unknown {
         freeDiskGb: maybe(b.freeDiskGb, amount, 'freeDiskGb'),
         month: match(b.month, /^\d{4}-\d{2}$/, 'month'),
         spent: spend(b.spent),
-      }, { look: maybe(b.look, flag, 'look'), job: maybe(b.job, text, 'job') });
+      }, { look: maybe(b.look, flag, 'look'), job: maybe(b.job, newJob, 'job') });
     case 'renew':
       return jobs.renew(claim(), spend(b.spent), b.fix === undefined ? undefined : fixOf(b.fix));
     case 'ready': {
@@ -101,13 +109,6 @@ function apply(jobs: JobList, from: string, type: unknown, b: Fields): unknown {
       });
     }
     case 'resume': return jobs.resume(claim(), spend(b.spent));
-    case 'add': {
-      const issue = match(b.issue, /^\d+$/, 'issue');
-      return jobs.add({
-        repo: match(b.repo, REPO, 'repo'), platforms: platforms(b.platforms), agent: oneOf(b.agent, ['claude', 'codex'], 'agent'),
-        task: { id: `github-${issue}`, source: 'github', ref: issue, title: text(b.title, 'title'), body: '' },
-      });
-    }
     case 'assign': return jobs.assign(text(b.job, 'job'), text(b.to, 'to'));
     case 'unassign': return jobs.unassign(text(b.job, 'job'));
     case 'stop': return jobs.stop(text(b.job, 'job'));

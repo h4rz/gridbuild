@@ -76,7 +76,7 @@ async function main([command, world, name, noWork]: string[]): Promise<void> {
   const exec: Exec = async (cmd, args, o) => {
     const reply = (r: Partial<RunResult>) => ({ code: 0, stdout: '', stderr: '', timedOut: false, ...r });
     if (cmd === 'gh') return reply(await gh(world, name, args, origin));
-    if (cmd === 'ps') return reply({ stdout: '1 0 /sbin/launchd\n' });
+    if (cmd === 'ps' && !args.includes('-p')) return reply({ stdout: '1 0 /sbin/launchd\n' });
     if (cmd === 'ssh') return run(process.execPath, [SELF, 'answer', world, name], { input: o?.input, timeoutMs: o?.timeoutMs });
     return run(cmd, args, o);
   };

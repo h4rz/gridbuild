@@ -10,7 +10,7 @@ import { fileQueue, LockError, lockStateDir } from '../src/queue.ts';
 import { fileActivity } from '../src/activity.ts';
 import { isMac } from '../src/platform.ts';
 import { redact, writePrivate } from '../src/redact.ts';
-import { createWorktree, setAside, stopAll } from '../src/worktree.ts';
+import { createWorktree, setAside, stopLeftovers } from '../src/worktree.ts';
 import { fixtureRepo, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const task = (id: string) => ({ id, source: 'github', ref: id, title: `Task ${id}`, body: '' });
@@ -439,9 +439,9 @@ test('worktree: an earlier attempt is set aside with its work, and what still ru
   for (const n of [1, 2]) {
     const wt = await createWorktree(run, { ...o, baseRef: 'main' });
     writeFiles(wt.path, { 'half.txt': `try ${n}` });
-    const left = spawn('/bin/sh', ['-c', 'sleep 60 & wait'], { cwd: wt.path, stdio: 'ignore' });
+    const left = spawn('/bin/sh', ['-c', 'sleep 60 & wait'], { cwd: wt.path, stdio: 'ignore', detached: true });
     const ended = new Promise((done) => left.on('exit', done));
-    await stopAll(run, wt.path);
+    await stopLeftovers(run, wt.path);
     await ended;
     assert.equal(await setAside(run, o), `github-1-old-${n}`);
     const old = join(stateDir, 'worktrees', `github-1-old-${n}`);

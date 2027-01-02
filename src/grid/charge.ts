@@ -3,11 +3,11 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BLOCKED, FAILED, labels, watchedIssues, WORKING, type GitHub } from '../backlog.ts';
-import { monthCap } from '../limits.ts';
-import { capMessage } from '../public-repo.ts';
+import { AI_DISCLOSURE } from '../pr/body.ts';
+import { AI_LABEL, capMessage } from '../public-repo.ts';
 import type { RunnerDeps } from '../runner.ts';
 import { branchFor, git } from '../worktree.ts';
-import { teamSpend, thisMonth, type JobList, type JobState, type Tended } from './jobs.ts';
+import type { JobList, JobState, Tended } from './jobs.ts';
 import { platformsOf } from './work.ts';
 import type { Team } from './team.ts';
 
@@ -24,7 +24,10 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
   const every = t.pace?.tend ?? 30_000;
   const first = new Map<string, number>();
   let lastLook = 0;
-  let pulls: Tended = {};
+  // Until GitHub says how many are open, nothing new starts.
+  const counting: Tended = { hold: 'Gridbuild could not count its open pull requests (publicRepo.maxOpenPrs)' };
+  const max = d.host.openPrs && d.config.publicRepo?.maxOpenPrs;
+  let pulls: Tended = max === undefined ? {} : counting;
   let logged = '';
   let stopped = false;
   let wake = () => {};
@@ -41,15 +44,13 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
   };
 
   const tend = () => {
-    jobs.tend(repo, { ...pulls, hold: monthCap(d.config, teamSpend(jobs.status().machines, thisMonth())) ?? pulls.hold, only: o.only });
+    jobs.tend(repo, { ...pulls, perMonthUsd: d.config.limits.perMonthUsd, only: o.only });
   };
 
   const look = async () => {
-    const max = d.config.publicRepo?.maxOpenPrs;
-    if (max !== undefined && d.host.openPrs) {
-      // Until GitHub says otherwise, nothing new starts.
-      pulls = { hold: 'Gridbuild could not count its open pull requests (publicRepo.maxOpenPrs)' };
-      const open = await d.host.openPrs();
+    if (max !== undefined) {
+      pulls = counting;
+      const open = await d.host.openPrs!();
       pulls = open >= max ? { hold: capMessage(open, max) } : { room: max - open };
     }
     if (o.only) return;
@@ -57,13 +58,7 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
     const { issues, free } = await watchedIssues(d, github);
     for (const job of known) {
       const issue = issues.find((i) => String(i.number) === job.task.ref);
-      if (!issue) { if (job.labelled && job.state === 'waiting') jobs.drop(job.id); continue; }
-      // A person took Gridbuild's label off, to let it try again.
-      if ((job.state === 'failed' || job.state === 'blocked') && job.label && !issue.labels?.some((l) => l.name === job.label)) {
-        jobs.unassign(job.id);
-        jobs.setLabel(job.id, undefined);
-        await d.activity.log('job.again', { task: job.task.id });
-      }
+      if (jobs.seen(job, issue && (issue.labels ?? []).map((l) => l.name))) await d.activity.log('job.again', { task: job.task.id });
     }
     for (const issue of issues) {
       if (known.some((j) => j.task.ref === String(issue.number))) continue;
@@ -157,7 +152,15 @@ async function openPr(d: RunnerDeps, job: ReturnType<JobList['unpublished']>[num
   }
   const at = { branch, worktree: config.repoDir };
   if (d.host.head && (await d.host.head(at)) !== fix.commit) throw new Refused(`${branch} on GitHub is no longer at the commit that was tested and filmed`);
-  const pr = await d.host.open({ task, ...at, ...job.pr, runDir: dir });
+  // What a public repo needs holds whatever the settings were on the machine that wrote it.
+  const { publicRepo } = config;
+  const { title, body } = job.pr;
+  const pr = await d.host.open({
+    task, ...at, title, runDir: dir,
+    body: publicRepo && !body.includes(AI_DISCLOSURE) ? `${AI_DISCLOSURE}\n\n${body}` : body,
+    draft: job.pr.draft || !!publicRepo?.draft,
+    labels: publicRepo ? [...new Set([...job.pr.labels, AI_LABEL])] : job.pr.labels,
+  });
   await git(exec, config.repoDir, ['update-ref', '-d', ref]);
   await rm(dir, { recursive: true, force: true });
   return pr.url;

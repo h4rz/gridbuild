@@ -14,7 +14,7 @@ import { workTask, type Progress, type RunnerDeps } from '../runner.ts';
 import { redact } from '../redact.ts';
 import { readState, writeState } from '../state-file.ts';
 import type { PullRequest, QueueItem, Task } from '../types.ts';
-import { branchFor, createWorktree, git, hasChanges, setAside, stopAll } from '../worktree.ts';
+import { branchFor, createWorktree, git, hasChanges, setAside, stopLeftovers } from '../worktree.ts';
 import { NO_JOB, type Job, type Outcome, type PackedFix, type Platform, type Work } from './jobs.ts';
 import { keepClaim, Unreachable } from './messages.ts';
 import type { Team } from './team.ts';
@@ -91,10 +91,10 @@ export async function ownTasks(d: RunnerDeps, t: Team, repo: string): Promise<Ow
  * Asks for a job and works it. `start` takes the machine, once there is something to do. `issue` asks for that
  * one only, as a person did. Returns the task it worked, or why there was nothing.
  */
-export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; own: Own[]; start: () => Promise<void>; issue?: string }): Promise<{ task: string } | { wait: string }> {
+export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; own: Own[]; start: () => Promise<void>; issue?: Task }): Promise<{ task: string } | { wait: string }> {
   // A person said yes to its plan, or wants it to go on after it stopped.
   const again = o.own.find(({ item, job }) => (o.issue
-    ? item.task.ref === o.issue && (job?.state === 'blocked' || job?.state === 'failed')
+    ? item.task.ref === o.issue.ref && (job?.state === 'blocked' || job?.state === 'failed')
     : item.state === 'queued' && job?.state === 'blocked'));
   if (again) {
     const { task } = again.item;
@@ -102,9 +102,10 @@ export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; own: Ow
     await o.start();
     const work = await t.grid('resume', { job: again.job!.id, attempt: again.job!.attempts.length, spent: await spentOn(d, task.id) });
     if ('job' in work) return { task: await workJob(d, t, work, true) };
-    if (again.item.state === 'queued') await d.queue.fail(task.id, LOST);
+    // Held back for now. The yes to its plan is kept, for the next look.
+    if (o.issue) return work;
   }
-  const ask = { ...(await describeMachine(d, o.repo)), job: o.issue && `${o.repo}#${o.issue}` };
+  const ask = { ...(await describeMachine(d, o.repo)), job: o.issue && { repo: o.repo, platforms: platformsOf(d), agent: d.config.agent.provider, issue: o.issue.ref, title: o.issue.title || o.issue.ref } };
   if (!o.issue) {
     const look = await t.grid('ask', { ...ask, look: true });
     if ('wait' in look) return look;
@@ -195,6 +196,8 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
       if (before.state === 'plan-proposed') await d.queue.fail(id, LOST);
       const item = await d.queue.claim(id);
       if (!item) throw new Error(`Task ${id} is being worked on by another Gridbuild process`);
+      // Only now: how the last attempt ended, still in the queue until here, must not pass for this one's.
+      await writeState(attemptFile(d, id), { attempt: work.attempt });
       await d.activity.log('job.taken', { task: id, attempt: work.attempt, from: t.inCharge, resumed, fix: work.fix?.commit });
       await workTask({
         ...d, signal, host, spentElsewhere: work.spentElsewhere,
@@ -243,13 +246,13 @@ async function prepare(d: RunnerDeps, work: Work): Promise<boolean> {
   const id = work.task.id;
   const worktree = join(stateDir, 'worktrees', id);
   const there = existsSync(join(worktree, '.git'));
-  if (there) await stopAll(exec, worktree);
+  if (there) await stopLeftovers(exec, worktree);
   // Changes that were never committed may be half a fix, so that attempt starts over too.
   if ((await savedAttempt(d, id)) === work.attempt && !(there && (await hasChanges(exec, worktree)))) return true;
 
   const old = await setAside(exec, { repoDir, stateDir, taskId: id });
   if (old) await activity.log('job.set-aside', { task: id, as: old });
-  // Written first and filled in last: files from before there was a team have none.
+  // Filled in once the task is claimed here. Files from before there was a team have none.
   await writeState(attemptFile(d, id), {});
   if (work.fix) {
     const { bundle, summary, base, commit } = work.fix;
@@ -267,6 +270,5 @@ async function prepare(d: RunnerDeps, work: Work): Promise<boolean> {
       await setAside(exec, { repoDir, stateDir, taskId: id });
     }
   }
-  await writeState(attemptFile(d, id), { attempt: work.attempt });
   return false;
 }

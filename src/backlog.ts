@@ -89,6 +89,8 @@ export async function watchedIssues(d: RunnerDeps, github: GitHub): Promise<{ is
   issues.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const source = d.sources.find((s) => s.name === 'github');
   let withPrs: Set<string> | undefined;
+  // Write access itself: approval.allowedUsers may approve plans, not start work.
+  const canWrite = steeringCheck(d.exec, async () => github.repo);
   return {
     issues,
     async free(issue) {
@@ -102,7 +104,7 @@ export async function watchedIssues(d: RunnerDeps, github: GitHub): Promise<{ is
       // In a public repo the label can come from someone who can't write, such as through an issue form that sets it.
       if (d.config.publicRepo) {
         const by = (await github.must(['api', `repos/${github.repo}/issues/${issue.number}/events`, '--paginate', '--jq', `.[] | select(.event == "labeled" and .label.name == ${JSON.stringify(label)}) | .actor.login // ""`])).trim().split('\n').at(-1)!;
-        if (!(await github.canSteer(by))) return undefined;
+        if (!(await canWrite(by))) return undefined;
       }
       return task;
     },

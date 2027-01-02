@@ -165,6 +165,29 @@ test('a failed job waits for a person to remove its label, then starts over', as
   assert.deepEqual([w.job().state, w.job().attempts.length], ['done', 2]);
 });
 
+test('killed just as it takes a job again, a machine does not report how the last attempt ended', async () => {
+  const w = await team();
+  let fails = true;
+  const laptop = await w.machine('laptop', (job) => (job.schema === FIX_SCHEMA && fails ? { ok: false, error: 'gave up' } : {}));
+  await w.inCharge(async () => {
+    await laptop.step();
+    assert.equal(w.job().state, 'failed');
+    w.jobs.unassign('7');
+    fails = false;
+    const { queue } = laptop.d;
+    let killed = false;
+    let end = () => {};
+    laptop.d.queue = { ...queue, claim: () => { killed = true; return new Promise((done) => { end = () => done(undefined); }); } };
+    const old = laptop.step();
+    await w.until(() => killed);
+    laptop.d.queue = queue;
+    await laptop.step();
+    assert.deepEqual([w.job().state, w.job().attempts.length], ['done', 2]);
+    end();
+    await old;
+  });
+});
+
 test('a machine that is signed out, or where GitHub is out of reach, fails no job', async () => {
   const w = await team();
   const laptop = await w.machine('laptop');
@@ -197,6 +220,12 @@ test('the limits of the team hold jobs back: money on every machine, and open pu
   w.github.openPrs = 1;
   await w.inCharge(async () => { assert.match(await laptop.step(), /^waiting: .*maxOpenPrs/); });
   assert.equal(w.github.opened.length, 0);
+  // The helper doesn't know the repo is public, and still can't get around what that asks for.
+  w.github.openPrs = 0;
+  await w.inCharge(laptop.step);
+  const [pr] = w.github.opened;
+  assert.deepEqual([pr.draft, pr.labels], [true, ['ai-assisted']]);
+  assert.match(pr.body, /written by an AI engineer/);
 });
 
 test('`once` works an issue through the list, and a helper says so when the machine in charge is not watching', async () => {
@@ -205,6 +234,7 @@ test('`once` works an issue through the list, and a helper says so when the mach
   const laptop = await w.machine('laptop');
   const task = (await laptop.d.sources[0].get('7'))!;
   await assert.rejects(onceInTeam(laptop.d, laptop.t, task), /`gridbuild watch` isn't running for acme\/app on the machine in charge/);
+  assert.deepEqual(w.jobs.status().jobs, [], 'and nothing is left waiting for another machine');
   const pr = await onceInTeam(w.desk.d, w.desk.t, task);
   assert.equal(pr?.url, 'https://github.com/acme/app/pull/1');
   await assert.rejects(onceInTeam(w.desk.d, w.desk.t, task), /already done/);

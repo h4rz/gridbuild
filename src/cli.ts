@@ -24,7 +24,7 @@ import { formatTeam } from './grid/show.ts';
 import { answer } from './grid/messages.ts';
 import { onceInTeam } from './grid/once.ts';
 import { findTeam, openJobs, type Team } from './grid/team.ts';
-import { everyProject, monthLine } from './limits.ts';
+import { everyProject, monthLine, rememberProject } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
 import { redact } from './redact.ts';
@@ -173,6 +173,7 @@ async function work<T>(config: Config, dryRun: boolean, command: string, fn: (de
   const lock = lockStateDir(config.stateDir);
   try {
     if (!dryRun && !config.publicRepo) config = await withPublicRepoDefaults(config, run, await resolveRepo(run, config.repoDir, config.github.repo));
+    rememberProject(config);
     const deps = buildDeps(config, dryRun);
     deps.startJob = () => startJob({ job: `\`gridbuild ${command}\` in ${config.repoDir}`, config, devices: deps.devices, signal: stop.signal });
     try {
@@ -313,10 +314,10 @@ const teamFor = async (d: RunnerDeps): Promise<Team | undefined> => {
 async function fixOne(repoDir: string, dryRun: boolean, task: string, usage: Usage): Promise<number> {
   return await work(await jobConfig(repoDir), dryRun, `once ${task}`, async (deps) => {
     usage.provider = deps.config.agent.provider;
-    const found = await resolveTask(deps, task);
+    const team = await teamFor(deps);
+    const found = team && await resolveTask(deps, task);
     // A task file is only on this machine, so it stays here.
-    const team = found.source === 'github' ? await teamFor(deps) : undefined;
-    const pr = team ? await onceInTeam(deps, team, found) : await runOnce(deps, task);
+    const pr = team && found?.source === 'github' ? await onceInTeam(deps, team, found) : await runOnce(deps, task);
     usage.pr = !!pr;
     if (stop.signal.aborted) return 130;
     if (!pr) {

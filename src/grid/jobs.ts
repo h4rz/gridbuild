@@ -10,7 +10,7 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AgentProvider } from '../config.ts';
-import { addSpend, monthOf, NO_SPEND, type Spend } from '../limits.ts';
+import { addSpend, monthCap, monthOf, NO_SPEND, type Spend } from '../limits.ts';
 import type { DeviceProvider, Task } from '../types.ts';
 
 export type Platform = DeviceProvider['platform'];
@@ -68,6 +68,8 @@ export interface Job extends NewJob {
   id: string;
   /** In the list because of its label on GitHub, so it goes when the label does. */
   labelled?: boolean;
+  /** `stopped` because that label went, not by a person: it goes on when the label is back. */
+  unlabelled?: boolean;
   state: JobState;
   /** The attempt number is the position in this list, from 1. The last one is the only one that counts. */
   attempts: { machine: string; startedAt: number }[];
@@ -123,6 +125,8 @@ export class GridError extends Error {}
 export interface Tended {
   /** Why no new job may start. */
   hold?: string;
+  /** The monthly limit. */
+  perMonthUsd?: number;
   /** How many more pull requests the repo takes. */
   room?: number;
   /** Only this job may start: `gridbuild once` is running there, not `watch`. */
@@ -228,7 +232,8 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
   function closed(s: State, job: Job): string | undefined {
     const r = s.repos.find((x) => sameRepo(x.repo, job.repo));
     if (!r || now() - r.at > TENDED_MS || (r.only && r.only !== job.id)) return `\`gridbuild watch\` isn't running for ${job.repo} on the machine in charge`;
-    if (r.hold) return r.hold;
+    const over = monthCap(r.perMonthUsd, teamSpend(s.machines, monthOf(new Date(now()))));
+    if (over ?? r.hold) return over ?? r.hold;
     const coming = s.jobs.filter((j) => j !== job && sameRepo(j.repo, job.repo) && (j.state === 'publishing' || (j.state === 'working' && !lapsed(j)))).length;
     return r.room !== undefined && coming >= r.room ? 'enough pull requests are open or on their way (publicRepo.maxOpenPrs)' : undefined;
   }
@@ -257,25 +262,28 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
   function putBack(j: Job, only?: string): void {
     if (j.state === 'publishing' || j.state === 'done') throw new GridError(j.pr ? `${j.id} is done: ${j.pr}` : `${j.id} is finished, and its pull request is being opened`);
     settle(j, 'waiting');
-    Object.assign(j, { only, lost: 0 });
+    Object.assign(j, { only, lost: 0, unlabelled: undefined });
+  }
+
+  function put(s: State, job: NewJob & { labelled?: boolean }): boolean {
+    const id = `${job.repo}#${job.task.ref}`;
+    if (s.jobs.some((j) => j.id.toLowerCase() === id.toLowerCase())) return false;
+    s.jobs.push({ ...job, id, state: 'waiting', attempts: [], spent: [], lost: 0 });
+    return true;
   }
 
   return {
     /** Returns false when the job is in the list already, whatever its state. */
     add(job: NewJob & { labelled?: boolean }): boolean {
-      return change((s) => {
-        const id = `${job.repo}#${job.task.ref}`;
-        if (s.jobs.some((j) => j.id.toLowerCase() === id.toLowerCase())) return false;
-        s.jobs.push({ ...job, id, state: 'waiting', attempts: [], spent: [], lost: 0 });
-        return true;
-      });
+      return change((s) => put(s, job));
     },
 
     /**
      * A free machine asks for work. A machine that has a job already gets the same one again. `look` only
-     * asks whether there is any. `job` asks for that one, as a person did, and is refused with the reason.
+     * asks whether there is any. `job` asks for that one, as a person did: it goes in the list if it isn't there,
+     * and a refusal with the reason leaves the list as it was.
      */
-    ask(machine: Machine, o: { look?: boolean; job?: string } = {}): Work | { wait: string } | { ready: true } {
+    ask(machine: Machine, o: { look?: boolean; job?: NewJob } = {}): Work | { wait: string } | { ready: true } {
       return change((s) => {
         const before = s.machines.find((m) => m.name === machine.name);
         const has = (repo: string) => machine.repos.some((r) => sameRepo(r, repo));
@@ -288,9 +296,11 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         const mine = held && has(held.repo) ? held : undefined;
         let job: Job | undefined;
         if (o.job) {
-          job = find(s, o.job);
+          put(s, o.job);
+          job = find(s, `${o.job.repo}#${o.job.task.ref}`);
           const busy = holder(job);
-          const why = mismatch(job, machine) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined : closed(s, job));
+          const moved = job.state === 'stopped' && !job.unlabelled ? 'a person stopped it' : job.only && job.only !== machine.name ? `it was given to ${job.only}` : undefined;
+          const why = mismatch(job, machine) ?? (moved && `${moved}. Run \`gridbuild assign ${job.task.ref} ${machine.name}\` first`) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined : closed(s, job));
           if (why) throw new GridError(`Can't start ${job.id}: ${why}`);
           if (job !== mine) {
             if (mine) settle(mine, 'waiting');
@@ -357,7 +367,10 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
     resume(c: Claim, spent: Spend): Work | { wait: string } {
       return change((s) => {
         const j = heard(s, c, spent, ['blocked', 'failed']);
-        return j ? handOver(renewed(settle(j, 'working'))) : { wait: 'the job is no longer with this machine' };
+        if (!j) return { wait: 'the job is no longer with this machine' };
+        const held = s.jobs.find((x) => holder(x) === c.machine);
+        const why = held ? `${c.machine} has ${held.id}` : closed(s, j);
+        return why ? { wait: why } : handOver(renewed(settle(j, 'working')));
       });
     },
 
@@ -429,11 +442,27 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
       change((s) => { find(s, id).label = label; });
     },
 
-    /** Its label on GitHub is gone, so nobody should start it. */
-    drop(id: string): void {
-      change((s) => {
-        s.jobs = s.jobs.filter((j) => j.id !== id || j.state !== 'waiting' || !j.labelled);
-        if (!s.jobs.some((j) => j.id === id)) db.prepare('DELETE FROM bundles WHERE job = ?').run(id);
+    /**
+     * What GitHub's labels say about a job. `was` is the job as it was before GitHub was asked: when it changed
+     * meanwhile, the answer is too old. `has` is undefined when the issue is closed or lost the watch label.
+     * True when the job went back in the list, because a person took Gridbuild's label off or put theirs back.
+     */
+    seen(was: Job, has: string[] | undefined): boolean {
+      return change((s) => {
+        const j = s.jobs.find((x) => x.id === was.id);
+        if (!j || j.state !== was.state || j.attempts.length !== was.attempts.length || j.label !== was.label) return false;
+        if (!has) {
+          if (j.state !== 'waiting' || !j.labelled) return false;
+          // One that was started keeps its attempt numbers, its fix and what it spent, for when the label is back.
+          if (j.attempts.length) settle(j, 'stopped', 'its label was removed').unlabelled = true;
+          else s.jobs = s.jobs.filter((x) => x !== j);
+          return false;
+        }
+        const again = j.state === 'stopped' ? j.unlabelled : (j.state === 'failed' || j.state === 'blocked') && j.label && !has.includes(j.label);
+        if (!again) return false;
+        putBack(j);
+        j.label = undefined;
+        return true;
       });
     },
 
