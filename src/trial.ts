@@ -7,6 +7,7 @@ import type { Config } from './config.ts';
 import { usefulEnd, type Exec } from './exec.ts';
 import { opensAndroidApp } from './find-app.ts';
 import { checkRepo } from './github.ts';
+import { startJob, type Job } from './job.ts';
 import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
 import { lockStateDir } from './queue.ts';
@@ -24,7 +25,7 @@ export interface Tried {
 }
 
 /** Tries `proof.<platform>.run` on each device, one device at a time. */
-export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void }): Promise<Tried[]> {
+export async function tryBuilds(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void; signal?: AbortSignal }): Promise<Tried[]> {
   const { config, write } = o;
   const exec = withoutHooks(o.exec);
   const devices = o.devices.filter((d) => config.proof[d.platform]);
@@ -36,7 +37,9 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
   const worktree = join(config.stateDir, 'worktrees', TASK);
   let lock;
   try { lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
+  let job: Job | undefined;
   try {
+    try { job = await startJob({ job: `a trial build in ${config.repoDir}`, config, devices, signal: o.signal, exec: o.exec }); } catch (err) { return none((err as Error).message); }
     await mkdir(outDir, { recursive: true });
     try {
       const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);
@@ -55,6 +58,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     }
     const tried: Tried[] = [];
     for (const device of devices) {
+      if (o.signal?.aborted) break;
       write(`\nBuilding for ${device.name}. This can take many minutes.`);
       const t = await tryOne(device);
       write(t.result === 'opened' ? `${device.name}: works. ${t.detail}` : `${device.name}: ${t.result === 'failed' ? 'the build does not work yet' : 'not tried'}. ${t.detail}`);
@@ -64,6 +68,7 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
     return tried;
   } finally {
     await removeDetachedWorktree(exec, config.repoDir, worktree).catch((err: Error) => write(`Could not remove ${worktree}: ${err.message}`));
+    await job?.release();
     lock.release();
   }
 
@@ -91,7 +96,8 @@ export async function tryBuilds(o: { config: Config; exec: Exec; devices: Device
       const hint = await whatToChange(output, platform);
       return { platform, result: 'failed', detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
     } finally {
-      await device.release?.();
+      // On Ctrl-C they are released once everything that could start them again is gone.
+      if (!o.signal?.aborted) await device.release?.().catch((err: Error) => write(`Couldn't shut down ${device.name}, so it may still be running: ${err.message}`));
     }
   }
 

@@ -94,8 +94,16 @@ export async function dropBuild(exec: Exec, dir: string): Promise<void> {
   for (const entry of status.split('\0')) {
     if (entry.startsWith('!! ') && entry.endsWith('/')) await rm(join(dir, entry.slice(3)), { recursive: true, force: true });
   }
+  await dropChanges(exec, dir);
+}
+
+/**
+ * `discardChanges` for a checkout that had no changes before the work that just ended there. Goes on until nothing is left:
+ * a generated folder can hide files with its own .gitignore, or hold a downloaded git repo.
+ */
+export async function dropChanges(exec: Exec, dir: string): Promise<void> {
   await discardChanges(exec, dir);
-  await discardChanges(exec, dir);
+  for (let i = 0; i < 5 && (await hasChanges(exec, dir)); i++) await git(exec, dir, ['clean', '-ffdq']);
 }
 
 export async function hasChanges(exec: Exec, dir: string): Promise<boolean> {
@@ -115,6 +123,18 @@ const TEST = /(^|\/)(tests?|__tests__|androidTest|\w*Tests)\//;
 /** Code that decides how the app is set up or generated, not what it does. */
 const SETUP = /(^|\/)(\.|plugins?\/|scripts?\/|with[A-Z]|Native|Package\.swift$)|NativeComponent\.|\.config\./;
 
+/** Documents about the code, at the top of the repo. */
+const DOCUMENT = /^(README|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|AGENTS|CLAUDE)\.md$/;
+
+/** No build can contain this document: nothing in the repo but other documents and GitHub's own files names it. */
+async function onlyForReaders(exec: Exec, dir: string, file: string): Promise<boolean> {
+  if (!DOCUMENT.test(file)) return false;
+  const name = file.slice(0, -'.md'.length);
+  // An import can leave out the ".md".
+  const r = await exec('git', ['grep', '-qE', `${name}(\\.md|['"\`])`, 'HEAD', '--', ':!*.md', ':!.github'], { cwd: dir, timeoutMs: 30_000 });
+  return r.code === 1;
+}
+
 /**
  * Whether a build on top of the base's build output is sure to show everything that changed since `base`.
  * Build tools follow edited code. They can miss the rest: React Native's Android bundle ignores a changed
@@ -127,6 +147,7 @@ export async function onlyCodeChanged(exec: Exec, dir: string, base: string): Pr
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const [status, file] = [fields[i], fields[i + 1]];
     if (SETUP.test(file)) return false;
+    if (await onlyForReaders(exec, dir, file)) continue;
     if (TEST.test(file) && (SCRIPT.test(file) || NATIVE.test(file))) continue;
     if (status === 'M' ? !SCRIPT.test(file) && !NATIVE.test(file) : status !== 'A' || !SCRIPT.test(file)) return false;
   }
@@ -161,6 +182,11 @@ export async function stopServers(exec: Exec, dir: string): Promise<void> {
 
 export async function head(exec: Exec, dir: string): Promise<string> {
   return git(exec, dir, ['rev-parse', 'HEAD']);
+}
+
+/** Whether `commit` is both what is checked out in `dir`, so what was tested and filmed there, and what a push of `branch` publishes. */
+export async function isAt(exec: Exec, dir: string, branch: string, commit: string | undefined): Promise<boolean> {
+  return (await head(exec, dir)) === commit && (await git(exec, dir, ['rev-parse', '--verify', `refs/heads/${branch}`])) === commit;
 }
 
 /** Commits the code changes. */

@@ -67,6 +67,8 @@ export interface HereDeps {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   devices?: DeviceProvider[];
+  /** Aborted on Ctrl-C. */
+  signal?: AbortSignal;
   /** How to run this Gridbuild again: Node and the script. */
   self?: string[];
   authorizedKeys?: string;
@@ -316,7 +318,7 @@ async function build(d: HereDeps, o: { repo: string; config: unknown; dir?: stri
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];
-  const tried = await tryBuilds({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {} });
+  const tried = await tryBuilds({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {}, signal: d.signal });
   return tried.map((t) => ({ ...t, detail: firstLine(t.detail) }));
 }
 

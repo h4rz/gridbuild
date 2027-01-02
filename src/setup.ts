@@ -356,6 +356,8 @@ export interface SetupOptions {
   devices?: DeviceProvider[];
   /** Pass the one `missingAnswers` used, so Gradle is asked once. */
   finder?: AppFinder;
+  /** Aborted on Ctrl-C. */
+  signal?: AbortSignal;
 }
 
 /** False when a trial build was asked for and the app wasn't seen open. */
@@ -488,7 +490,7 @@ export async function setup(o: SetupOptions): Promise<boolean> {
     const question = `\nBuild the app now, to see that it opens? It starts ${toTry.map((d) => `the ${d.name}`).join(' and ')} and can take many minutes.`;
     if (a.tryBuild ?? (!existing && await ask.confirm(question, true))) {
       ask.pause?.();
-      const tried = await tryBuilds({ config, exec, devices: toTry, write });
+      const tried = await tryBuilds({ config, exec, devices: toTry, write, signal: o.signal });
       proven = tried.every((t) => t.result === 'opened');
       if (tried.some((t) => t.result === 'failed')) {
         write(existing

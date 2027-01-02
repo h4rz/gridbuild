@@ -121,7 +121,7 @@ test('runner: films "before" from the base commit, saves each phase, and resumes
   const pr = await runOnce(deps, 'github-3');
   assert.equal(pr?.url, 'https://github.com/example/app/pull/2');
   assert.deepEqual(agent.jobs.slice(jobs).map((j) => j.schema), [PR_SCHEMA], 'no new fix and no new filming on resume, only the pull request text');
-  assert.deepEqual(pushes, ['gridbuild/github-3'], 'pushed once');
+  assert.deepEqual(pushes, ['gridbuild/github-3', 'gridbuild/github-3'], 'pushed again on resume, so git can refuse when GitHub has newer commits');
   assert.equal(JSON.parse(readFileSync(progressFile, 'utf8')).phase, 'pr-opened');
 
   const body = opened[0].body;

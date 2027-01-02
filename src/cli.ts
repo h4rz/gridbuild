@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The `gridbuild` command: init, doctor, once <task>, check <change>, watch, approve <task>, status.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -10,14 +10,15 @@ import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { approve, isWaiting, requestApproval } from './approval.ts';
 import { checkChange, checkErrorJson, checkExitCode, checkJson, findTarget, formatCheck } from './check.ts';
-import { ConfigError, gridbuildHome, loadConfig, type Config } from './config.ts';
+import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig, type Config } from './config.ts';
 import { androidEmulator } from './devices/android.ts';
 import { deviceChecks } from './devices/checks.ts';
-import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
+import { describeDeviceTools, endDeviceDaemons, endOpenDeviceSessions, findDeviceTools } from './devices/tools.ts';
 import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
-import { run, runInTerminal, shutdown } from './exec.ts';
+import { run, runInTerminal, shutdown, startNothingNew } from './exec.ts';
+import { devicesInUse, JobCantStart, shutDown, startJob } from './job.ts';
 import { adoptProjectLessons, fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
@@ -30,6 +31,7 @@ import { runOnce, type RunnerDeps } from './runner.ts';
 import { watch } from './watch.ts';
 import { readFleet, withFleetModels } from './fleet.ts';
 import { answerHelper, answerHere, thisMachine } from './machines/here.ts';
+import { firstBug } from './machines/first-bug.ts';
 import { quietScreen, terminalScreen } from './machines/screen.ts';
 import { addMachines, listMachines, MACHINE_OPTIONS, readMachineAnswers, removeMachine } from './machines/setup.ts';
 import { ANSWER_OPTIONS, defaultAsk, missingAnswers, readAnswers, settleUsageCounts, setup, terminalAsk, type Answers } from './setup.ts';
@@ -46,7 +48,8 @@ Commands:
                  works, and write gridbuild.json (--yes takes every default)
   machines       List the machines in your team
   machines add [address...]  Build your team: find your other machines, check what each can do,
-                 pick the one in charge, the repos and the model, and open your app on each
+                 pick the one in charge, the repos and the model, open your app on each, and
+                 pick a first bug to fix
   machines remove <name>     Take one out
   doctor         Check git, gh, the coding agent (Claude Code or Codex), the iOS Simulator,
                  the Android Emulator, the device tools, and who can merge to the base branch
@@ -85,6 +88,9 @@ Answers for machines add, which with --yes asks nothing:
   --trust <code>           For a machine this one hasn't seen before: the SHA256:... code that
                            \`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\` prints on it
   --try-build, --no-try-build  Build and open this folder's app on each machine, or don't
+  --first-bug <n>          An issue of this folder's repo to fix now, on this machine, or none.
+                           --yes alone never starts one
+  --watch                  Then keep working this repo's issues, like gridbuild watch
 
 Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
   --agent <name>           claude or codex
@@ -145,8 +151,11 @@ export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
   };
 }
 
-/** For `once` and `watch`: checks where PRs go, takes the state folder's lock, and gives it back after. */
-async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
+/**
+ * For `once`, `check` and `watch`: checks where PRs go, takes the state folder's lock, and gives it back after.
+ * `once` and `check` take the machine for the whole run too; `watch` takes it itself, only while it has work.
+ */
+async function work<T>(config: Config, dryRun: boolean, command: string, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
   const { problem, fork } = await checkRepo(run, config.repoDir, config.github.repo);
   if (problem) throw new ConfigError(problem);
   if (fork) config = { ...config, github: { ...config.github, fork } };
@@ -156,6 +165,7 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
   try {
     if (!dryRun && !config.publicRepo) config = await withPublicRepoDefaults(config, run, await resolveRepo(run, config.repoDir, config.github.repo));
     const deps = buildDeps(config, dryRun);
+    deps.startJob = () => startJob({ job: `\`gridbuild ${command}\` in ${config.repoDir}`, config, devices: deps.devices, signal: stop.signal });
     try {
       const moved = await adoptProjectLessons(config.stateDir);
       if (moved) await deps.activity.log('lessons.moved', { count: moved, to: join(gridbuildHome(), 'lessons.md') });
@@ -169,11 +179,12 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
         if (i.state === 'claimed' && i.pid === process.pid) await deps.queue.release(i.task.id);
       }
     }, () => lock.release());
+    for (const device of deps.deviceChecks ?? []) devicesInUse.add(device);
+    const job = command === 'watch' ? undefined : await deps.startJob();
     try {
       return await fn(deps);
     } finally {
-      // Unlike the emulator, a simulator isn't a child process, so `shutdown` doesn't stop it.
-      for (const device of deps.devices) await device.release?.();
+      await job?.release();
     }
   } finally {
     lock.release();
@@ -201,7 +212,7 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
     answers = { ...answers, install: answers.install ?? [] };
   }
   const ask = interactive ? terminalAsk(out) : defaultAsk;
-  const ready = await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out, finder });
+  const ready = await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out, finder, signal: stop.signal });
   settleUsageCounts({ answer: telemetry, write: out });
   out(`\nWhere things stand (gridbuild doctor):\n`);
   const results = await doctor({ repoDir });
@@ -210,9 +221,9 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
 }
 
 /** `gridbuild machines`: list, add and remove, and what the machines say to each other (`here`, `answer`). */
-async function machines(repoDir: string, [action, ...args]: string[], yes: boolean, values: Parameters<typeof readMachineAnswers>[0]): Promise<number> {
+async function machines(repoDir: string, [action, ...args]: string[], yes: boolean, values: Parameters<typeof readMachineAnswers>[0], dryRun: boolean, usage: Usage): Promise<number> {
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !yes;
-  const here = thisMachine({ exec: run });
+  const here = thisMachine({ exec: run, signal: stop.signal });
   const o = { exec: run, terminal: runInTerminal, interactive, here, write: out };
   switch (action) {
     case undefined:
@@ -221,6 +232,10 @@ async function machines(repoDir: string, [action, ...args]: string[], yes: boole
       return 0;
     case 'add': {
       const answers = readMachineAnswers(values);
+      if (dryRun && answers.watch) {
+        err('`gridbuild watch` claims issues on GitHub, so it has no dry run. Leave out --watch or --dry-run. Nothing was changed.');
+        return 2;
+      }
       if (!interactive && (!yes || !args.length)) {
         err(`No one is at the terminal to ask, so \`machines add\` needs:
   <name=address>...: each machine's SSH address, like studio=me@studio.local
@@ -229,13 +244,24 @@ async function machines(repoDir: string, [action, ...args]: string[], yes: boole
     --repos <owner/name,...>    (this folder's)
     --model <name>              (the best one you are signed in to)
     --no-try-build              (builds your app on each machine)
+    --first-bug <n>, --watch    (starts no work)
   --trust <code>: for a machine this one hasn't seen before. It has no default: read the code on that machine itself.
 
 Nothing was changed.`);
         return 2;
       }
       const screen = interactive ? terminalScreen(out) : quietScreen(defaultAsk, out);
-      return (await addMachines({ ...o, screen, machines: args, answers, repoDir })) ? 0 : 1;
+      const ready = await addMachines({ ...o, screen, machines: args, answers, repoDir });
+      const config = existsSync(join(repoDir, CONFIG_FILE)) ? await loadConfig(repoDir) : undefined;
+      const repo = config && await resolveRepo(run, repoDir, config.github.repo);
+      const origin = await resolveRepo(run, repoDir);
+      const code = await firstBug({
+        exec: run, screen, interactive, write: out, firstBug: answers.firstBug, watch: answers.watch,
+        repo: (await readFleet()).repos.some((r) => r.toLowerCase() === repo?.toLowerCase()) ? repo : undefined,
+        watchLabel: !dryRun && origin?.toLowerCase() === repo?.toLowerCase() ? config?.watch.label : undefined,
+        once: (issue) => fixOne(repoDir, dryRun, issue, usage), keepWatching: () => keepWatching(repoDir, dryRun, usage),
+      });
+      return code || (ready ? 0 : 1);
     }
     case 'remove':
       if (args.length !== 1) {
@@ -260,6 +286,32 @@ Nothing was changed.`);
 
 /** The repo's settings for `once`, `check` and `watch`, with the model picked for all machines when it names none. */
 const jobConfig = async (repoDir: string) => withFleetModels(await loadConfig(repoDir), await readFleet());
+
+/** `gridbuild once <task>`. */
+async function fixOne(repoDir: string, dryRun: boolean, task: string, usage: Usage): Promise<number> {
+  return await work(await jobConfig(repoDir), dryRun, `once ${task}`, async (deps) => {
+    usage.provider = deps.config.agent.provider;
+    const pr = await runOnce(deps, task);
+    usage.pr = !!pr;
+    if (stop.signal.aborted) return 130;
+    if (!pr) {
+      err(`\nThe task did not finish. See \`gridbuild status\` and ${join(deps.config.stateDir, 'runs')}.`);
+      return 1;
+    }
+    out(dryRun ? `\nDry run done. PR body, branch and proof: ${join(deps.config.stateDir, 'runs')}` : `\nPull request: ${pr.url}`);
+    return 0;
+  });
+}
+
+/** `gridbuild watch`. */
+async function keepWatching(repoDir: string, dryRun: boolean, usage: Usage, once = false): Promise<number> {
+  return await work(await jobConfig(repoDir), dryRun, 'watch', async (deps) => {
+    usage.provider = deps.config.agent.provider;
+    out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
+    await watch(deps, { once });
+    return stop.signal.aborted ? 130 : 0;
+  });
+}
 
 /** `gridbuild approve <task id>`: applied now, or by the next `gridbuild once` if one is running. */
 async function approveTask(config: Config, id: string): Promise<number> {
@@ -405,7 +457,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
       case 'machines':
         // What another machine sent, not a person: nothing to count.
         if (['here', 'answer'].includes(rest[0])) usage.command = undefined;
-        return await machines(repoDir, rest, !!values.yes, values);
+        return await machines(repoDir, rest, !!values.yes, values, dryRun, usage);
       case 'doctor': {
         if (!values.json) out(`Gridbuild doctor (${repoDir})\n`);
         const results = await doctor({ repoDir });
@@ -425,18 +477,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
           err('Which task? For example: gridbuild once 42');
           return 2;
         }
-        return await work(await jobConfig(repoDir), dryRun, async (deps) => {
-          usage.provider = deps.config.agent.provider;
-          const pr = await runOnce(deps, rest[0]);
-          usage.pr = !!pr;
-          if (stop.signal.aborted) return 130;
-          if (!pr) {
-            err(`\nThe task did not finish. See \`gridbuild status\` and ${join(deps.config.stateDir, 'runs')}.`);
-            return 1;
-          }
-          out(dryRun ? `\nDry run done. PR body, branch and proof: ${join(deps.config.stateDir, 'runs')}` : `\nPull request: ${pr.url}`);
-          return 0;
-        });
+        return await fixOne(repoDir, dryRun, rest[0], usage);
       }
       case 'check': {
         const name = values['test-name']?.trim();
@@ -445,7 +486,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         }
         try {
           // As a dry run: nothing here may reach GitHub.
-          const report = await work(await jobConfig(repoDir), true, async (deps) => {
+          const report = await work(await jobConfig(repoDir), true, `check ${rest[0]}`, async (deps) => {
             usage.provider = deps.config.agent.provider;
             const target = await findTarget(deps.exec, deps.config, rest[0], values['allow-fork']);
             return checkChange(deps, target, { testName: name, testFiles: values['test-file'] });
@@ -458,18 +499,13 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         }
       }
       case 'watch':
-        return await work(await jobConfig(repoDir), dryRun, async (deps) => {
-          usage.provider = deps.config.agent.provider;
-          out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
-          await watch(deps, { once: !!values.once });
-          return stop.signal.aborted ? 130 : 0;
-        });
+        return await keepWatching(repoDir, dryRun, usage, !!values.once);
       default:
         err(`Unknown command "${command}".\n\n${HELP}`);
         return 2;
     }
   } catch (e) {
-    err(e instanceof ConfigError || e instanceof LockError ? e.message : `Error: ${(e as Error).message}`);
+    err(e instanceof ConfigError || e instanceof LockError || e instanceof JobCantStart ? e.message : `Error: ${(e as Error).message}`);
     return 1;
   }
 }
@@ -482,10 +518,18 @@ if (import.meta.main) {
     process.on(signal, async () => {
       if (stopping) return;
       stopping = true;
-      err('\nStopping (this can take up to 10 seconds). A task in progress resumes on the next start.');
+      err('\nStopping (this can take a minute). A task in progress resumes on the next start.');
       stop.abort();
-      try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
+      startNothingNew();
+      const late: typeof run = (cmd, args, o) => run(cmd, args, { ...o, whileStopping: true });
+      try { await endOpenDeviceSessions(late); } catch { /* best effort */ }
+      // An emulator ends with its command, so what was changed on it is put back first. A simulator outlives every
+      // command, and a build or agent-device still running could boot it again, so it goes last. Each step has its own time limit.
+      const [simulators, emulators] = [true, false].map((ios) => [...devicesInUse].filter((x) => (x.platform === 'ios') === ios));
+      await Promise.all(emulators.map(shutDown));
       await shutdown();
+      await endDeviceDaemons(late);
+      await Promise.all(simulators.map(shutDown));
       for (const cleanup of cleanups) {
         try { await cleanup(); } catch (e) { err(`Cleanup failed: ${(e as Error).message}`); }
       }

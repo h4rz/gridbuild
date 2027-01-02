@@ -20,6 +20,8 @@ export const MACHINE_OPTIONS = {
   repos: { type: 'string' },
   model: { type: 'string' },
   trust: { type: 'string', multiple: true },
+  'first-bug': { type: 'string' },
+  watch: { type: 'boolean' },
 } as const;
 
 export interface MachineAnswers {
@@ -29,9 +31,12 @@ export interface MachineAnswers {
   /** Host key codes read on the machines themselves. */
   trust: string[];
   tryBuild?: boolean;
+  /** An issue number, or "none". */
+  firstBug?: string;
+  watch?: boolean;
 }
 
-export function readMachineAnswers(v: { 'in-charge'?: string; repos?: string; model?: string; trust?: string[]; 'try-build'?: boolean; 'no-try-build'?: boolean }): MachineAnswers {
+export function readMachineAnswers(v: { 'first-bug'?: string; watch?: boolean; 'in-charge'?: string; repos?: string; model?: string; trust?: string[]; 'try-build'?: boolean; 'no-try-build'?: boolean }): MachineAnswers {
   if (v['try-build'] && v['no-try-build']) throw new ConfigError('--try-build and --no-try-build: give one of them');
   const repos = v.repos?.split(/[\s,]+/).filter(Boolean);
   const odd = repos?.find((r) => !REPO.test(r));
@@ -41,7 +46,9 @@ export function readMachineAnswers(v: { 'in-charge'?: string; repos?: string; mo
   const trust = v.trust ?? [];
   const wrong = trust.find((t) => !/^SHA256:[A-Za-z0-9+/]{43}$/.test(t));
   if (wrong !== undefined) throw new ConfigError(`--trust takes the code \`ssh-keygen -l\` prints, like SHA256:…, not "${wrong}"`);
-  return { inCharge: v['in-charge'], repos, model, trust, tryBuild: v['try-build'] ? true : v['no-try-build'] ? false : undefined };
+  const firstBug = v['first-bug']?.replace(/^#/, '');
+  if (firstBug !== undefined && !/^([1-9]\d*|none)$/.test(firstBug)) throw new ConfigError(`--first-bug takes an issue number or none, not "${v['first-bug']}"`);
+  return { inCharge: v['in-charge'], repos, model, trust, firstBug, watch: v.watch, tryBuild: v['try-build'] ? true : v['no-try-build'] ? false : undefined };
 }
 
 export interface AddOptions {
@@ -136,7 +143,7 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
     const built = await tryApp(o, team, left);
     showTeam(write, next, team, built);
     if (left.length) write(`\n${bold('Still to do:')}\n${left.map((l) => `  - ${l}`).join('\n')}`);
-    else write(`\n${bold('Ready.')} Give your team a first bug: \`gridbuild once <issue number>\``);
+    else write(`\n${bold('Ready.')}`);
     return !left.length;
   } finally {
     await Promise.all(members.map((m) => m.connection?.close().catch(() => {})));

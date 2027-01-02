@@ -85,6 +85,8 @@ gridbuild machines remove studio       # take one out
 
 It finds your computers on [Tailscale](https://tailscale.com), or takes any SSH address, and uses the SSH you already have. Then it shows what each machine can do: iOS, Android, memory, disk, and whether GitHub, Claude Code and Codex are signed in. You pick the machine in charge, the repos and the model, and it can build and open your app on each machine.
 
+Run it in your app's folder, and at the end it shows up to five open issues that look like bugs and asks which one to fix first, then whether to keep watching. Nothing starts without your yes. In a public repo it marks issues with text from people who can't write to the repo, because the AI reads that text.
+
 - **It makes sure each machine is really yours.** For one your SSH doesn't know yet, you compare a code on both. If a known machine shows another code, it stops.
 - **The key it adds can't open a shell.** Each helper gets its own key to the machine in charge, and that key can only run Gridbuild's own commands.
 - **Over SSH a Mac's Keychain is locked**, so its checks and builds run in the login session there. Someone has to be logged in on that Mac's screen.
@@ -96,6 +98,8 @@ With no one at the terminal, give the addresses and `--yes`. A new machine also 
 gridbuild machines add studio=me@studio.local --in-charge studio --trust SHA256:... --yes
 ```
 
+`--yes` never starts work. Add `--first-bug 42` to fix an issue right after, and `--watch` to keep going.
+
 ## How it works
 
 You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file that describes the task). Gridbuild then:
@@ -106,6 +110,10 @@ You run `gridbuild once 42` for GitHub issue #42 (or point it at a Markdown file
 4. Has the coding agent fix it, following your repo's `CONTRIBUTING.md`, `CLAUDE.md` or `AGENTS.md`, and using the skills your repo ships in `.agents/skills` or `.claude/skills` before its own way of working.
 5. Runs your tests and films the app again after the fix.
 6. Opens a pull request written to your repo's pull request template and contributing rules (or, without a template, with what was wrong, what changed and how it was tested), with before and after videos that play right in the pull request and a Checks table: PASS, FAIL or NOT CHECKED for the tests, each video and each extra device. The pull request is the proof.
+
+The tests and the after videos are always of the exact commit in the pull request. If you add a commit to a task that stopped halfway, Gridbuild tests and films the app again before it publishes anything.
+
+Before it starts, it checks that the machine has room: 2 GB of free memory for each platform it films, and 7 GB of free disk space for one or 12 GB for both. A Mac stays awake until the job is done, unless you close the lid.
 
 The coding agent reads the issue's comments too, so a later decision in the thread counts. If someone already has an open pull request for the issue, Gridbuild stops before doing anything. It never merges. Every step goes in an activity log, with how long each AI run took and what it cost.
 
@@ -266,6 +274,7 @@ Set `"publicRepo": false` to turn off automatic drafts and the cap on open pull 
 `gridbuild watch` keeps going on its own: every few minutes it looks for open issues labelled `gridbuild` and works the oldest one, the same way `gridbuild once` does. Looking costs no AI; the coding agent starts only when there is an issue to work and the machine is free.
 
 - **It waits for you.** While Xcode or Gradle is building, a GitHub Actions or Jenkins job is running, or a process you list in `watch.busy` is, it starts nothing. Its own builds don't count.
+- **One job at a time.** A machine runs one Gridbuild job at once, whatever repo it is for. `watch` waits its turn; `once` and `check` stop and say which job is running.
 - **Several machines, one backlog.** Run `gridbuild watch` on each. A machine claims an issue by creating its branch, `gridbuild/github-<n>`, on GitHub, and only one can create it. The issue gets the `gridbuild-working` label until its pull request is open.
 - **When it stops.** A task that fails gets `gridbuild-failed`; one that needs you (it couldn't reproduce the bug, or hit a limit) gets `gridbuild-blocked`, with a note on the issue. Remove the label and a machine tries again. Issues that already have an open pull request are skipped.
 - **Reviews.** When someone with write access asks for changes on one of its pull requests, it makes them on the same branch, runs the tests, films the app again, pushes, and says on the pull request what changed. After `watch.reviewRounds` rounds (2 by default) it leaves the rest to a person.
