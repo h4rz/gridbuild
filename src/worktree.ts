@@ -2,7 +2,7 @@
 // app's own tools (Metro, Jest, Xcode) never see it. Once a fix has started, Gridbuild never resets
 // or cleans the task worktree before the fix is committed, so an interrupted fix is never thrown away.
 import { existsSync, realpathSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { rename, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { firstLine, type Exec } from './exec.ts';
 
@@ -67,6 +67,31 @@ export async function baseCommit(exec: Exec, repoDir: string, baseBranch: string
     ref = `${remote}/${baseBranch}`;
   }
   return git(exec, repoDir, ['rev-parse', '--verify', `${ref}^{commit}`]);
+}
+
+/**
+ * Moves what an earlier attempt at a task left on this machine out of the way, to start over. Nothing is
+ * deleted: its folder, branch and run folder stay, under the name this returns. Undefined when there was nothing.
+ */
+export async function setAside(exec: Exec, opts: { repoDir: string; stateDir: string; taskId: string }): Promise<string | undefined> {
+  const { repoDir, stateDir, taskId } = opts;
+  const branches = () => exec('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${branchFor('')}`], { cwd: repoDir, timeoutMs: 30_000 });
+  const taken = (await branches()).stdout.split('\n');
+  const at = (kind: string, name: string) => join(stateDir, kind, name);
+  const has = (name: string) => taken.includes(branchFor(name)) || ['worktrees', 'runs'].some((kind) => existsSync(at(kind, name)));
+  if (!has(taskId)) return undefined;
+  let n = 1;
+  while (has(`${taskId}-old-${n}`)) n++;
+  const name = `${taskId}-old-${n}`;
+  if (existsSync(at('worktrees', taskId))) {
+    await rename(at('worktrees', taskId), at('worktrees', name));
+    // Not `git worktree move`, which refuses one with submodules.
+    await git(exec, repoDir, ['worktree', 'repair', at('worktrees', name)]);
+  }
+  await git(exec, repoDir, ['worktree', 'prune']);
+  if (taken.includes(branchFor(taskId))) await git(exec, repoDir, ['branch', '-m', branchFor(taskId), branchFor(name)]);
+  if (existsSync(at('runs', taskId))) await rename(at('runs', taskId), at('runs', name));
+  return name;
 }
 
 /** A throwaway worktree at `commit` with no branch, for building the app from nothing. */
@@ -161,8 +186,14 @@ export async function onlyCodeChanged(exec: Exec, dir: string, base: string): Pr
  */
 export async function stopServers(exec: Exec, dir: string): Promise<void> {
   const listening = (await exec('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-t'], { timeoutMs: 30_000 })).stdout.split('\n').filter((l) => /^\d+$/.test(l));
-  if (!listening.length) return;
-  const folders = await exec('lsof', ['-a', '-p', listening.join(','), '-d', 'cwd', '-Fpcn'], { timeoutMs: 30_000 });
+  if (listening.length) await stopIn(exec, dir, ['-a', '-p', listening.join(',')]);
+}
+
+/** Stops everything that runs in a folder, such as a coding agent that outlived a killed Gridbuild and would go on editing there. */
+export const stopAll = (exec: Exec, dir: string): Promise<void> => stopIn(exec, dir, ['-a', '-u', String(process.getuid!())]);
+
+async function stopIn(exec: Exec, dir: string, which: string[]): Promise<void> {
+  const folders = await exec('lsof', [...which, '-d', 'cwd', '-Fpcn'], { timeoutMs: 30_000 });
   const root = realpathSync(dir);
   const stopped: number[] = [];
   const signal = (id: number, s: NodeJS.Signals | 0) => { try { return process.kill(id, s); } catch { return false; } };
@@ -171,7 +202,7 @@ export async function stopServers(exec: Exec, dir: string): Promise<void> {
   for (const line of folders.stdout.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
     else if (line.startsWith('c')) tool = /^c(adb|emulator|qemu|java)/.test(line);
-    else if (pid > 1 && !tool && (line === `n${root}` || line.startsWith(`n${root}/`))) {
+    else if (pid > 1 && pid !== process.pid && !tool && (line === `n${root}` || line.startsWith(`n${root}/`))) {
       if (signal(pid, 'SIGTERM')) stopped.push(pid);
     }
   }
