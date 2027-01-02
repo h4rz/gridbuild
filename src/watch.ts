@@ -117,6 +117,8 @@ export async function watchStep(d: RunnerDeps, github: GitHub, team?: Team): Pro
 async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>, team?: Team): Promise<string> {
   await hideSavedKeys(d.exec, d.config);
   const look = team && await lookForJob(d, team, github.repo);
+  // Also when this machine takes no work now: nobody should be asked about a job that went elsewhere.
+  if (team) await ownTasks(d, team, github.repo);
   await checkApprovals(d);
   const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) return `waiting: ${capped}`;

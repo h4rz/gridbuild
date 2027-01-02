@@ -166,7 +166,9 @@ test('a plan is no longer there to approve once a person stopped its job or gave
     await laptop.step();
     assert.equal(await state(), 'plan-proposed');
     w.jobs.stop('7');
-    await laptop.step();
+    // Also on a machine that takes no work now.
+    laptop.d.config.watch.busy = ['launchd'];
+    assert.match(await laptop.step(), /^waiting: /);
     assert.equal(await state(), 'failed');
   });
 });
