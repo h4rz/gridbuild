@@ -157,6 +157,20 @@ test('a big plan blocks the job until a person says yes, then the same attempt g
   assert.equal(steps(laptop.agent, PLAN_SCHEMA), 1);
 });
 
+test('a plan is no longer there to approve once a person stopped its job or gave it to another machine', async () => {
+  const w = await team();
+  const laptop = await w.machine('laptop', (job) => (job.schema === PLAN_SCHEMA ? { data: { plan: 'Rewrite it', files: [], estimatedLines: 5000 } } : {}));
+  await w.inCharge(async () => {
+    await laptop.step();
+    const state = async () => (await laptop.d.queue.list())[0].state;
+    await laptop.step();
+    assert.equal(await state(), 'plan-proposed');
+    w.jobs.stop('7');
+    await laptop.step();
+    assert.equal(await state(), 'failed');
+  });
+});
+
 const KEY = 'EXPO_PUBLIC_MAPS_KEY';
 type Helper = Awaited<ReturnType<Awaited<ReturnType<typeof team>>['machine']>>;
 

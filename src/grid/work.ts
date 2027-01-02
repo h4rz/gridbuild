@@ -119,7 +119,7 @@ export async function ownTasks(d: RunnerDeps, t: Team, repo: string): Promise<Ow
     const mine = !!job && job.attempts.at(-1)?.machine === t.me && job.attempts.length === (await savedAttempt(d, id));
     if (mine) own.push({ item, job });
     if (mine && job.needsKey && item.state === 'claimed') await askAgain(d, item, job.needsKey);
-    if (!['claimed', 'queued', 'needs-key'].includes(item.state)) continue;
+    if (!['claimed', 'queued', 'needs-key', 'plan-proposed'].includes(item.state)) continue;
     // Gridbuild stopped here while the job went on without it.
     if (mine && job.state === 'done') await d.queue.done(id, { url: job.pr!, number: prNumber(job.pr!), branch: branchFor(id), worktree: join(d.config.stateDir, 'worktrees', id) });
     else if (!mine || !['working', 'publishing', 'blocked'].includes(job.state)) await giveUp(d, item);
