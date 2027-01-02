@@ -524,14 +524,14 @@ test('keys: work done while a job waits for its key is tested and filmed again, 
   await new Promise((r) => setTimeout(r, 5));
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   await runOnce(t.deps, '42');
-  assert.match((await t.deps.queue.list())[0].error!, /uncommitted changes in .*made no copy and left them alone/);
+  assert.match((await t.deps.queue.list())[0].error!, /uncommitted changes in .*left them as they are/);
   assert.equal(readFileSync(join(worktree, 'draft.ts'), 'utf8'), 'my draft');
   renameSync(join(worktree, 'draft.ts'), join(t.state, 'draft.ts'));
   assert.ok(await runOnce(t.deps, '42'));
   assert.match(t.opened[0].body, /tests.*FAIL/i);
 });
 
-for (const key of ['this app\'s', 'one kept only on another machine']) test(`keys: a file left in a paused job's folder is never copied or thrown away, staged or not (${key})`, async () => {
+for (const key of ['this app\'s', 'one sent only to another machine']) test(`keys: a file left in a paused job's folder is never copied or thrown away, staged or not (${key})`, async () => {
   let asked = false;
   const t = await setup((job, step) => {
     if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
@@ -551,37 +551,9 @@ for (const key of ['this app\'s', 'one kept only on another machine']) test(`key
   else { closeFile(join(worktree, 'other.env')); await requestSkip(t.state, 'github-42'); }
   await runOnce(t.deps, '42');
   const [item] = await t.deps.queue.list();
-  assert.match(item.error!, /made no copy and left them alone/);
+  assert.match(item.error!, /left them as they are/);
   assert.deepEqual([t.pushed, readFileSync(join(worktree, 'other.env'), 'utf8'), await gitIn(worktree, 'show', ':my.env')], [[], `${KEY}=${loose}\n`, `${KEY}=${staged}`]);
   assert.doesNotMatch(allText(join(t.state, 'runs')), /made-up-(staged|loose)/);
-});
-
-test('keys: after a test of the old code was cut short, only that old code is thrown away, never someone\'s edits', async () => {
-  let stop = true;
-  const t = await setup((job, step) => {
-    if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
-    if (step === 'fix' || job.prompt.includes('before the fix') || !stop) return undefined;
-    stop = false;
-    return { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } };
-  });
-  await runOnce(t.deps, '42');
-  await new Promise((r) => setTimeout(r, 5));
-  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
-  const worktree = join(t.state, 'worktrees/github-42');
-  const marker = join(t.state, 'runs/github-42/proof/.regression-in-progress');
-  // As a crash leaves it: the fix taken out again, and the note that says so.
-  await gitIn(worktree, 'rm', '-q', 'b.ts');
-  writeFiles(join(marker, '..'), { '.regression-in-progress': '' });
-  writeFiles(worktree, { 'draft.ts': 'my draft', 'app.ts': 'my staged edit' });
-  await gitIn(worktree, 'add', 'app.ts');
-  await runOnce(t.deps, '42');
-  assert.match((await t.deps.queue.list())[0].error!, /left them alone/);
-  assert.deepEqual([readFileSync(join(worktree, 'draft.ts'), 'utf8'), await gitIn(worktree, 'show', ':app.ts'), t.pushed, existsSync(marker)], ['my draft', 'my staged edit', [], true]);
-
-  renameSync(join(worktree, 'draft.ts'), join(t.state, 'draft.ts'));
-  await gitIn(worktree, 'checkout', '-q', 'HEAD', '--', 'app.ts');
-  assert.ok(await runOnce(t.deps, '42'), (await t.deps.queue.list())[0].error);
-  assert.deepEqual([t.pushed.length, existsSync(join(worktree, 'b.ts')), existsSync(marker)], [1, true, false]);
 });
 
 test('keys: no job or trial build starts while another app\'s key can\'t be read, also when it could be before', async () => {

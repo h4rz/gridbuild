@@ -6,10 +6,9 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, PR_SCHEMA, prPrompt, readPrTemplate, readRepoRules, readRepoSkills, type FixDevice, type FixSummary, type Plan } from './agent/prompt.ts';
-import { keysAreKept } from './agent/fence.ts';
 import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
-import { firstLine, type Exec } from './exec.ts';
+import { atStop, firstLine, type Exec } from './exec.ts';
 import type { Job } from './job.ts';
 import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
 import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer, type BodyInput } from './pr/body.ts';
@@ -25,10 +24,10 @@ import { missingAppSettings } from './doctor.ts';
 import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
-import { cut, hideKeysInState, hidesKeys, redact, writePrivate } from './redact.ts';
+import { cut, hideKeysInState, redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
-import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
+import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, dropChanges, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
 
 export interface RunnerDeps {
   config: Config;
@@ -95,7 +94,7 @@ export interface Progress {
   base: string;
   fix?: string;
   summary?: FixSummary;
-  /** Set while the before video is made in the task's worktree: anything there beyond the base came from that. */
+  /** Set while the before video is made in the task's worktree. Still set later: Gridbuild was killed then, and no build may go on from that one. */
   filmingBefore?: true;
   before?: Filmed;
   plan?: PlanRecord;
@@ -114,39 +113,19 @@ export interface Progress {
 
 class Stopped extends Error {}
 
-/** On a machine with app keys, one could be in any loose file, and a copy is one the AI engineer can read. So none is made there: a person decides. */
-const noCopies = () => keysAreKept() || hidesKeys();
-
-/** Whether all that is uncommitted here is the old code a test was run on, as Gridbuild put it there. */
-async function onlyOldCode(exec: Exec, dir: string, base: string): Promise<boolean> {
-  const same = async (...args: string[]) => (await exec('git', ['--literal-pathspecs', 'diff', '--quiet', ...args], { cwd: dir, timeoutMs: 60_000 })).code === 0;
-  const loose = await git(exec, dir, ['ls-files', '--others', '--exclude-standard']);
-  const staged = (await git(exec, dir, ['diff', '--cached', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean);
-  return !loose && await same() && (!staged.length || await same('--cached', base, '--', ...staged));
-}
-
-/** Keeps a copy of the changes nobody committed in `dir`. True once it is safe to throw them away. */
-async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: string): Promise<boolean> {
-  if (!(await hasChanges(d.exec, dir))) return true;
-  if (noCopies()) return false;
-  // The copy leaves out what git ignores, such as a .env. With the old ignore rules back, those files would be thrown away too.
-  // An `ios` or `android` folder with nothing committed in it is a build's, such as Expo's, and comes with its own .gitignore:
-  // the next build makes it again.
-  const changed = (await git(d.exec, dir, ['status', '--porcelain', '-z', '--untracked-files=all'])).split('\0');
-  for (const f of changed.filter((x) => /(^|[ /])\.gitignore$/.test(x))) {
-    // The outermost one: a committed project can have another such folder inside.
-    const native = /^\?\? ((?:.*?\/)??(?:ios|android))\//.exec(f)?.[1];
-    if (!native || (await git(d.exec, dir, ['ls-tree', 'HEAD', '--', native]))) return false;
+/**
+ * Runs a step that builds, tests, films or edits in `dir`, which has no changes when it starts: so all it finds there
+ * after the step, or after Ctrl-C cut it short, came from the step, and `tidy` may throw it away. On a resume nobody
+ * can tell any more, so there nothing is.
+ */
+async function tidied<T>(d: RunnerDeps, tidy: (exec: Exec) => Promise<void>, step: () => Promise<T>): Promise<T> {
+  // `shutdown` waits for it, once the commands that could still write there are gone.
+  const undo = atStop(() => tidy((cmd, args, o) => d.exec(cmd, args, { ...o, whileStopping: true })));
+  try {
+    return await step();
+  } finally {
+    await undo();
   }
-  const file = join(runDir, `interrupted-${Date.now()}.patch`);
-  const diff = (to: string, ...what: string[]) => ['diff', '--binary', `--output=${to}`, ...what];
-  // Staged work can differ from what is in the files now, so it gets a copy of its own.
-  const staged = (await d.exec('git', ['diff', '--cached', '--quiet'], { cwd: dir, timeoutMs: 60_000 })).code !== 0;
-  for (const args of [...(staged ? [diff(file.replace('.patch', '-staged.patch'), '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(file, 'HEAD')]) {
-    if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
-  }
-  await d.activity.log('worktree.changes-saved', { task: task.id, file });
-  return true;
 }
 
 /** A new fix commit. Everything that was tested, filmed or uploaded shows an older one, so none of it is kept. */
@@ -179,13 +158,7 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   };
   const atBase = async () => (await head(exec, wt.path)) === p.base;
 
-  // The last try was cut short, and a half-made build can't be trusted.
-  if (p.filmingBefore && (await atBase())) {
-    // Changes here are most likely the build's, but someone may have worked here since: only go on with a copy.
-    // Loose files git ignores stay where they are: one could be a .env someone added, which belongs in no copy.
-    if (await copyChanges(d, task, wt.path, runDir)) await dropBuild(exec, wt.path);
-  }
-  if (!(await atBase()) || !(await isPristine(exec, wt.path))) {
+  if (p.filmingBefore || !(await atBase()) || !(await isPristine(exec, wt.path))) {
     const path = join(config.stateDir, 'before', task.id);
     await createDetachedWorktree(exec, { repoDir: config.repoDir, path, commit: p.base });
     try {
@@ -196,7 +169,12 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   }
   p.filmingBefore = true;
   await persist();
-  const before = await film(wt.path).catch(async (err) => {
+  const before = await tidied(d, async (late) => {
+    if (!d.signal?.aborted) return;
+    await dropBuild(late, wt.path);
+    delete p.filmingBefore;
+    await persist();
+  }, () => film(wt.path)).catch(async (err) => {
     // It starts again from here with the key, in another folder: nothing of this build may look like a fix.
     if (err instanceof NeedsKey) { await stopServers(exec, wt.path); await startOver(); delete p.filmingBefore; await persist(); }
     throw err;
@@ -206,9 +184,9 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   // The build is kept only for a fix to build on, and only when it left the checkout as it was.
   if (before.buildFailed || before.lockChanged || notReproduced(before) || !(await atBase()) || (await hasChanges(exec, wt.path))) {
     await startOver();
-    delete p.filmingBefore;
-    await persist();
   }
+  delete p.filmingBefore;
+  await persist();
   return before;
 }
 
@@ -539,7 +517,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         });
         return undefined;
       }
-      await save('filmed-before', { before, filmingBefore: undefined });
+      await save('filmed-before', { before });
     }
 
     if (!finished('planned')) {
@@ -563,13 +541,17 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       return undefined;
     }
 
+    /** Nobody can tell who made these changes, so they wait for a person. */
+    const leftAlone = async (what: string): Promise<undefined> => {
+      const reason = `${what} Gridbuild left them as they are. Look at them, commit or discard them, then run \`gridbuild once ${task.id}\` again.`;
+      await d.queue.needsAttention(task.id, reason);
+      await activity.log('task.needs-attention', { task: task.id, reason });
+    };
+
     if (!finished('fixed')) {
       // Never reset or clean a worktree with work in it: an interrupted fix waits for a person.
       if (await hasChanges(exec, wt.path)) {
-        const reason = `An earlier fix was interrupted and left uncommitted changes in ${wt.path}. Gridbuild left them as they are. Look at them, commit or discard them, then run \`gridbuild once ${task.id}\` again.`;
-        await d.queue.needsAttention(task.id, reason);
-        await activity.log('task.needs-attention', { task: task.id, reason });
-        return undefined;
+        return await leftAlone(`An earlier fix was interrupted and left uncommitted changes in ${wt.path}.`);
       }
       let summary: FixSummary | undefined;
       if ((await head(exec, wt.path)) !== p.base) {
@@ -606,7 +588,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         summary = asFixSummary(result.data, result.text);
       }
       // The fix is committed, so only leftovers go.
-      await discardChanges(exec, wt.path);
+      await dropChanges(exec, wt.path);
       const fix = await head(exec, wt.path);
       // Kept even when a limit or Ctrl-C stops the task right here: a resume finds the commit, not the summary.
       summary ??= p.fix === fix ? p.summary : undefined;
@@ -619,13 +601,9 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
         throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
       }
-      // It throws away what is uncommitted. With someone's own edits in there too, the next step leaves it all to a person.
-      if (!noCopies() || await onlyOldCode(exec, wt.path, p.base)) await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
-      // Left by a try that was cut short, or by someone: only committed work is tested and filmed.
-      if (!(await copyChanges(d, task, wt.path, runDir))) {
-        throw new Error(`${noCopies() ? `There are uncommitted changes in ${wt.path}. This machine keeps app keys and one could be in there, so Gridbuild made no copy and left them alone. If it was stopped while testing the old code, part of them is that old code: discard it, don't commit it.` : `Couldn't keep a full copy of the uncommitted changes in ${wt.path} (one that changes a .gitignore is left alone, so no file it hides gets lost).`} Commit or discard them, then run \`gridbuild once ${task.id}\` again.`);
-      }
-      await discardChanges(exec, wt.path);
+      // Only committed work is tested and filmed. Each step tidies up after itself, so these are someone's, or Gridbuild was killed.
+      if (await hasChanges(exec, wt.path)) return await leftAlone(`There are uncommitted changes in ${wt.path}: someone's, or from a build or test that was cut off.`);
+      await restoreRegression(exec, { worktree: wt.path, outDir: proofDir, fix: p.fix });
       const now = await head(exec, wt.path);
       if (now !== p.fix) {
         newFix(p, now);
@@ -642,7 +620,17 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await persist();
       throw new Error(`${wt.branch} is not at the commit that was tested and filmed (${p.fix?.slice(0, 12)}), so it was not published. Run \`gridbuild once ${task.id}\` again to test and film it again.`);
     };
+    const tidy = async (late: Exec) => {
+      await dropChanges(late, wt.path);
+      // The named test may have been on the old code. Ends here too, so a resume has nothing to put back.
+      if ((await head(late, wt.path)) === p.fix) await restoreRegression(late, { worktree: wt.path, outDir: proofDir, fix: p.fix });
+    };
     const test = async () => {
+      const { tests, regression } = await tidied(d, tidy, runAllTests);
+      await atFix();
+      await save('tested', { tests, regression });
+    };
+    const runAllTests = async () => {
       if (config.test) await installPackages(d, { task: task.id, dir: wt.path });
       const tests = await runTests(d, { worktree: wt.path, outDir: proofDir });
       if (tests) await activity.log('tests.finished', { task: task.id, passed: tests.passed, code: tests.code });
@@ -651,20 +639,19 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         outDir: proofDir, timeoutMs: stepMs(),
       });
       await activity.log('regression.finished', { task: task.id, state: regression.state, reason: regression.reason });
-      await atFix();
-      await save('tested', { tests, regression });
+      return { tests, regression };
     };
     const filmAfter = async () => {
       let clean = false;
-      const after = await filmFix(d, {
-        task, worktree: wt.path, base: p.base,
+      const after = await tidied(d, tidy, () => filmFix(d, {
+        task, worktree: wt.path, base: p.base, clean: p.filmingBefore,
         keep: () => !!d.deviceChecks?.length && !budget.hit() && !timeHit(),
         // Once per task: if a clean build didn't show the first fix either, the old build wasn't the reason.
         doubt: (f: Filmed) => !p.retries && !budget.hit() && !timeHit() && fixNotSeen(f),
       }, (worktree) => {
         clean = worktree !== wt.path;
         return recordPhase(d, { task, worktree, outDir: proofDir, phase: 'after' });
-      });
+      }));
       await atFix();
       await save('filmed-after', { after, cleanBuild: clean || undefined });
     };
@@ -685,17 +672,16 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         plan: p.plan?.plan, retry: seen.join('\n'), devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
       });
       await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
-      const result = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, `fix-again-${p.retries}`));
+      const result = await tidied(d, tidy, async () => {
+        const r = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, `fix-again-${p.retries}`));
+        await refuseKeys();
+        await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), r.text || r.error || '');
+        await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, r));
+        if (d.signal?.aborted) throw new Stopped();
+        return r.ok && (await commitCode(exec, wt.path, `${prTitle(task)}: make the fix work on the device\n\n${taskTrailer(task.id, d.config.pr.attribution)}`)) ? r : undefined;
+      });
       await refuseKeys();
-      await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), result.text || result.error || '');
-      await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, result));
-      if (d.signal?.aborted) throw new Stopped();
-      if (!result.ok || !(await commitCode(exec, wt.path, `${prTitle(task)}: make the fix work on the device\n\n${taskTrailer(task.id, d.config.pr.attribution)}`))) {
-        await discardChanges(exec, wt.path);
-        break;
-      }
-      await refuseKeys();
-      await discardChanges(exec, wt.path);
+      if (!result) break;
       // Saved right away: a stop during the tests must not leave the first try's proof with this commit.
       newFix(p, await head(exec, wt.path), asFixSummary(result.data, result.text));
       await persist();
@@ -707,7 +693,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     if (!finished('checked-devices')) {
       const devices = d.deviceChecks ?? [];
       const check = (worktree: string) => checkDevices(d, { task, worktree, outDir: proofDir, devices });
-      const deviceChecks = devices.length ? await filmFix(d, { task, worktree: wt.path, base: p.base, clean: p.cleanBuild, reuse: true }, check) : [];
+      const deviceChecks = devices.length ? await tidied(d, tidy, () => filmFix(d, { task, worktree: wt.path, base: p.base, clean: p.cleanBuild, reuse: true }, check)) : [];
       await atFix();
       await save('checked-devices', { deviceChecks });
     }

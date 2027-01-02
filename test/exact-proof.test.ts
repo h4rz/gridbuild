@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
@@ -100,20 +100,54 @@ test('exact proof: a second try stopped right after its commit is tested and fil
   assert.doesNotMatch(t.opened[0].body, /still wrong/);
 });
 
-test('exact proof: changes nobody committed are never filmed or tested as the fix, and a copy is kept', async () => {
+test('exact proof: on a resume, changes nobody committed are left alone, whatever git ignores, until a person deals with them', async () => {
   const t = await setup({ pushFails: true });
   assert.equal(await t.once(), undefined);
-  writeFiles(t.wt, { 'app.js': 'Staged, then changed\n' });
-  await gitIn(t.wt, 'add', 'app.js');
-  writeFiles(t.wt, { 'app.js': 'Half an idea\n' });
+  for (const files of [
+    { 'app.js': 'Half an idea\n' },
+    { '.gitignore': '.env\n', '.env': 'KEY=1\n' },
+    { 'local/.gitignore': '.env\n', 'local/.env': 'KEY=2\n' },
+    { 'ios/fastlane/ios/.gitignore': '*.p8\n', 'ios/fastlane/ios/key.p8': 'KEY=3\n' },
+  ] as Record<string, string>[]) {
+    writeFiles(t.wt, files);
+    assert.equal(await t.once(), undefined);
+    assert.equal((await t.item()).state, 'needs-attention');
+    assert.match((await t.item()).error ?? '', /uncommitted changes .*Gridbuild left them as they are/);
+    for (const [file, text] of Object.entries(files)) assert.equal(readFileSync(join(t.wt, file), 'utf8'), text);
+    await gitIn(t.wt, 'checkout', '-q', '.');
+    for (const file of Object.keys(files)) if (file !== 'app.js') rmSync(join(t.wt, file.split('/')[0]), { recursive: true, force: true });
+  }
   assert.ok(await t.once(), (await t.item()).error);
-  assert.deepEqual(t.filmed, ['Hello 1']);
-  assert.deepEqual(t.pushed, ['Hello 1']);
-  const run = join(t.state, 'runs', task.id);
-  const copy = (end: RegExp) => readFileSync(join(run, readdirSync(run).find((f) => end.test(f))!), 'utf8');
-  assert.match(copy(/^interrupted-\d+\.patch$/), /\+Half an idea/);
-  assert.match(copy(/^interrupted-\d+-staged\.patch$/), /\+Staged, then changed/);
-  assert.equal(readFileSync(join(t.wt, 'app.js'), 'utf8'), 'Hello 1\n');
+  assert.deepEqual([t.filmed, t.pushed], [['Hello 1'], ['Hello 1']]);
+});
+
+for (const where of ['tests', 'after video', 'second try'] as const) test(`exact proof: Ctrl-C during the ${where} tidies up after that step, so the resume goes on by itself`, async () => {
+  const stop = new AbortController();
+  // Like a generated native project: its own .gitignore hides files, and it holds a git repo.
+  const mess = (cwd: string) => {
+    writeFiles(cwd, { 'app.js': 'changed\n', 'gen/.gitignore': 'out/\n', 'gen/out/.gitignore': 'x\n', 'gen/out/x': '', 'gen/dep/d': '' });
+    execFileSync('git', ['init', '-q', join(cwd, 'gen/dep')]);
+    stop.abort();
+  };
+  const t = await setup({
+    after: (n, job) => {
+      if (where === 'after video' && n === 1) mess(job.cwd);
+      return where === 'second try' && n <= 2 ? { shown: false, reproduced: true, reason: 'still wrong' } : { shown: true };
+    },
+    fix: (n, job) => { if (where === 'second try' && n === 2) mess(job.cwd); },
+  });
+  const real = t.deps.exec;
+  const exec: RunnerDeps['exec'] = async (cmd, args, opts) => {
+    if (where === 'tests' && cmd === '/bin/sh' && args[1]?.startsWith('cat app.js') && !stop.signal.aborted) mess(t.wt);
+    return stop.signal.aborted && !opts?.whileStopping ? { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false } : real(cmd, args, opts);
+  };
+  assert.equal(await t.once({ exec, signal: stop.signal }), undefined);
+  assert.ok(stop.signal.aborted);
+  assert.equal(await gitIn(t.wt, 'status', '--porcelain', '--ignored'), '');
+  assert.equal(await gitIn(t.wt, 'show', 'HEAD:app.js'), 'Hello 1');
+  await t.deps.queue.release(task.id);
+  assert.ok(await t.once(), (await t.item()).error);
+  assert.equal(t.pushed.length, 1);
 });
 
 test('exact proof: a commit that appears after the tests and videos is never pushed with them', async () => {
@@ -192,43 +226,6 @@ test('exact proof: a commit someone pushes while the videos upload does not get 
   theirs = false;
   assert.ok(await t.once({ host }), (await t.item()).error);
   assert.equal(t.opened.length, 1);
-});
-
-test('exact proof: a file hidden by a .gitignore change nobody committed is never thrown away', async () => {
-  const t = await setup({ pushFails: true });
-  assert.equal(await t.once(), undefined);
-  writeFiles(t.wt, { '.gitignore': '.env\n', '.env': 'KEY=1\n' });
-  assert.equal(await t.once(), undefined);
-  assert.match((await t.item()).error ?? '', /changes a \.gitignore is left alone/);
-  assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'KEY=1\n');
-  assert.equal(readFileSync(join(t.wt, '.gitignore'), 'utf8'), '.env\n');
-  // The same inside a new folder.
-  rmSync(join(t.wt, '.gitignore'));
-  rmSync(join(t.wt, '.env'));
-  writeFiles(t.wt, { 'local/.gitignore': '.env\n', 'local/.env': 'KEY=2\n' });
-  assert.equal(await t.once(), undefined);
-  assert.equal(readFileSync(join(t.wt, 'local/.env'), 'utf8'), 'KEY=2\n');
-  rmSync(join(t.wt, 'local'), { recursive: true });
-  // And inside a native project that is committed.
-  writeFiles(t.wt, { 'ios/App.swift': '// app\n' });
-  await gitIn(t.wt, 'add', 'ios');
-  await gitIn(t.wt, 'commit', '-qm', 'Native project');
-  writeFiles(t.wt, { 'ios/keys/.gitignore': '*.p8\n', 'ios/keys/key.p8': 'KEY=3\n' });
-  assert.equal(await t.once(), undefined);
-  assert.equal(readFileSync(join(t.wt, 'ios/keys/key.p8'), 'utf8'), 'KEY=3\n');
-  rmSync(join(t.wt, 'ios/keys'), { recursive: true });
-  writeFiles(t.wt, { 'ios/fastlane/ios/.gitignore': '*.p8\n', 'ios/fastlane/ios/key.p8': 'KEY=4\n' });
-  assert.equal(await t.once(), undefined);
-  assert.equal(readFileSync(join(t.wt, 'ios/fastlane/ios/key.p8'), 'utf8'), 'KEY=4\n');
-  rmSync(join(t.wt, 'ios/fastlane'), { recursive: true });
-  // Once it is committed, the task goes on.
-  writeFiles(t.wt, { '.gitignore': '.env\n', '.env': 'KEY=1\n' });
-  await gitIn(t.wt, 'add', '.gitignore');
-  await gitIn(t.wt, 'commit', '-qm', 'Ignore .env');
-  // A native project that a build cut short left behind doesn't stop it.
-  writeFiles(t.wt, { 'apps/shop/android/.gitignore': 'build/\n', 'apps/shop/android/build/out.txt': 'x' });
-  assert.ok(await t.once(), (await t.item()).error);
-  assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'KEY=1\n');
 });
 
 test('exact proof: a resume with no new commits redoes nothing', async () => {
