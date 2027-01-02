@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentEnv } from '../config.ts';
 import { CUT, firstLine, run, type Exec } from '../exec.ts';
+import { codexCost } from '../models.ts';
 import type { Agent, AgentResult } from '../types.ts';
 import { lastJsonBlock } from './claude.ts';
 
@@ -30,6 +31,8 @@ export interface CodexOutput {
   completed: boolean;
   error?: string;
   inputTokens: number;
+  /** Part of `inputTokens`. */
+  cachedTokens: number;
   outputTokens: number;
   /** Any JSON line seen at all. */
   events: number;
@@ -37,7 +40,7 @@ export interface CodexOutput {
 
 /** Reads `codex exec --json` output: one event per line. */
 export function parseCodexOutput(stdout: string): CodexOutput {
-  const out: CodexOutput = { text: '', completed: false, inputTokens: 0, outputTokens: 0, events: 0 };
+  const out: CodexOutput = { text: '', completed: false, inputTokens: 0, cachedTokens: 0, outputTokens: 0, events: 0 };
   for (const line of stdout.split('\n')) {
     // The final message may be in the part left out, so an earlier one can't stand in for it.
     if (line === CUT) out.text = '';
@@ -48,8 +51,8 @@ export function parseCodexOutput(stdout: string): CodexOutput {
     if (e.type === 'item.completed' && e.item?.type === 'agent_message' && typeof e.item.text === 'string') out.text = e.item.text;
     else if (e.type === 'turn.completed') {
       out.completed = true;
-      // `cached_input_tokens` is part of `input_tokens`.
       out.inputTokens += typeof e.usage?.input_tokens === 'number' ? e.usage.input_tokens : 0;
+      out.cachedTokens += typeof e.usage?.cached_input_tokens === 'number' ? e.usage.cached_input_tokens : 0;
       out.outputTokens += typeof e.usage?.output_tokens === 'number' ? e.usage.output_tokens : 0;
     } else if (e.type === 'turn.failed') out.error = e.error?.message ?? 'the turn failed';
     else if (e.type === 'error' && typeof e.message === 'string') out.error = e.message;
@@ -108,13 +111,14 @@ export function codexAgent(opts: CodexOptions, exec: Exec = run): Agent {
         // `codex exec` reads an API key from CODEX_API_KEY.
         if (!env.CODEX_API_KEY && env.OPENAI_API_KEY) env.CODEX_API_KEY = env.OPENAI_API_KEY;
         const began = Date.now();
-        const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true });
+        const r = await exec(opts.command, args, { cwd: job.cwd, input: job.prompt, timeoutMs: job.timeoutMs, env, cleanEnv: true, signal: job.signal });
         const durationMs = Date.now() - began;
         const out = parseCodexOutput(r.stdout);
         if (!out.events) {
           const why = r.timedOut ? `timed out after ${Math.round(job.timeoutMs / 1000)}s` : firstLine(r.stderr || r.stdout) || `exit code ${r.code}`;
           return { ok: false, text: '', durationMs, error: `Codex gave no result: ${why}` };
         }
+        const costUsd = codexCost(model, out);
         const failed = r.code !== 0 || !out.completed || !!out.error;
         const why = out.error ?? (r.timedOut ? 'timed out' : !out.completed ? 'the turn did not finish' : `exit code ${r.code}`);
         return {
@@ -122,8 +126,8 @@ export function codexAgent(opts: CodexOptions, exec: Exec = run): Agent {
           text: out.text,
           data: out.text ? parseAnswer(out.text) : undefined,
           durationMs,
-          // Codex reports tokens, not dollars.
-          models: [{ model: model ?? 'default', inputTokens: out.inputTokens, outputTokens: out.outputTokens }],
+          costUsd,
+          models: [{ model: model ?? 'default', costUsd, inputTokens: out.inputTokens, outputTokens: out.outputTokens }],
           error: failed ? `Codex stopped: ${firstLine(why)}${r.timedOut && out.error ? ' (timed out)' : ''}` : undefined,
         };
       } finally {

@@ -12,6 +12,25 @@ export interface Model {
   note?: string;
 }
 
+/** OpenAI's prices in US dollars per million tokens: input, cached input, output. From https://developers.openai.com/api/docs/pricing */
+const PRICES: Record<string, [number, number, number]> = {
+  'gpt-6.3-astra': [8, 0.4, 40],
+  'gpt-6.2-astra': [8, 0.4, 40],
+  'gpt-6.2-sol': [2, 0.1, 10],
+  'gpt-6.1-sol': [2, 0.1, 10],
+  'gpt-6.1-terra': [1, 0.05, 5],
+  'gpt-6-luna': [0.1, 0.01, 0.5],
+};
+
+/**
+ * About what a Codex run cost, since Codex reports only tokens. On a ChatGPT plan it's what the API would have
+ * charged, as Claude Code reports too. Undefined for a model with no price here.
+ */
+export function codexCost(model: string | undefined, t: { inputTokens: number; cachedTokens: number; outputTokens: number }): number | undefined {
+  const price = model && Object.hasOwn(PRICES, model) ? PRICES[model] : undefined;
+  return price && ((t.inputTokens - t.cachedTokens) * price[0] + t.cachedTokens * price[1] + t.outputTokens * price[2]) / 1e6;
+}
+
 export const MODELS: Model[] = [
   { agent: 'claude', model: 'opus', name: 'Claude Opus' },
   { agent: 'claude', model: 'sonnet', name: 'Claude Sonnet', note: 'costs less' },

@@ -60,9 +60,16 @@ test('codex: runs codex exec --json with the prompt on stdin, a strict output sc
   assert.ok(!call.args.includes('forced_login_method="api"'));
   assert.equal(r.ok, true);
   assert.deepEqual(r.data, FIX);
-  assert.equal(r.costUsd, undefined, 'Codex reports tokens, not dollars');
-  assert.deepEqual(r.models, [{ model: 'gpt-big', inputTokens: 12000, outputTokens: 900 }]);
+  assert.equal(r.costUsd, undefined, 'a model with no known price is never guessed');
+  assert.deepEqual(r.models, [{ model: 'gpt-big', costUsd: undefined, inputTokens: 12000, outputTokens: 900 }]);
   assert.equal(typeof r.durationMs, 'number');
+});
+
+test('codex: its cost comes from the tokens it reports, cached ones at their own price', async () => {
+  const r = await codexAgent({ command: 'codex', args: [], model: 'gpt-6.3-astra' }, fakeExec(() => ({ stdout: CODEX_OK }))).run({ prompt: 'p', cwd: '/', timeoutMs: 1 });
+  // 4,000 new tokens at $8, 8,000 cached at $0.40 and 900 out at $40, per million.
+  assert.equal(r.costUsd?.toFixed(4), '0.0712');
+  assert.equal(r.models?.[0].costUsd, r.costUsd);
 });
 
 test('codex: reports failed turns, timeouts and a missing CLI, and companyAccountOnly never uses a ChatGPT login', async () => {
