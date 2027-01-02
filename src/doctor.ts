@@ -108,6 +108,8 @@ export async function missingAppSettings(exec: Exec, repoDir: string, config: Pi
     return new Set(r.stdout.match(/EXPO_PUBLIC_\w+/g) ?? []);
   };
   const read = await names('process\\.env\\.EXPO_PUBLIC_[A-Za-z0-9_]+', ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', ':!*.test.*', ':!*.spec.*']);
+  // Expo's own config runs in Node, so it may read them in any way, such as `const { EXPO_PUBLIC_KEY } = process.env`.
+  for (const n of await names('EXPO_PUBLIC_[A-Za-z0-9_]+', ['js', 'ts', 'mjs', 'cjs'].map((x) => `:(glob)**/app.config.${x}`))) read.add(n);
   if (!read.size) return [];
   const committed = await names('^[[:space:]]*(export[[:space:]]+)?EXPO_PUBLIC_[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*["\']?[^[:space:]"\'#]', [':(glob)**/.env', ':(glob)**/.env.production']);
   const runs = [config.proof.ios?.run, config.proof.android?.run].filter((c) => c !== undefined);
