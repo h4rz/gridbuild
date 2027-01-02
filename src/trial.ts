@@ -9,6 +9,7 @@ import { missingAppSettings } from './doctor.ts';
 import { firstLine, usefulEnd, type Exec } from './exec.ts';
 import { opensAndroidApp } from './find-app.ts';
 import { checkRepo } from './github.ts';
+import { startJob, type Job } from './job.ts';
 import { installPackages } from './packages.ts';
 import { BuildFailed, buildAndOpen } from './proof/proof.ts';
 import { dropKeyed, hasKeys, keyedCheckout, keyItNames } from './proof/keyed.ts';
@@ -50,8 +51,10 @@ export async function tryBuilds(o: {
   config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void;
   /** The app's keys. It is then built where the AI engineer can't look. */
   keys?: JobKeys;
-  /** The caller has the state folder's lock. */
+  /** The caller has the state folder's lock, and this machine for its job. */
   locked?: boolean;
+  /** Aborted on Ctrl-C. */
+  signal?: AbortSignal;
 }): Promise<Tried[]> {
   const { config, write } = o;
   const exec = withoutHooks(o.exec);
@@ -64,7 +67,9 @@ export async function tryBuilds(o: {
   let worktree = join(config.stateDir, 'worktrees', TASK);
   let lock: { release(): void } | undefined;
   try { if (!o.locked) lock = lockStateDir(config.stateDir); } catch (err) { return none((err as Error).message); }
+  let job: Job | undefined;
   try {
+    try { if (!o.locked) job = await startJob({ job: `a trial build in ${config.repoDir}`, config, devices, signal: o.signal, exec: o.exec }); } catch (err) { return none((err as Error).message); }
     await mkdir(outDir, { recursive: true });
     try {
       const { problem, fork } = await checkRepo(exec, config.repoDir, config.github.repo);
@@ -77,6 +82,7 @@ export async function tryBuilds(o: {
     }
     const tried: Tried[] = [];
     for (const device of devices) {
+      if (o.signal?.aborted) break;
       write(`\nBuilding for ${device.name}. This can take many minutes.`);
       const t = await tryOne(device);
       write(t.result === 'opened' ? `${device.name}: works. ${t.detail}` : `${device.name}: ${t.result === 'failed' ? 'the build does not work yet' : 'not tried'}. ${t.detail}`);
@@ -86,6 +92,7 @@ export async function tryBuilds(o: {
     return tried;
   } finally {
     await (hasKeys(o) ? dropKeyed({ config, exec }, TASK) : removeDetachedWorktree(exec, config.repoDir, worktree)).catch((err: Error) => write(`Could not remove ${worktree}: ${err.message}`));
+    await job?.release();
     lock?.release();
   }
 
@@ -114,7 +121,7 @@ export async function tryBuilds(o: {
       const key = keyItNames(o.keys, output).key;
       return { platform, result: 'failed', ...(key ? { needs: { name: key.name, wrong: key.wrong } } : {}), detail: redact([`${e.message[0].toUpperCase()}${e.message.slice(1)}`.replace(`build-${platform}.log`, log), noPackages && `Before that, ${noPackages}`, usefulEnd(output), hint, `Command: ${run}`].filter(Boolean).join('\n')) };
     } finally {
-      await device.release?.();
+      await device.release?.().catch((err: Error) => write(`Couldn't shut down ${device.name}, so it may still be running: ${err.message}`));
     }
   }
 
@@ -143,7 +150,7 @@ const TRY_AGAIN_MS = 6 * 3600_000;
  * Returns why it isn't ready; undefined when it is, or when the app has no keys here. `skipped`: for a job told to go
  * on without these, it is also ready when one of them is all that keeps the app from building.
  */
-export async function makeReady(o: { config: Config; exec: Exec; devices: DeviceProvider[]; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean; skipped?: string[] }): Promise<string | undefined> {
+export async function makeReady(o: { config: Config; exec: Exec; devices: DeviceProvider[]; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean; skipped?: string[]; signal?: AbortSignal; start?: () => Promise<void> }): Promise<string | undefined> {
   const repo = await keysRepo(o.exec, o.config.repoDir);
   // A person said to go on without a key: the job shows what it can, and the pull request what it couldn't.
   if (!repo || isReady(repo) || o.skipped?.length) return undefined;
@@ -167,18 +174,21 @@ export async function readyKeys(d: Parameters<typeof makeReady>[0], get: () => P
   }
 }
 
-/** The same, telling how each device went. */
-export async function openWithKeys(o: { config: Config; exec: Exec; devices: DeviceProvider[]; repo: string; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean }): Promise<{ why?: string; tried?: Tried[] }> {
+/** The same, telling how each device went. `start` takes this machine, only when there is something to build. */
+export async function openWithKeys(o: { config: Config; exec: Exec; devices: DeviceProvider[]; repo: string; activity?: Activity; write?: (line: string) => void; locked?: boolean; now?: boolean; signal?: AbortSignal; start?: () => Promise<void> }): Promise<{ why?: string; tried?: Tried[] }> {
   const { repo } = o;
   const last = readiness(repo);
   if (last.state === 'trying') return { why: `another Gridbuild is opening ${repo} with its keys` };
   if (last.state === 'failed' && !o.now && Date.now() - Date.parse(last.at) < TRY_AGAIN_MS) return { why: `${repo} didn't open here with its keys: ${last.why}` };
+  await o.start?.();
   const withKeys = keyTimes(repo);
   try {
     const values = await readKeys(o.exec, repo);
     await startedTrying(repo);
     await o.activity?.log('app.opening', { repo, note: 'once with its keys, before its first job. This can take minutes' });
     const all = await tryBuilds({ ...o, write: o.write ?? (() => {}), keys: { repo, repoDir: o.config.repoDir, values, names: await missingFromJobs(o.exec, o.config), skipped: [] } });
+    // A build cut short says nothing about the keys.
+    if (o.signal?.aborted) throw new Error('it was stopped');
     const failed = all.find((t) => t.result === 'failed');
     if (failed) {
       const why = firstLine(failed.detail);

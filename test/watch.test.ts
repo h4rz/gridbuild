@@ -13,6 +13,7 @@ import { fileLessons } from '../src/lessons.ts';
 import type { PrHost } from '../src/pr/host.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
+import { JobCantStart } from '../src/job.ts';
 import type { Source, Task } from '../src/types.ts';
 import { BLOCKED, connect, FAILED, watch, watchStep, WORKING } from '../src/watch.ts';
 import { keepKeys } from '../src/app-keys.ts';
@@ -517,4 +518,54 @@ test('watch: a job of another project, settled on its page, is seen to between i
   });
   assert.equal(asked.length, 2, 'one alert, and its link');
   assert.deepEqual(seen, [otherDir]);
+});
+
+test('watch: while another project has the machine it waits without claiming anything, and holds the machine only while it works', async () => {
+  const gh = fakeGitHub({ issues });
+  const t = await setup(gh);
+  let taken = 0;
+  let given = 0;
+  t.deps.startJob = async () => { throw new JobCantStart('This machine is already running a Gridbuild job: x'); };
+  assert.equal(await watchStep(t.deps, t.github), 'waiting: This machine is already running a Gridbuild job: x');
+  assert.deepEqual([gh.claimed, gh.labels, await t.deps.queue.list()], [[], [], []]);
+
+  t.deps.startJob = async () => { taken++; return { release: async () => { given++; } }; };
+  assert.match(await watchStep(t.deps, t.github), /^worked github-/);
+  assert.equal(gh.claimed.length, 1);
+  assert.deepEqual([taken, given], [1, 1]);
+
+  const idle = await setup(fakeGitHub());
+  idle.deps.startJob = t.deps.startJob;
+  assert.equal(await watchStep(idle.deps, idle.github), 'idle');
+  assert.deepEqual([taken, given], [1, 1], 'looking for work takes nothing');
+});
+
+test('watch: a commit that appears while the review changes are tested is not pushed with their proof', async () => {
+  const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
+  const { deps, host, github } = await setup(fakeGitHub(gh));
+  await watchStep(deps, github);
+  gh.prs = [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }];
+  deps.config.test = 'git commit -q --allow-empty -m "Sneaked in"';
+  assert.equal(await watchStep(deps, github), 'reviewed github-2, but stopped');
+  assert.equal(host.pushed.length, 1);
+});
+
+test('watch: a pull request from a fork with the same branch name is not ours to update', async () => {
+  const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
+  const { deps, host, github } = await setup(fakeGitHub(gh));
+  await watchStep(deps, github);
+  gh.prs = [{ number: 12, url: 'https://github.com/example/app/pull/12', headRefName: 'gridbuild/github-2', isCrossRepository: true, reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }];
+  await watchStep(deps, github);
+  assert.equal(host.pushed.length, 1);
+});
+
+test('watch: when someone pushes while the videos upload, the update is not said to be about their commit', async () => {
+  const gh: { issues: Issue[]; writers: string[]; prs: unknown[] } = { issues: [issues[2]], writers: ['maya'], prs: [] };
+  const fake = fakeGitHub(gh);
+  const { deps, host, github } = await setup(fake);
+  await watchStep(deps, github);
+  gh.prs = [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }];
+  host.head = async () => 'someone-elses-commit';
+  assert.equal(await watchStep(deps, github), 'reviewed github-2, but stopped');
+  assert.ok(!fake.exec.calls.some((c) => c.args.some((a) => a.includes('Updated after the review'))));
 });

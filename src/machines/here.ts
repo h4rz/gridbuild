@@ -77,6 +77,8 @@ export interface HereDeps {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   devices?: DeviceProvider[];
+  /** Aborted on Ctrl-C. */
+  signal?: AbortSignal;
   /** How to run this Gridbuild again: Node and the script. */
   self?: string[];
   authorizedKeys?: string;
@@ -360,7 +362,7 @@ async function build(d: HereDeps, o: App): Promise<Tried[]> {
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];
-  const options = { config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {} };
+  const options = { config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {}, signal: d.signal };
   const repo = await keysRepo(d.exec, config.repoDir);
   let tried: Tried[];
   if (repo && savedKeys(repo).length) {

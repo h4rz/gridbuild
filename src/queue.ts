@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { hideKeysInState } from './redact.ts';
 import type { KeyNeeded, PullRequest, Queue, QueueItem, Task } from './types.ts';
 
-function alive(pid: number | undefined): boolean {
+export function alive(pid: number | undefined): boolean {
   if (!pid) return false;
   if (pid === process.pid) return true;
   try {

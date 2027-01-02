@@ -79,7 +79,43 @@ test('ios: a simulator it booted is shut down at the end, however many steps use
   const running = iosSimulator({ platform: 'darwin', device: 'iPad Pro', exec });
   await running.prepare();
   await running.release!();
-  assert.deepEqual(shutdowns(), ['AAA'], 'shut down once, and never a simulator someone else booted');
+  // It booted, but waiting for it to be ready failed.
+  states.AAA = 'Shutdown';
+  const stuck = iosSimulator({ platform: 'darwin', device: 'iPhone 17', exec: async (cmd, args, o) => (args[1] === 'bootstatus' ? { code: 1, stdout: '', stderr: 'timed out', timedOut: true } : exec(cmd, args, o)) });
+  await assert.rejects(stuck.prepare(), /bootstatus/);
+  await stuck.release!();
+  assert.deepEqual(shutdowns().splice(1), ['AAA']);
+  // Ctrl-C while it boots.
+  states.AAA = 'Shutdown';
+  exec.calls.length = 0;
+  let boots!: () => void;
+  const slow = iosSimulator({ platform: 'darwin', device: 'iPhone 17', exec: async (cmd, args, o) => { if (args[1] === 'boot') await new Promise<void>((r) => { boots = r; }); return exec(cmd, args, o); } });
+  const preparing = slow.prepare().catch(() => {});
+  while (!boots) await new Promise((r) => setTimeout(r, 1));
+  void slow.release!();
+  const second = slow.release!().then(() => assert.deepEqual(shutdowns(), ['AAA'], 'the end of the job waits for the shutdown Ctrl-C started'));
+  boots();
+  await Promise.all([preparing, second]);
+  // With no name set, another simulator can take over between two steps: both are still accounted for.
+  states.AAA = states.BBB = 'Shutdown';
+  exec.calls.length = 0;
+  const any = iosSimulator({ platform: 'darwin', exec });
+  assert.equal(await any.prepare(), 'AAA');
+  states.AAA = 'Shutdown';
+  states.BBB = 'Booted';
+  assert.equal(await any.prepare(), 'BBB');
+  await any.release!();
+  assert.deepEqual(shutdowns(), ['AAA']);
+  // A shutdown that fails is tried again, then reported.
+  states.AAA = 'Shutdown';
+  exec.calls.length = 0;
+  const hung = iosSimulator({ platform: 'darwin', device: 'iPhone 17', exec: async (cmd, args, o) => { const r = await exec(cmd, args, o); return args[1] === 'shutdown' ? { ...r, code: 124, timedOut: true } : r; } });
+  await hung.prepare();
+  await assert.rejects(hung.release!(), /shutdown` failed \(timed out\)/);
+  assert.deepEqual(shutdowns(), ['AAA', 'AAA']);
+  exec.calls.length = 0;
+  await running.release!();
+  assert.deepEqual(shutdowns(), [], 'shut down once, and never a simulator someone else booted');
 });
 
 test('android: missing adb and emulator are reported clearly', async () => {

@@ -150,6 +150,12 @@ test('in place: which changes a build on top of the old one is sure to show', as
   for (const file of ['app/src/test/resources/x.json', 'src/latest/New.kt', 'src/contests/New.kt', 'src/en.json', 'img.png', 'app.json', 'pnpm-lock.yaml', 'babel.config.js', 'app.config.ts', 'plugins/p.js', 'src/NativeThing.ts', 'patches/x.patch', 'android/build.gradle.kts', 'New.kt', 'Package.swift', '.env.local']) {
     assert.equal(await check({ 'app.js': 'b\n', [file]: 'b\n' }), false, file);
   }
+  // Documents about the code, at the top of the repo, are in no build. One that another file names could be.
+  for (const file of ['README.md', 'CHANGELOG.md', 'AGENTS.md', 'CONTRIBUTING.md']) assert.equal(await check({ 'app.js': 'b\n', [file]: 'b\n' }), true, file);
+  assert.equal(await check({ 'app.js': 'b\n', 'README.md': 'See CHANGELOG.md\n', 'CHANGELOG.md': 'b\n', '.github/workflows/release.yml': 'CHANGELOG.md\n' }), false, 'a workflow is not a document');
+  assert.equal(await check({ 'app.js': "import news from './CHANGELOG.md'\n", 'CHANGELOG.md': 'b\n' }), false, 'shown in the app');
+  assert.equal(await check({ 'app.js': "import news from './CHANGELOG'\n", 'CHANGELOG.md': 'b\n' }), false, 'shown in the app, by its short name');
+  for (const file of ['src/help.md', 'docs/terms.md', 'assets/README.md', 'privacy.md', 'README.txt', 'src/page.mdx']) assert.equal(await check({ 'app.js': 'b\n', [file]: 'b\n' }), false, file);
   assert.equal(await onlyCodeChanged(gitAndFakes(), repo, '0'.repeat(40)), false, 'when git can\'t tell');
 });
 

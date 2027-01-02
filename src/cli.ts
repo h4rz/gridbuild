@@ -9,7 +9,7 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
-import { dropAllKeys, dropKeys, keepKeys, keysRepo, MAC_ONLY, readiness, savedKeys } from './app-keys.ts';
+import { dropAllKeys, dropKeys, keepKeys, keysRepo, MAC_ONLY, notTried, readiness, savedKeys } from './app-keys.ts';
 import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
 import { openLink } from './needs/alert.ts';
 import { keyMessage, resumeJobs, type Need } from './needs/jobs.ts';
@@ -26,7 +26,8 @@ import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './d
 import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
-import { run, runInTerminal, shutdown } from './exec.ts';
+import { run, runInTerminal, shutdown, startNothingNew } from './exec.ts';
+import { devicesInUse, JobCantStart, shutDown, startJob, type Job } from './job.ts';
 import { adoptProjectLessons, fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
@@ -173,8 +174,11 @@ export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
   };
 }
 
-/** For `once` and `watch`: checks where PRs go, takes the state folder's lock, and gives it back after. */
-async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
+/**
+ * For `once`, `check` and `watch`: checks where PRs go, takes the state folder's lock, and gives it back after.
+ * `once` and `check` take the machine for the whole run too; `watch` takes it itself, only while it has work.
+ */
+async function work<T>(config: Config, dryRun: boolean, command: string, fn: (deps: RunnerDeps) => Promise<T>): Promise<T> {
   const { problem, fork } = await checkRepo(run, config.repoDir, config.github.repo);
   if (problem) throw new ConfigError(problem);
   if (fork) config = { ...config, github: { ...config.github, fork } };
@@ -184,6 +188,7 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
   try {
     if (!dryRun && !config.publicRepo) config = await withPublicRepoDefaults(config, run, await resolveRepo(run, config.repoDir, config.github.repo));
     const deps = buildDeps(config, dryRun);
+    deps.startJob = () => startJob({ job: `\`gridbuild ${command}\` in ${config.repoDir}`, config, devices: deps.devices, signal: stop.signal });
     try {
       const moved = await adoptProjectLessons(config.stateDir);
       if (moved) await deps.activity.log('lessons.moved', { count: moved, to: join(gridbuildHome(), 'lessons.md') });
@@ -197,11 +202,12 @@ async function work<T>(config: Config, dryRun: boolean, fn: (deps: RunnerDeps) =
         if (i.state === 'claimed' && i.pid === process.pid) await deps.queue.release(i.task.id);
       }
     }, () => lock.release());
+    for (const device of deps.deviceChecks ?? []) devicesInUse.add(device);
+    const job = command === 'watch' ? undefined : await deps.startJob();
     try {
       return await fn(deps);
     } finally {
-      // Unlike the emulator, a simulator isn't a child process, so `shutdown` doesn't stop it.
-      for (const device of deps.devices) await device.release?.();
+      await job?.release();
     }
   } finally {
     lock.release();
@@ -229,7 +235,7 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
     answers = { ...answers, install: answers.install ?? [] };
   }
   const ask = interactive ? terminalAsk(out) : defaultAsk;
-  const ready = await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out, finder });
+  const ready = await setup({ repoDir, exec: run, terminal: runInTerminal, ask, interactive, answers, write: out, finder, signal: stop.signal });
   settleUsageCounts({ answer: telemetry, write: out });
   out(`\nWhere things stand (gridbuild doctor):\n`);
   const results = await doctor({ repoDir });
@@ -240,7 +246,7 @@ async function init(repoDir: string, yes: boolean, answers: Answers, telemetry: 
 /** `gridbuild machines`: list, add and remove, and what the machines say to each other (`here`, `answer`). */
 async function machines(repoDir: string, [action, ...args]: string[], yes: boolean, values: Parameters<typeof readMachineAnswers>[0], dryRun: boolean, usage: Usage): Promise<number> {
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY && !yes;
-  const here = thisMachine({ exec: run });
+  const here = thisMachine({ exec: run, signal: stop.signal });
   const o = { exec: run, terminal: runInTerminal, interactive, here, write: out };
   switch (action) {
     case undefined:
@@ -306,7 +312,7 @@ const jobConfig = async (repoDir: string) => withFleetModels(await loadConfig(re
 
 /** `gridbuild once <task>`. */
 async function fixOne(repoDir: string, dryRun: boolean, task: string, usage: Usage): Promise<number> {
-  return await work(await jobConfig(repoDir), dryRun, async (deps) => {
+  return await work(await jobConfig(repoDir), dryRun, `once ${task}`, async (deps) => {
     usage.provider = deps.config.agent.provider;
     const pr = await runOnce(deps, task);
     usage.pr = !!pr;
@@ -324,7 +330,7 @@ async function fixOne(repoDir: string, dryRun: boolean, task: string, usage: Usa
 
 /** `gridbuild watch`. */
 async function keepWatching(repoDir: string, dryRun: boolean, usage: Usage, once = false): Promise<number> {
-  return await work(await jobConfig(repoDir), dryRun, async (deps) => {
+  return await work(await jobConfig(repoDir), dryRun, 'watch', async (deps) => {
     usage.provider = deps.config.agent.provider;
     out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
     await watch(deps, { once, elsewhere: tryKeyOf });
@@ -383,8 +389,14 @@ async function tryKeyOf(need: Need): Promise<void> {
     const c = await loadConfig(need.key.repoDir);
     const lock = lockStateDir(c.stateDir);
     const deps = buildDeps(c, true);
-    try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true }); await resumeJobs(deps); } finally {
-      for (const device of deps.devices) await device.release?.();
+    let job: Job | undefined;
+    const start = async () => { job = await startJob({ job: `opening ${need.key!.repo} with its keys`, config: c, devices: deps.devices, signal: stop.signal }); };
+    try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true, signal: stop.signal, start }); await resumeJobs(deps); } catch (e) {
+      // The page then says so, and when its job goes on.
+      if (!(e instanceof JobCantStart)) throw e;
+      await notTried(need.key.repo, e.message);
+    } finally {
+      await job?.release();
       lock.release();
     }
   } catch (e) { err(redact((e as Error).message)); }
@@ -578,7 +590,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         }
         try {
           // As a dry run: nothing here may reach GitHub.
-          const report = await work(await jobConfig(repoDir), true, async (deps) => {
+          const report = await work(await jobConfig(repoDir), true, `check ${rest[0]}`, async (deps) => {
             usage.provider = deps.config.agent.provider;
             const target = await findTarget(deps.exec, deps.config, rest[0], values['allow-fork']);
             return checkChange(deps, target, { testName: name, testFiles: values['test-file'] });
@@ -601,7 +613,7 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         return 2;
     }
   } catch (e) {
-    err(e instanceof ConfigError || e instanceof LockError ? e.message : `Error: ${(e as Error).message}`);
+    err(e instanceof ConfigError || e instanceof LockError || e instanceof JobCantStart ? e.message : `Error: ${(e as Error).message}`);
     return 1;
   }
 }
@@ -614,9 +626,13 @@ if (import.meta.main) {
     process.on(signal, async () => {
       if (stopping) return;
       stopping = true;
-      err('\nStopping (this can take up to 10 seconds). A task in progress resumes on the next start.');
+      err('\nStopping (this can take a minute). A task in progress resumes on the next start.');
       stop.abort();
-      try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
+      startNothingNew();
+      try { await endOpenDeviceSessions((cmd, args, o) => run(cmd, args, { ...o, whileStopping: true })); } catch { /* best effort */ }
+      // A simulator isn't a child process, so `shutdown` doesn't stop it.
+      // Each command it takes has its own time limit.
+      await Promise.all([...devicesInUse].map(shutDown));
       await shutdown();
       for (const cleanup of cleanups) {
         try { await cleanup(); } catch (e) { err(`Cleanup failed: ${(e as Error).message}`); }

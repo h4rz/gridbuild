@@ -9,6 +9,7 @@ import { FIX_SCHEMA, fixPrompt, readRepoRules, readRepoSkills } from './agent/pr
 import { checkApprovals } from './approval.ts';
 import { checkBusy } from './busy.ts';
 import { firstLine, type RunResult } from './exec.ts';
+import { JobCantStart, type Job } from './job.ts';
 import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
 import { hideSavedKeys, jobKeys, mayUseKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
@@ -23,11 +24,11 @@ import { videoLink } from './proof/clip.ts';
 import { recordPhase, runTests, agentEvent, stillBroken, testLine } from './proof/proof.ts';
 import { openPrCap } from './public-repo.ts';
 import { redact, writePrivate } from './redact.ts';
-import { filmFix, fixNotSeen, publishVideos, runOnce, type Progress, type RunnerDeps } from './runner.ts';
+import { filmFix, fixNotSeen, publishVideos, stillPublished, runOnce, type Progress, type RunnerDeps } from './runner.ts';
 import { noteWatch } from './queue.ts';
 import { readState, writeState } from './state-file.ts';
 import type { QueueItem, Task } from './types.ts';
-import { baseCommit, branchFor, commitCode, createWorktree, discardChanges, git, hasChanges } from './worktree.ts';
+import { baseCommit, branchFor, commitCode, createWorktree, discardChanges, git, hasChanges, head, isAt } from './worktree.ts';
 
 export const WORKING = 'gridbuild-working';
 export const FAILED = 'gridbuild-failed';
@@ -118,6 +119,20 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: num
 
 /** One look for work, and that work done. Returns what it did, such as "idle" or "worked github-5". */
 export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> {
+  let job: Job | undefined;
+  try {
+    // Taken only once there is work, so looking never keeps another project's job from starting.
+    return await step(d, github, async () => { job ??= await d.startJob?.(); });
+  } catch (err) {
+    if (err instanceof JobCantStart) return `waiting: ${err.message}`;
+    throw err;
+  } finally {
+    await job?.release();
+  }
+}
+
+/** `start` takes the machine. It comes before anything is claimed or changed. */
+async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>): Promise<string> {
   await hideSavedKeys(d.exec, d.config.repoDir);
   await checkApprovals(d);
   const capped = monthCapMessage(d.config, await d.activity.read());
@@ -128,7 +143,7 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   if (signIn) return `waiting: sign in to ${signIn.name} again with \`${signIn.command}\``;
   // Only a machine where the app opens with its keys takes its jobs.
   await resumeJobs(d); // told to go on without a key, it may be ready already
-  const notReady = await makeReady({ ...d, locked: true });
+  const notReady = await makeReady({ ...d, locked: true, start });
   await resumeJobs(d);
 
   // This Mac's own unfinished tasks first: one stopped by Ctrl-C or a crash, or a plan just approved.
@@ -136,17 +151,23 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
   let unfinished: QueueItem | undefined;
   for (const i of items.filter((x) => x.task.source === 'github' && !x.dryRun && (x.state === 'queued' || x.state === 'claimed'))) {
     // One told to go on without a key may start where the app's other jobs can't.
-    if (!notReady || (i.skippedKeys && !await makeReady({ ...d, locked: true, skipped: i.skippedKeys }))) { unfinished = i; break; }
+    if (!notReady || (i.skippedKeys && !await makeReady({ ...d, locked: true, start, skipped: i.skippedKeys }))) { unfinished = i; break; }
   }
   if (!unfinished && notReady) return `waiting: ${notReady}`;
-  if (unfinished) return `worked ${await work(d, github, unfinished.task)}`;
+  if (unfinished) {
+    await start();
+    return `worked ${await work(d, github, unfinished.task)}`;
+  }
 
   const review = await nextReview(d, github, items);
-  if (review) return `reviewed ${await rework(d, github, review)}`;
+  if (review) {
+    await start();
+    return `reviewed ${await rework(d, github, review)}`;
+  }
 
   const prCap = await openPrCap(d);
   if (prCap) return `waiting: ${prCap}`;
-  const task = await claimNext(d, github, items);
+  const task = await claimNext(d, github, items, start);
   return task ? `worked ${await work(d, github, task)}` : 'idle';
 }
 
@@ -172,7 +193,7 @@ async function tasksWithPrs(github: GitHub): Promise<Set<string>> {
 }
 
 /** Claims the oldest open issue with the watch label that no one is working on. */
-async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[]): Promise<Task | undefined> {
+async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[], start: () => Promise<void>): Promise<Task | undefined> {
   const issues = JSON.parse(await github.must(['issue', 'list', '--repo', github.repo, '--label', d.config.watch.label, '--state', 'open', '--json', 'number,title,labels,createdAt', '--limit', '1000'])) as
     { number: number; title: string; labels?: { name: string }[]; createdAt: string }[];
   issues.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -190,6 +211,7 @@ async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[]): Pro
     // About to claim it, so ask about this one issue: the list may be incomplete or minutes old.
     if ((await source?.openPullRequests?.(task))?.length) continue;
     base ??= await baseCommit(d.exec, d.config.repoDir, d.config.baseBranch, true);
+    await start();
     const claim = await github.gh(['api', '-X', 'POST', `repos/${github.repo}/git/refs`, '-f', `ref=refs/heads/${branchFor(task.id)}`, '-f', `sha=${base}`]);
     if (claim.code !== 0) {
       // Another Mac claimed it first.
@@ -284,8 +306,9 @@ async function nextReview(d: RunnerDeps, github: GitHub, items: QueueItem[]): Pr
   const reviewed = ((await readState(reviewedFile(d))) as Reviewed | undefined) ?? {};
   for (const pr of prs) {
     if (pr.reviewDecision !== 'CHANGES_REQUESTED' || !pr.headRefName.startsWith('gridbuild/')) continue;
-    // Only pull requests opened from this Mac: the task's worktree and videos are here.
-    const item = items.find((i) => i.state === 'done' && branchFor(i.task.id) === pr.headRefName);
+    // Only pull requests opened from this Mac: the task's worktree and videos are here. The number too, because
+    // a fork can have a branch with the same name.
+    const item = items.find((i) => i.state === 'done' && branchFor(i.task.id) === pr.headRefName && i.pr?.number === pr.number);
     if (!item) continue;
     const seen = reviewed[item.task.id] ?? { at: '', rounds: 0 };
     const fromSteerers = async <T extends { author?: { login?: string } }>(list: T[]) => {
@@ -361,6 +384,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     }
     await refuseKeys();
     await discardChanges(exec, wt.path);
+    const fix = await head(exec, wt.path);
     const allowed = async () => !noKeys && await mayUseKeys(d.sources, task);
     const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed, skipped: r.item.skippedKeys }));
     if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
@@ -371,6 +395,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
     const tests = await runTests(ctx, { worktree: wt.path, outDir });
     const after = await filmFix(ctx, { task, worktree: wt.path, base: progress.base, doubt: fixNotSeen }, (worktree) => recordPhase(ctx, { task, worktree, outDir, phase: 'after' }));
     await refuseKeys();
+    if (!(await isAt(exec, wt.path, wt.branch, fix))) throw new Error(`${wt.branch} is not at the commit that was tested and filmed, so it was not published`);
     await d.host.push({ branch: wt.branch, worktree: wt.path });
     const links = await publishVideos(d, `${task.id}-review-${r.round}`, after.videos.map((v) => v.file));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { changed?: unknown };
@@ -386,6 +411,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
       videos.length ? `After the change:\n\n${videos.join('\n\n')}` : '',
       after.notChecked.map((n) => `- NOT CHECKED: ${n}`).join('\n'),
     ].filter(Boolean).join('\n\n'));
+    await stillPublished(d, wt, fix);
     await github.must(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', comment]);
     await activity.log('review.done', { task: task.id, pr: r.pr.url, round: r.round });
   } catch (err) {

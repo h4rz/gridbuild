@@ -12,7 +12,7 @@ export interface RunOptions {
   cleanEnv?: boolean;
   /** What asks this command to stop, at its timeout or on Ctrl-C. Defaults to SIGTERM. */
   stopSignal?: NodeJS.Signals;
-  /** Runs even while Gridbuild is stopping: for `atStop` only. */
+  /** Runs even while Gridbuild is stopping: only for what puts things back, such as `atStop` and shutting down devices. */
   whileStopping?: boolean;
 }
 
@@ -37,6 +37,9 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT = 20 * 1024 * 1024;
 /** Every running command, with the signal that asks it to stop. */
 const live = new Map<ChildProcess, NodeJS.Signals>();
+/** No new commands. */
+let closing = false;
+/** And the running ones were asked to stop. */
 let stopping = false;
 
 function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -89,7 +92,7 @@ function collect() {
 }
 
 function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number | undefined) {
-  if (stopping && !opts.whileStopping) {
+  if (closing && !opts.whileStopping) {
     const result = { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false };
     return { child: undefined, done: Promise.resolve(result), output: () => '' };
   }
@@ -222,12 +225,17 @@ export function shell(exec: Exec, command: string, opts: RunOptions): Promise<Ru
   return exec('/bin/sh', ['-c', command], opts);
 }
 
+/** The first thing on Ctrl-C: whatever is shut down after this can't be started again by the work still going on. */
+export function startNothingNew(): void {
+  closing = true;
+}
+
 /**
  * For Ctrl-C: start no new commands, ask every running command's process group to stop,
  * wait up to `graceMs` for the groups to exit, then SIGKILL whatever is left, and undo what `atStop` holds.
  */
 export async function shutdown(graceMs = 10_000): Promise<void> {
-  stopping = true;
+  closing = stopping = true;
   const running = [...live].flatMap(([c, signal]) => (c.pid === undefined ? [] : [{ pid: c.pid, signal }]));
   for (const { pid, signal } of running) {
     try { process.kill(-pid, signal); } catch { /* already gone */ }
@@ -239,6 +247,12 @@ export async function shutdown(graceMs = 10_000): Promise<void> {
     try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
   }
   await Promise.allSettled([...undos].map((undo) => undo()));
+}
+
+/** Whoever calls while `fn` is still running waits for that same run. */
+export function oneRun(fn: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined;
+  return () => (running ??= fn().finally(() => { running = undefined; }));
 }
 
 export function firstLine(text: string): string {

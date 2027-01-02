@@ -11,6 +11,7 @@ import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA, PR_SCHEMA } from '../src/agent/p
 import { dropAllKeys, dropKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
+import { JobCantStart } from '../src/job.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
 import { keyedCheckout, keyedEnv, keyItNames, NeedsKey, refuseKeyInCommits } from '../src/proof/keyed.ts';
@@ -500,6 +501,42 @@ test('keys: a dry run that started from commits GitHub doesn\'t have never goes 
   await gitIn(t.repo, 'update-ref', 'refs/remotes/origin/main', 'main');
   assert.ok(await runOnce(t.deps, '42'));
   assert.equal(t.pushed.length, 1);
+});
+
+test('keys: work done while a job waits for its key is tested and filmed again, and loose edits are kept aside', async () => {
+  let asked = false;
+  const t = await setup((job, step) => {
+    if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
+    if (step === 'fix' || job.prompt.includes('before the fix') || asked) return undefined;
+    asked = true;
+    return { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } };
+  });
+  t.deps.config.test = 'test ! -e broken.ts';
+  await runOnce(t.deps, '42');
+  assert.equal((await t.deps.queue.list())[0].state, 'needs-key');
+  const worktree = join(t.state, 'worktrees/github-42');
+  writeFiles(worktree, { 'broken.ts': 'x' });
+  await gitIn(worktree, 'add', '-A');
+  await gitIn(worktree, 'commit', '-qm', 'Mine');
+  writeFiles(worktree, { 'draft.ts': 'my draft' });
+
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  assert.ok(await runOnce(t.deps, '42'));
+  assert.match(t.opened[0].body, /tests.*FAIL/i);
+  const run = join(t.state, 'runs/github-42');
+  const aside = readdirSync(run).filter((f) => f.startsWith('interrupted-'));
+  assert.match(aside.map((f) => readFileSync(join(run, f), 'utf8')).join(), /my draft/);
+});
+
+test('keys: an app isn\'t tried while another job has this machine, and nothing is noted against its keys', async () => {
+  const t = await setup(() => undefined);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await assert.rejects(makeReady({ ...t.deps, locked: true, start: async () => { throw new JobCantStart('taken'); } }), JobCantStart);
+  assert.deepEqual([readiness(REPO), t.builds.length], [{ state: 'not tried', why: undefined }, 0]);
+  const stop = AbortSignal.abort();
+  await assert.rejects(makeReady({ ...t.deps, locked: true, signal: stop }), /stopped/);
+  assert.equal(readiness(REPO).state, 'not tried', 'a build cut short is no failure');
 });
 
 test('keys: the patch a dry run leaves has none, also not in the lines around the change', async () => {
