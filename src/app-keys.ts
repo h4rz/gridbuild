@@ -124,6 +124,8 @@ export async function dropKeys(exec: Exec, repo: string, names = savedKeys(repo)
   const had = savedKeys(repo).filter((n) => names.includes(n));
   await removeFromKeychain(exec, repo, had);
   if (had.length) await change(repo, (a) => { for (const n of had) delete a.keys[n]; delete a.openedAt; delete a.failed; delete a.notTried; });
+  // Empty, it guards nothing. The settings files keys were taken from stay closed.
+  if (had.length && !appsWithKeys().length) rmSync(keychainFile(), { force: true });
   return had;
 }
 
@@ -150,25 +152,28 @@ export async function readKeys(exec: Exec, repo: string): Promise<Record<string,
   return keys;
 }
 
+export const UNREADABLE = 'Not every key saved on this Mac can be read now, for this app or another one, so one could go unseen into what a job writes, and no job runs. Log in on the Mac\'s own screen and start Gridbuild there. If the Keychain lost a key, add it again or remove it with `gridbuild secret` in the folder of its app.';
+
 /** Before any text of a job is read, kept or logged: someone may have pasted a key into an issue or a review. */
 export async function hideSavedKeys(exec: Exec, repoDir: string): Promise<void> {
   const repo = await keysRepo(exec, repoDir);
   if (repo && isMac()) await readKeys(exec, repo);
   // Another app's may turn up as well.
-  if (!await hideAllKeys(exec)) throw new ConfigError('Not every key saved on this Mac can be read now, for this app or another one, so one could go unseen into what a job writes, and no job runs. Log in on the Mac\'s own screen and start Gridbuild there. If the Keychain lost a key, add it again or remove it with `gridbuild secret` in the folder of its app.');
+  if (!await hideAllKeys(exec, true)) throw new ConfigError(UNREADABLE);
 }
 
 let allHidden = '';
 /**
  * The same for every app with keys here, for what shows text that was saved earlier: a key may be in there from before it
- * was added. False when they can't be read, and then that text isn't shown. Reads them again only after a change.
+ * was added. False when they can't be read, and then that text isn't shown. Reads them again only after a change, or
+ * when told to, as each job and trial build does.
  */
-export async function hideAllKeys(exec: Exec): Promise<boolean> {
+export async function hideAllKeys(exec: Exec, again = false): Promise<boolean> {
   if (!isMac()) return true;
   try {
     const apps = appsWithKeys();
     const now = JSON.stringify([keysDir(), apps.map((repo) => [repo, keyTimes(repo)])]);
-    if (now === allHidden) return true;
+    if (now === allHidden && !again) return true;
     let all = true;
     for (const repo of apps) {
       const names = savedKeys(repo);

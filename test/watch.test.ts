@@ -289,7 +289,9 @@ test('watch: makes the changes a reviewer with write access asked for, once per 
   assert.equal(third.comments.length, 1);
 });
 
-test('watch: once someone without write access had a change made, no later round builds with the app\'s keys', async () => {
+test('watch: once someone without write access had a change made, no later round builds with the app\'s keys', async (test) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  test.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   process.env.HOME = tempDir('gridbuild-home-');
   const mac = pretendMac();

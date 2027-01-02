@@ -120,5 +120,6 @@ test('keys: a value that is also a name Gridbuild uses breaks nothing, and stays
   for (const key of ['abcdefghijklm', 'sk-abcdef', 'aBcDeFgH', 'abcdef12']) { hideValues([key]); assert.equal(hideKeys(key), '[redacted]'); }
 
   assert.equal((await dropKeys(exec, repo)).length, 2);
+  assert.equal(existsSync(keychainFile()), false, 'empty, it would keep the sandbox on for nothing');
   assert.deepEqual(savedKeys(repo), []);
 });

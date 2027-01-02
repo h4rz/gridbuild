@@ -22,7 +22,7 @@ import { cut, hideValues } from '../src/redact.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
-import { makeReady, readyKeys } from '../src/trial.ts';
+import { makeReady, openWithKeys, readyKeys } from '../src/trial.ts';
 import type { AgentJob, Source, Task } from '../src/types.ts';
 import { pretendMac } from './pretend-mac.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
@@ -556,10 +556,43 @@ for (const key of ['this app\'s', 'one kept only on another machine']) test(`key
   assert.doesNotMatch(allText(join(t.state, 'runs')), /made-up-(staged|loose)/);
 });
 
-test('keys: no job starts while another app\'s key can\'t be read', async () => {
+test('keys: after a test of the old code was cut short, only that old code is thrown away, never someone\'s edits', async () => {
+  let stop = true;
+  const t = await setup((job, step) => {
+    if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
+    if (step === 'fix' || job.prompt.includes('before the fix') || !stop) return undefined;
+    stop = false;
+    return { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } };
+  });
+  await runOnce(t.deps, '42');
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  const worktree = join(t.state, 'worktrees/github-42');
+  const marker = join(t.state, 'runs/github-42/proof/.regression-in-progress');
+  // As a crash leaves it: the fix taken out again, and the note that says so.
+  await gitIn(worktree, 'rm', '-q', 'b.ts');
+  writeFiles(join(marker, '..'), { '.regression-in-progress': '' });
+  writeFiles(worktree, { 'draft.ts': 'my draft', 'app.ts': 'my staged edit' });
+  await gitIn(worktree, 'add', 'app.ts');
+  await runOnce(t.deps, '42');
+  assert.match((await t.deps.queue.list())[0].error!, /left them alone/);
+  assert.deepEqual([readFileSync(join(worktree, 'draft.ts'), 'utf8'), await gitIn(worktree, 'show', ':app.ts'), t.pushed, existsSync(marker)], ['my draft', 'my staged edit', [], true]);
+
+  renameSync(join(worktree, 'draft.ts'), join(t.state, 'draft.ts'));
+  await gitIn(worktree, 'checkout', '-q', 'HEAD', '--', 'app.ts');
+  assert.ok(await runOnce(t.deps, '42'), (await t.deps.queue.list())[0].error);
+  assert.deepEqual([t.pushed.length, existsSync(join(worktree, 'b.ts')), existsSync(marker)], [1, true, false]);
+});
+
+test('keys: no job or trial build starts while another app\'s key can\'t be read, also when it could be before', async () => {
   const t = await setup(() => undefined);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   await keepKeys(t.deps.exec, 'octo/other', { [KEY]: 'made-up-other-key' });
+  assert.equal(await hideAllKeys(t.deps.exec), true);
   t.mac.broken.on = /find-generic.*octo\/other/;
+  const { why } = await openWithKeys({ ...t.deps, repo: REPO, locked: true });
+  assert.match(why!, /Not every key saved on this Mac can be read/);
+  assert.deepEqual([t.builds.length, isReady(REPO)], [0, false]);
   await assert.rejects(runOnce(t.deps, '42'), /Not every key saved on this Mac can be read/);
   assert.deepEqual([await t.deps.queue.list(), t.agent.jobs.length], [[], 0]);
 });
