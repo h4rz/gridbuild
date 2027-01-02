@@ -138,16 +138,18 @@ async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: strin
   const closed = guard ? await mkdtemp(join(keysDir(), 'copy-')) : undefined;
   const made = files.map((f) => (closed ? join(closed, basename(f)) : f));
   try {
-    for (const args of [...(staged ? [diff(made[1], '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(made[0], 'HEAD')]) {
-      if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
-    }
-    // Searched as text: in the copy itself, a file git takes for a binary one is packed.
-    if (closed) for (const what of ['--cached', 'HEAD']) {
+    const works = async (...args: string[]) => (await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code === 0;
+    // The staged copy is made and searched before `add`, which drops a staged file that is gone from the folder.
+    for (const what of [...(staged ? ['--cached'] : []), 'HEAD']) {
+      if (what === 'HEAD' && !(await works('add', '-A', '--intent-to-add'))) return false;
+      if (!(await works(...diff(made[what === 'HEAD' ? 0 : 1], what)))) return false;
+      if (!closed) continue;
+      // Searched as text: in the copy itself, a file git takes for a binary one is packed.
       const plain = join(closed, 'plain');
-      if ((await d.exec('git', [...diff(plain, what), '--text'], { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
+      if (!(await works(...diff(plain, what), '--text'))) return false;
       const text = await readFile(plain, 'utf8');
       // Throwing it away could lose the key.
-      if (hideKeys(text) !== text) throw new Error(`The uncommitted changes in ${dir} have one of the app's keys in them, so nothing was copied or thrown away. Move that file out of there, then run \`gridbuild once ${task.id}\` again.`);
+      if (hideKeys(text) !== text) throw new Error(`The uncommitted changes in ${dir} have one of the app's keys in them, so nothing was copied or thrown away. Take that file out of there, and out of what is staged, then run \`gridbuild once ${task.id}\` again.`);
     }
     if (closed) for (const [i, f] of made.entries()) await copyFile(f, files[i]);
   } finally {
