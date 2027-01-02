@@ -218,10 +218,13 @@ export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base
   const known = ((await readState(file)) as string[] | undefined) ?? [];
   if (!hidesKeys() && !known.length) return;
   const mark = `commit-${randomUUID()} `;
-  const r = await exec('git', ['log', '-p', '-U0', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
+  const r = await exec('git', ['log', '-p', '-U0', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%w(0,1,1)%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
   if (r.code !== 0 || r.stdout.includes(CUT)) throw new Error('The commits couldn\'t be searched for the app\'s keys, so nothing was pushed.');
   const commits = r.stdout.split(mark).slice(1).map((text) => ({ id: text.slice(0, text.indexOf('\n')), text }));
-  const found = commits.filter((c) => hideKeys(c.text) !== c.text).map((c) => c.id);
+  // Without the lines a commit takes out: what was there before is published already, and a key added in between is in its own commit.
+  // The message has a space in front of each line, so none of it looks like one.
+  const added = (text: string) => text.split('\n').filter((l) => !l.startsWith('-')).map((l) => l.replace(/^\+/, '')).join('\n');
+  const found = commits.filter((c) => hideKeys(added(c.text)) !== added(c.text)).map((c) => c.id);
   if (found.some((id) => !known.includes(id))) await writeState(file, [...new Set([...known, ...found])]);
   if (found.length || commits.some((c) => known.includes(c.id))) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }

@@ -34,7 +34,7 @@ function packed(value: string): string[] {
 }
 
 /** "github", "android", "production": a setting, not a key. Hiding one would take the same word out of everything Gridbuild writes. */
-const ONE_WORD = /^[A-Z]?[a-z]{1,11}$/;
+const ONE_WORD = /^([A-Z][a-z]{1,11}|[a-z]{1,12})$/;
 
 /** From now on these values are left out of all that Gridbuild publishes, logs, or tells the AI engineer. One that is part of the repo's own name is no secret: every link has it. */
 export function hideValues(values: string[], repo = ''): void {

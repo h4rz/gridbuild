@@ -226,6 +226,15 @@ test('keys: a commit with a key in it is never pushed', async () => {
   await refuseKeyInCommits(t.deps.exec, { ...at, base: bad });
   await writeState(noted, [(await gitIn(at.worktree, 'rev-parse', 'HEAD')).trim()]);
   await assert.rejects(refuseKeyInCommits(t.deps.exec, { ...at, base: bad }), /nothing was pushed/);
+
+  // Taking one out that was there before is fine. Putting it in first is not, nor is naming it.
+  const clean = { ...at, runDir: tempDir(), base: bad };
+  const commit = async (message: string) => { await gitIn(at.worktree, 'add', '-A'); await gitIn(at.worktree, 'commit', '-q', '--allow-empty', '-m', message); };
+  writeFiles(at.worktree, { 'b.ts': 'const k = process.env.K;' });
+  await commit('Read it from the settings\n\n- no longer in the code');
+  await refuseKeyInCommits(t.deps.exec, clean);
+  await commit(`Done\n\n- it was ${GOOD}`);
+  await assert.rejects(refuseKeyInCommits(t.deps.exec, clean), /nothing was pushed/);
 });
 
 test('keys: they are kept for the repo the code came from, and only where the AI engineer can\'t look', async () => {

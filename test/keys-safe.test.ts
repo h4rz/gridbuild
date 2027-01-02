@@ -42,6 +42,12 @@ test('keys: they are hidden as hex, over two lines, and inside longer base64', (
   }
 });
 
+test('keys: a plain word of up to 12 letters is a setting', () => {
+  hideValues(['subscription', 'Subscription', 'subscriptions']);
+  assert.equal(hideKeys('a subscription, a Subscription'), 'a subscription, a Subscription');
+  assert.equal(hideKeys('two subscriptions'), 'two [redacted]');
+});
+
 test('keys: a very long one is hidden too, on one line or broken over many', () => {
   const key = 'made-up.'.repeat(700);
   hideValues([key]);
