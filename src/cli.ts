@@ -9,7 +9,7 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
-import { dropAllKeys, dropKeys, keepKeys, keysRepo, MAC_ONLY, notTried, readiness, savedKeys } from './app-keys.ts';
+import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, keysRepo, MAC_ONLY, NOT_SHOWN, notTried, readiness, savedKeys } from './app-keys.ts';
 import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
 import { openLink } from './needs/alert.ts';
 import { keyMessage, resumeJobs, type Need } from './needs/jobs.ts';
@@ -26,7 +26,7 @@ import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './d
 import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
-import { run, runInTerminal, shutdown, startNothingNew } from './exec.ts';
+import { run, runInTerminal, shutdown, startNothingNew, type Exec } from './exec.ts';
 import { devicesInUse, JobCantStart, shutDown, startJob, type Job } from './job.ts';
 import { adoptProjectLessons, fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
@@ -471,7 +471,10 @@ export function spendByModel(runs: ActivityEvent[]): string[] {
   });
 }
 
-async function status(config: Config): Promise<number> {
+export async function status(config: Config, exec: Exec = run): Promise<number> {
+  const known = await hideAllKeys(exec);
+  /** Before it is cut short: half a key wouldn't be found. */
+  const shown = (text: string, length: number) => (known ? hideKeys(text).slice(0, length) : NOT_SHOWN);
   const items = await fileQueue(config.stateDir).list();
   const events = await fileActivity(config.stateDir).read();
   const count = (state: string) => items.filter((i) => i.state === state).length;
@@ -479,13 +482,13 @@ async function status(config: Config): Promise<number> {
   const waiting = items.filter(isWaiting);
   if (waiting.length) {
     out('\nWaiting for approval (run `gridbuild approve <id>`):');
-    for (const i of waiting) out(`  ${'plan'.padEnd(15)} ${i.task.id.padEnd(24)} ${i.task.title.slice(0, 50)}${i.task.url ? `  ${i.task.url}` : ''}`);
+    for (const i of waiting) out(`  ${'plan'.padEnd(15)} ${i.task.id.padEnd(24)} ${shown(i.task.title, 50)}${i.task.url ? `  ${i.task.url}` : ''}`);
     out('');
   }
   for (const i of items.filter((x) => x.state === 'needs-key')) out(keyMessage(i));
   for (const i of items.slice(-20)) {
-    const detail = i.pr?.url ?? i.error ?? '';
-    out(`  ${i.state.padEnd(15)} ${i.task.id.padEnd(24)} ${i.task.title.slice(0, 50)}${detail ? `  ${detail.slice(0, 120)}` : ''}`);
+    const detail = i.pr?.url ?? (i.error ? shown(i.error, 120) : '');
+    out(`  ${i.state.padEnd(15)} ${i.task.id.padEnd(24)} ${shown(i.task.title, 50)}${detail ? `  ${detail.slice(0, 120)}` : ''}`);
   }
   const runs = events.filter((e) => e.type === 'agent.finished');
   const spend = runs.reduce((sum, e) => sum + (typeof e.costUsd === 'number' ? e.costUsd : 0), 0);
@@ -495,7 +498,8 @@ async function status(config: Config): Promise<number> {
   const cap = await openPrLine(config, githubHost({ repoDir: config.repoDir, baseBranch: config.baseBranch, stateDir: config.stateDir, repo: config.github.repo }));
   if (cap) out(cap);
   out(`\nRecent activity (${join(config.stateDir, 'activity.jsonl')}):`);
-  for (const e of events.slice(-15)) out(`  ${formatEvent(e).slice(0, 200)}`);
+  if (!known) out(`  ${NOT_SHOWN}`);
+  else for (const e of events.slice(-15)) out(`  ${shown(formatEvent(e), 200)}`);
   return 0;
 }
 

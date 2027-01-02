@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
-import { keepKeys, readiness, savedAt } from '../app-keys.ts';
+import { hideAllKeys, keepKeys, NOT_SHOWN, readiness, savedAt } from '../app-keys.ts';
 import { requestApproval } from '../approval.ts';
 import { CONFIG_FILE, type Config } from '../config.ts';
 import type { Exec } from '../exec.ts';
@@ -13,7 +13,7 @@ import { overSsh } from '../machines/here.ts';
 import { addressOf } from '../machines/setup.ts';
 import { connect, lookUp, plain } from '../machines/ssh.ts';
 import { fileQueue, watched, workedBy } from '../queue.ts';
-import { hideKeys, hideValues } from '../redact.ts';
+import { hideKeys, hideKeysInState, hideValues } from '../redact.ts';
 import { dueAlerts, openLink, showAlert } from './alert.ts';
 import { endedSignIn, jobNeeds, requestSkip, runningJobs, signInNeed, stateFolders, type Need } from './jobs.ts';
 import { Say, serveNeeds, type Actions, type NeedsPage } from './server.ts';
@@ -38,7 +38,16 @@ export function needsActions(o: NeedsOptions): Actions {
   const saved = new Map<string, { need: Need; others: Map<string, Step[]> }>();
   let signIns: { at: number; needs: Promise<Need[]> } | undefined;
 
-  const all = async () => (await Promise.all((await stateFolders(o.config?.stateDir)).map(jobNeeds))).flat();
+  const all = async (): Promise<Need[]> => {
+    // A plan or a reason may be older than the key that is in it.
+    const known = await hideAllKeys(o.exec);
+    const needs = (await Promise.all((await stateFolders(o.config?.stateDir)).map(jobNeeds))).flat();
+    return known ? hideKeysInState(needs) : needs.map((n) => ({
+      ...n,
+      ...(n.plan ? { plan: { ...n.plan, text: NOT_SHOWN } } : {}),
+      ...(n.key ? { key: { ...n.key, why: NOT_SHOWN, app: 'why' in n.key.app ? { ...n.key.app, why: NOT_SHOWN } : n.key.app } } : {}),
+    }));
+  };
   const find = async (id: unknown, kind: Need['kind']) => {
     const need = (await all()).find((n) => n.id === id && n.kind === kind);
     if (!need) throw new Say('That is settled already. Go back to the list.');
@@ -140,11 +149,14 @@ export function needsActions(o: NeedsOptions): Actions {
       const { stateDir, task, since } = need.at!;
       const k = need.key!;
       const item = (await fileQueue(stateDir).list()).find((i) => i.task.id === task);
+      const canHide = await hideAllKeys(o.exec);
+      const shown = (why: string) => (canHide ? hideKeys(why) : NOT_SHOWN);
       const app = readiness(k.repo);
+      if ('why' in app && app.why) app.why = shown(app.why);
       const { self } = await others(k.repo);
       const waits = item?.state === 'needs-key' && item.waitingSince === since;
       // The job tried again with this key, and stopped for one again.
-      if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: item.needsKey!.why };
+      if (item?.state === 'needs-key' && !waits) return { need: (await all()).find((n) => n.at?.task === task && n.at.stateDir === stateDir), wrong: shown(item.needsKey!.why) };
       if (waits && app.state === 'failed' && !(app.needs && app.needs.name !== k.name)) return { need, wrong: `The app didn't open with it: ${app.why}` };
       const steps: Step[] = [
         (savedAt(k.repo, k.name) ?? '') > since ? { state: 'ok', text: `Saved on ${self}` } : { state: 'no', text: `Not saved on ${self}` },

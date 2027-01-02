@@ -156,6 +156,23 @@ export async function hideSavedKeys(exec: Exec, repoDir: string): Promise<void> 
   if (repo && isMac()) await readKeys(exec, repo);
 }
 
+let allHidden = '';
+/**
+ * The same for every app with keys here, for what shows text that was saved earlier: a key may be in there from before it
+ * was added. False when they can't be read, and then that text isn't shown. Reads them again only after a change.
+ */
+export async function hideAllKeys(exec: Exec): Promise<boolean> {
+  if (!isMac()) return true;
+  try {
+    const apps = appsWithKeys();
+    const now = JSON.stringify([keysDir(), apps.map((repo) => [repo, keyTimes(repo)])]);
+    if (now !== allHidden) for (const repo of apps) await readKeychain(exec, repo, savedKeys(repo));
+    allHidden = now;
+    return true;
+  } catch { return false; }
+}
+export const NOT_SHOWN = '(not shown: the saved keys can\'t be read now, and one may be in it)';
+
 /** True when everyone who wrote the task may change the app's code anyway. */
 export async function mayUseKeys(sources: Source[], task: Task): Promise<boolean> {
   if (task.change) return false; // `check` decides by where the code comes from

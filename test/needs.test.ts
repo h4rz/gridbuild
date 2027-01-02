@@ -8,6 +8,7 @@ import { keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../sr
 import { parseConfig } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
 import { writeFleet } from '../src/fleet.ts';
+import { status } from '../src/cli.ts';
 import { dueAlerts, openLink, showAlert } from '../src/needs/alert.ts';
 import { endedSignIn, jobNeeds, resumeJobs, type Need } from '../src/needs/jobs.ts';
 import { needsActions } from '../src/needs/needs.ts';
@@ -97,7 +98,7 @@ async function project() {
   const actions = needsActions({ exec, config, poke: (n) => poked.push(n.kind) });
   const list = async () => (await actions.list({})) as { needs: Need[]; goesTo: Record<string, string[]>; running: number };
   const d = { queue, activity: fileActivity(stateDir), config };
-  return { stateDir, queue, exec, actions, list, poked, d };
+  return { stateDir, queue, exec, actions, list, poked, d, config, mac };
 }
 
 test('needs you: paste, save, a live check, and a clear word when the key is wrong', async () => {
@@ -245,4 +246,33 @@ test('needs you: a sign-in counts as ended only when the tool says so', async ()
 test('needs you: the page puts no text from a job in as HTML, and loads nothing from elsewhere', () => {
   assert.doesNotMatch(PAGE, /innerHTML|outerHTML|insertAdjacent|document\.write|eval\(|https?:\/\/|<link|src=/);
   new Function(/<script>([\s\S]*)<\/script>/.exec(PAGE)![1]); // it parses
+});
+
+test('needs you: a key in text saved before the key was never shows, here or in `status`', async () => {
+  const t = await project();
+  const repo = 'octo/pocket-budget';
+  await keepKeys(t.exec, repo, { [KEY]: GOOD });
+  // As in a new process: this one has never seen the value.
+  const old = 'pk-older-than-this-process';
+  for (const id of t.mac.items.keys()) if (id.includes(repo)) t.mac.items.set(id, Buffer.from(old).toString('base64'));
+  await new Promise((r) => setTimeout(r, 5));
+  await tried(repo, keyTimes(repo));
+  await writeState(join(t.stateDir, 'runs/github-38/progress.json'), { plan: { plan: `1. Call https://x.test/?k=${old}`, estimatedLines: 1 } });
+  await t.queue.add({ id: 'github-50', source: 'github', ref: '50', title: `It fails with a long enough title ${old}`, body: '' });
+  const said = async () => {
+    const lines: string[] = [];
+    const write = process.stdout.write;
+    process.stdout.write = ((line: string) => lines.push(String(line)) > 0) as typeof write;
+    try { await status(t.config, t.exec); } finally { process.stdout.write = write; }
+    return lines.join('');
+  };
+  const plan = async () => (await t.list()).needs.find((n) => n.kind === 'plan')!.plan!.text;
+
+  t.mac.broken.on = /find-generic/;
+  assert.match(await plan(), /^\(not shown/);
+  const locked = await said();
+  assert.ok(locked.includes('github-50') && locked.includes('(not shown') && !locked.includes('pk-older'));
+  t.mac.broken.on = undefined;
+  assert.equal(await plan(), '1. Call https://x.test/?k=[redacted]');
+  assert.doesNotMatch(await said(), /pk-older/);
 });
