@@ -1,9 +1,8 @@
 // The end of `gridbuild machines add`: shows a few open issues that look like bugs in the app, and asks which one to
 // fix now and whether to keep watching. It only reads from GitHub, and starts nothing without a clear yes.
-import { readKeys } from '../app-keys.ts';
+import { hideAllKeys } from '../app-keys.ts';
 import type { Exec } from '../exec.ts';
 import { steeringCheck } from '../github.ts';
-import { isMac } from '../platform.ts';
 import { hideKeys } from '../redact.ts';
 import { BLOCKED, FAILED, WORKING } from '../watch.ts';
 import { bold, yellow, type Screen } from './screen.ts';
@@ -44,7 +43,7 @@ export async function findBugs(exec: Exec, repo: string): Promise<Bug[] | undefi
   const everyoneIn = view.code === 0 && ['PRIVATE', 'INTERNAL'].includes(view.stdout.trim());
   const canWrite = steeringCheck(exec, async () => repo);
   // Someone may have pasted a key into a title. When the saved ones can't be read, nothing could tell.
-  const known = !isMac() || await readKeys(exec, repo).then(() => true, () => false);
+  const known = await hideAllKeys(exec);
   return Promise.all(bugs.map(async (i) => {
     const authors = [...new Set([i, ...(i.comments ?? [])].map((x) => x.author?.login ?? ''))];
     return {

@@ -40,13 +40,18 @@ test('first bug: a key pasted into a title never shows, nor does a title when th
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   try {
     const mac = pretendMac();
-    const gh = github([issue(3, 'Blank screen with made-up-title-key')]);
+    const gh = github([issue(3, 'Blank screen with made-up-title-key and made-up-other-app')]);
     let locked = false;
     const exec = fakeExec(async (cmd, args, o) => (cmd === 'gh' ? gh(cmd, args, o) : locked ? { code: 36, stderr: 'User interaction is not allowed.' } : mac.handle(cmd, args, o.input) ?? {}));
     await keepKeys(exec, 'octo/shop', { EXPO_PUBLIC_SHOP_KEY: 'made-up-title-key' });
-    assert.equal((await findBugs(exec, 'octo/shop'))![0].title, 'Blank screen with [redacted]');
+    // Another app's key, which this process has never seen.
+    await keepKeys(exec, 'octo/other', { EXPO_PUBLIC_SHOP_KEY: 'made-up-first-value' });
+    const other = [...mac.items.keys()].find((k) => k.includes('octo/other'))!;
+    mac.items.set(other, Buffer.from('made-up-other-app').toString('base64'));
     locked = true;
     assert.match((await findBugs(exec, 'octo/shop'))![0].title, /^\(title not shown/);
+    locked = false;
+    assert.equal((await findBugs(exec, 'octo/shop'))![0].title, 'Blank screen with [redacted] and [redacted]');
   } finally {
     process.env.HOME = HOME;
     Object.defineProperty(process, 'platform', { value: platform });
