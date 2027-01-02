@@ -4,8 +4,10 @@ import { writeFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run, type Exec } from '../exec.ts';
+import { hideKeys } from '../redact.ts';
 import type { PullRequest } from '../types.ts';
 import { git } from '../worktree.ts';
+import { knowAllKeys } from '../app-keys.ts';
 import type { PrHost } from './host.ts';
 
 export function dryRunHost(opts: { stateDir: string; baseBranch: string; exec?: Exec }): PrHost {
@@ -17,11 +19,13 @@ export function dryRunHost(opts: { stateDir: string; baseBranch: string; exec?: 
     const dir = runDir(taskOf(pr));
     const head = await git(exec, pr.worktree, ['rev-parse', 'HEAD']);
     const log = await git(exec, pr.worktree, ['log', '--format=%h %s', `${opts.baseBranch}..HEAD`]);
+    const diff = await git(exec, pr.worktree, ['diff', `${opts.baseBranch}...HEAD`]);
+    await knowAllKeys(exec);
     await writeFile(
       join(dir, 'branch.txt'),
-      `branch: ${pr.branch}\nbase: ${opts.baseBranch}\nhead: ${head}\nworktree: ${pr.worktree}\n\ncommits:\n${log}\n`,
+      `branch: ${pr.branch}\nbase: ${opts.baseBranch}\nhead: ${head}\nworktree: ${pr.worktree}\n\ncommits:\n${hideKeys(log)}\n`,
     );
-    await writeFile(join(dir, 'diff.patch'), (await git(exec, pr.worktree, ['diff', `${opts.baseBranch}...HEAD`])) + '\n');
+    await writeFile(join(dir, 'diff.patch'), hideKeys(diff) + '\n');
   }
 
   return {

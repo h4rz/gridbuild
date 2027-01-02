@@ -6,7 +6,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { agentEnv, type Config } from './config.ts';
 import type { Exec } from './exec.ts';
-import { writePrivate } from './redact.ts';
+import { writeLog } from './app-keys.ts';
 import type { Activity } from './types.ts';
 import { git, hasChanges } from './worktree.ts';
 
@@ -85,7 +85,7 @@ export async function installPackages(
     }
     const runDir = join(d.config.stateDir, 'runs', o.task);
     await mkdir(runDir, { recursive: true });
-    await writePrivate(join(runDir, 'packages.log'), `$ ${event.command}\n${r.stdout}${r.stderr}`);
+    await writeLog(d.exec, join(runDir, 'packages.log'), `$ ${event.command}\n${r.stdout}${r.stderr}`);
     const why = r.code === 127 ? `${command} is not installed` : r.timedOut ? 'it timed out' : `exit code ${r.code}`;
     const problem = `installing the app's packages failed: \`${event.command}\`${folder === '.' ? '' : ` in ${folder}`}: ${why}; see packages.log`;
     await d.activity.log('packages.failed', { ...event, problem });

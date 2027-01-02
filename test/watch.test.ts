@@ -12,12 +12,15 @@ import { parseConfig } from '../src/config.ts';
 import { fileLessons } from '../src/lessons.ts';
 import type { PrHost } from '../src/pr/host.ts';
 import { fileQueue } from '../src/queue.ts';
+import { runOnce, type RunnerDeps } from '../src/runner.ts';
 import { JobCantStart } from '../src/job.ts';
-import type { RunnerDeps } from '../src/runner.ts';
 import type { Source, Task } from '../src/types.ts';
 import { BLOCKED, connect, FAILED, WORKING } from '../src/backlog.ts';
+import { keepKeys } from '../src/app-keys.ts';
+import { defaultStateDir } from '../src/config.ts';
 import { watch, watchStep } from '../src/watch.ts';
-import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, tempDir, writeFiles } from './fakes.ts';
+import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
+import { pretendMac } from './pretend-mac.ts';
 
 test('busy: builds, CI jobs and named processes count; Gridbuild\'s own builds and idle daemons don\'t', () => {
   const ps = (lines: string[]) => parsePs(lines.join('\n'));
@@ -229,6 +232,33 @@ test('watch: a failed task gives the issue back and labels it failed; one it cou
   assert.ok(blocked.labels.at(-1)!.join(' ').includes(`--add-label ${BLOCKED} --remove-label ${WORKING}`));
 });
 
+test('watch: a dry run that stopped halfway is never picked up, unless its issue gets the label', async () => {
+  const gh = fakeGitHub();
+  const { deps, github, host } = await setup(gh);
+  await deps.activity.log('agent.finished', { task: 'other', costUsd: 9 });
+  const capped = { ...deps, dryRun: true, config: { ...deps.config, limits: { ...deps.config.limits, perMonthUsd: 1 } } };
+  await assert.rejects(runOnce(capped, '2'), /month/i);
+  assert.equal((await deps.queue.list())[0].dryRun, true, 'also when it stopped before it began');
+  assert.equal(await watchStep(deps, github), 'idle');
+  assert.deepEqual(host.pushed, []);
+
+  const labelled = { ...deps, exec: fakeGitHub({ issues: [issues[2]] }).exec };
+  assert.equal(await watchStep(labelled, await connect(labelled)), 'worked github-2');
+  const [item] = await deps.queue.list();
+  assert.deepEqual([item.state, item.dryRun, host.pushed], ['done', undefined, ['gridbuild/github-2']]);
+});
+
+test('watch: after a review, a video that doesn\'t show the change says so, and so does what wasn\'t filmed', async () => {
+  const { deps, github } = await setup(fakeGitHub({ issues: [issues[2]] }));
+  assert.equal(await watchStep(deps, github), 'worked github-2');
+  const later = fakeGitHub({ writers: ['maya'], prs: [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [{ author: { login: 'maya' }, state: 'CHANGES_REQUESTED', body: 'More', submittedAt: '2026-12-04T00:00:00Z' }] }] });
+  const good = engineer();
+  const d = { ...deps, exec: later.exec, agent: fakeAgent(async (job) => (job.schema === FIX_SCHEMA ? good.run(job) : { data: { shown: false, note: 'a login is in the way' } })) };
+  assert.equal(await watchStep(d, await connect(d)), 'reviewed github-2');
+  assert.match(later.comments[0], /After the change:\n\nOnly an attempt, it doesn't show the change:\n\n/);
+  assert.match(later.comments[0], /- NOT CHECKED: .*after video: .*a login is in the way/);
+});
+
 test('watch: makes the changes a reviewer with write access asked for, once per review, up to the round limit', async () => {
   const review = (login: string, at: string, body: string) => ({ author: { login }, state: 'CHANGES_REQUESTED', body, submittedAt: at });
   const pr = (reviews: unknown[]) => [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews }];
@@ -259,6 +289,51 @@ test('watch: makes the changes a reviewer with write access asked for, once per 
   assert.match(third.comments[0], /already updated this pull request 1 time/);
   assert.equal(await watchStep(e, await connect(e)), 'idle');
   assert.equal(third.comments.length, 1);
+});
+
+test('watch: once someone without write access had a change made, no later round builds with the app\'s keys', async (test) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  test.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const mac = pretendMac();
+  const review = (login: string, at: string) => ({ author: { login }, state: 'CHANGES_REQUESTED', body: `${at} please`, submittedAt: at });
+  const t = await setup(fakeGitHub({ issues: [issues[2]] }), fakeAgent((job) => {
+    if (job.schema === FIX_SCHEMA) { writeFiles(job.cwd, { 'a.txt': job.prompt }); return { data: { wrong: 'a', changed: 'b', tested: 'c', notChecked: [] } }; }
+    return { data: job.schema === PLAN_SCHEMA ? { plan: 'x', files: [], estimatedLines: 1 } : { shown: true, reproduced: true } };
+  }));
+  const { repoDir } = t.deps.config;
+  await gitIn(repoDir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  t.deps.config.approval.allowedUsers = ['sam'];
+  const source = { ...t.deps.sources[0], onlyWriters: async () => true };
+  const using = (gh: ReturnType<typeof fakeGitHub>): RunnerDeps => ({ ...t.deps, sources: [source], devices: [{ ...fakeDevice('android'), frontApp: async () => 'com.app' }], exec: async (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('get-url')) return { code: opts?.cwd === repoDir ? 0 : 2, stdout: 'https://github.com/example/app.git\n', stderr: '', timedOut: false };
+    if (cmd === 'git' && args.includes('fetch')) return { code: 0, stdout: '', stderr: '', timedOut: false };
+    const r = mac.handle(cmd, args, opts?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : gh.exec(cmd, args, opts);
+  } });
+  const first = using(fakeGitHub({ issues: [issues[2]] }));
+  await keepKeys(first.exec, 'example/app', { EXPO_PUBLIC_SHOP_KEY: 'made-up-watch-key' });
+  assert.equal(await watchStep(first, await connect(first)), 'worked github-2');
+  const reviews: unknown[] = [];
+  const round = async () => {
+    const d = using(fakeGitHub({ writers: ['maya'], prs: [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [...reviews] }] }));
+    d.config = { ...d.config, watch: { ...d.config.watch, reviewRounds: 9 } };
+    assert.equal(await watchStep(d, await connect(d)), 'reviewed github-2');
+  };
+  for (const [login, at] of [['maya', '2026-12-04T00:00:00Z'], ['sam', '2026-12-05T00:00:00Z'], ['maya', '2026-12-06T00:00:00Z']]) {
+    reviews.push(review(login, at));
+    await round();
+  }
+  const given = async () => (await t.deps.activity.read()).filter((e) => e.type === 'keys.checked').map((e) => e.given);
+  assert.deepEqual(await given(), [1, 1, 0, 0]);
+
+  // An earlier Gridbuild didn't note whose changes it made.
+  const file = join(t.state, 'reviews.json');
+  writeFiles(t.state, { 'reviews.json': readFileSync(file, 'utf8').replace(/"noKeys":\s*true/, '"other": 1') });
+  reviews.push(review('maya', '2026-12-07T00:00:00Z'));
+  await round();
+  assert.deepEqual(await given(), [1, 1, 0, 0, 0]);
 });
 
 /** Runs `watch` on a pretend clock, stopping at `sleeps` waits. Returns the tasks fixed before each wait. */
@@ -424,6 +499,47 @@ test('watch: giving an issue back keeps its branch when someone pushed to it, or
     assert.deepEqual(gh.deleted, []);
     assert.ok(gh.labels.at(-1)!.join(' ').includes(`--add-label ${FAILED}`), 'still given to a person');
   }
+});
+
+test('watch: a job of another project, settled on its page, is seen to between its own, and one look alone alerts no one', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const stop = new AbortController();
+  const { deps } = await setup(fakeGitHub());
+  const needing = async (dir: string, ref: string) => {
+    const queue = fileQueue(dir);
+    await queue.add({ id: `github-${ref}`, source: 'github', ref, title: 'x', body: '' });
+    await queue.claim(`github-${ref}`);
+    await queue.awaitKey(`github-${ref}`, { repo: 'octo/other', repoDir: '/', name: 'EXPO_PUBLIC_SHOP_KEY', why: 'x', wrong: false });
+  };
+  await needing(deps.config.stateDir, '5');
+  const otherDir = defaultStateDir('github.com/octo/other');
+  await needing(otherDir, '6');
+  const asked: string[] = [];
+  let skipped: Promise<unknown> | undefined;
+  const exec: RunnerDeps['exec'] = async (cmd, args, opts) => {
+    if (cmd !== 'osascript') return deps.exec(cmd, args, opts);
+    asked.push(opts!.input!);
+    const link = /open location "([^"]+)"/.exec(opts!.input!)?.[1];
+    if (link) skipped = (async () => {
+      const url = new URL(link);
+      const post = async (name: string, body: object, session?: string) => (await fetch(`${url.origin}/api/${name}`, { method: 'POST', headers: { origin: url.origin, 'content-type': 'application/json', ...(session ? { 'x-gridbuild': session } : {}) }, body: JSON.stringify(body) })).json() as Promise<any>;
+      const { session } = await post('open', { token: url.hash.slice(1) });
+      const { needs } = await post('list', {}, session);
+      return post('skip', { id: needs.find((n: { job: string }) => n.job === 'Job 6').id }, session);
+    })();
+    return { code: 0, stdout: 'button returned:Open, gave up:false\n', stderr: '', timedOut: false };
+  };
+  await watch({ ...deps, exec }, { once: true });
+  assert.deepEqual(asked, []);
+
+  const seen: string[] = [];
+  await watch({ ...deps, exec, signal: stop.signal }, {
+    sleep: async () => { while (!skipped) await new Promise((r) => setTimeout(r, 10)); await skipped; },
+    elsewhere: async (need) => { seen.push(need.at!.stateDir); stop.abort(); },
+  });
+  assert.equal(asked.length, 2, 'one alert, and its link');
+  assert.deepEqual(seen, [otherDir]);
 });
 
 test('watch: while another project has the machine it waits without claiming anything, and holds the machine only while it works', async () => {

@@ -175,6 +175,7 @@ test('doctor: names the EXPO_PUBLIC_ settings the build here will not have, neve
     '.gitignore': '.env.local\n',
     '.env': 'EXPO_PUBLIC_API_URL="https://secret.example"\nEXPO_PUBLIC_EMPTY="" # add yours\n',
     'README.md': 'process.env.EXPO_PUBLIC_ONLY_IN_DOCS\n',
+    'app.config.ts': 'const {\n  EXPO_PUBLIC_IN_CONFIG,\n} = process.env;\n',
     'src/a.ts': 'use(process.env.EXPO_PUBLIC_API_URL, process.env.EXPO_PUBLIC_STORE_KEY!, process.env.EXPO_PUBLIC_EMPTY);\n',
     'src/a.test.ts': 'process.env.EXPO_PUBLIC_ONLY_IN_TESTS;\n',
   });
@@ -187,10 +188,10 @@ test('doctor: names the EXPO_PUBLIC_ settings the build here will not have, neve
   };
   const warned = await check('build', 'build');
   assert.equal(warned?.status, 'warn');
-  assert.match(warned?.detail ?? '', /reads EXPO_PUBLIC_EMPTY, EXPO_PUBLIC_STORE_KEY,/);
+  assert.match(warned?.detail ?? '', /reads EXPO_PUBLIC_EMPTY, EXPO_PUBLIC_IN_CONFIG, EXPO_PUBLIC_STORE_KEY,/);
   assert.doesNotMatch(JSON.stringify(warned), /secret\.example|appl_local/);
-  const set = 'EXPO_PUBLIC_EMPTY=x build';
-  assert.match((await check(set, 'build', ['EXPO_PUBLIC_STORE_KEY']))?.detail ?? '', /reads EXPO_PUBLIC_EMPTY, EXPO_PUBLIC_STORE_KEY,/, 'one only for iOS, one listed but not set');
+  const set = 'EXPO_PUBLIC_EMPTY=x EXPO_PUBLIC_IN_CONFIG=x build';
+  assert.match((await check(set, 'build', ['EXPO_PUBLIC_STORE_KEY']))?.detail ?? '', /reads EXPO_PUBLIC_EMPTY, EXPO_PUBLIC_IN_CONFIG, EXPO_PUBLIC_STORE_KEY,/, 'one only for iOS, one listed but not set');
   process.env.EXPO_PUBLIC_STORE_KEY = 'made-up';
   try { assert.equal((await check(set, set, ['EXPO_PUBLIC_STORE_KEY']))?.status, 'ok'); } finally { delete process.env.EXPO_PUBLIC_STORE_KEY; }
 });

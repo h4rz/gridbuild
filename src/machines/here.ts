@@ -5,15 +5,18 @@ import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, realpath, statfs, writeFile } from 'node:fs/promises';
 import { homedir, hostname, totalmem, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig } from '../config.ts';
+import { dropAllKeys, dropKeys, keepKeys, keysRepo, savedKeys } from '../app-keys.ts';
+import { CONFIG_FILE, ConfigError, gridbuildHome, loadConfig, parseConfig, repoIdentity } from '../config.ts';
 import { androidEmulator } from '../devices/android.ts';
 import { iosSimulator } from '../devices/ios.ts';
 import { firstLine, type Exec } from '../exec.ts';
 import { NAME, parseFleet, readFleet, REPO, writeFleet, type Fleet } from '../fleet.ts';
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
+import { hideKeys, hideKeysInState, hideValues } from '../redact.ts';
 import { look } from '../setup.ts';
-import { tryBuilds, type Tried } from '../trial.ts';
+import { missingFromJobs, tryApp, type Tried } from '../trial.ts';
 import type { DeviceProvider } from '../types.ts';
+import { KEY_NAME, keyProblem } from './app-keys.ts';
 import { inLoginSession } from './session.ts';
 import { checkKeys, keyFile, lookUp, plain, quote, sshToMachineInCharge, trust, writeWhole } from './ssh.ts';
 
@@ -44,17 +47,24 @@ interface Actions {
   /** Whether this machine reaches the one in charge with its own key. */
   hello: [Record<string, never>, { ok: boolean; why?: string }];
   /** Builds and opens the app. `config`: the gridbuild.json to use when the repo has none in git. */
-  build: [{ repo: string; config: unknown; dir?: string }, Tried[]];
+  build: [App, Tried[]];
+  /** The names of the settings the app's build here won't have. Never a value. */
+  missingKeys: [App, string[]];
+  /** The app's keys, for this machine to keep. */
+  takeKeys: [{ repo: string; keys: Record<string, string> }, true];
+  /** Deletes the keys of one app, or of all of them. Returns how many there were. */
+  dropKeys: [{ repo?: string }, number];
 }
+interface App { repo: string; config: unknown; dir?: string }
 export type Action = keyof Actions;
 /** Asks one machine. */
 export type Here = <A extends Action>(action: A, body: Actions[A][0], timeoutMs?: number) => Promise<Actions[A][1]>;
 
-const VERSION = 1;
+const VERSION = 2;
 /** Starts the reply's line: a shell's startup files may print lines of their own before it. */
 const MARK = 'gridbuild-here ';
 /** These need the Keychain or a screen. */
-const NEEDS_LOGIN: Action[] = ['check', 'build'];
+const NEEDS_LOGIN: Action[] = ['check', 'build', 'missingKeys', 'takeKeys', 'dropKeys'];
 const HOUR = 3600_000;
 
 const GB = 1024 ** 3;
@@ -73,6 +83,8 @@ export interface HereDeps {
   self?: string[];
   authorizedKeys?: string;
   hostKeysDir?: string;
+  /** Stands in for this Mac's Keychain. */
+  keepKeys?: (repo: string, keys: Record<string, string>) => Promise<void>;
 }
 
 /** Node and Gridbuild as your PATH names them, which stays right after an update. */
@@ -100,10 +112,10 @@ const ask = (body: unknown) => JSON.stringify({ v: VERSION, body });
 
 function unpack(output: string, otherwise: string): unknown {
   const line = output.split('\n').findLast((l) => l.startsWith(MARK));
-  if (!line) throw new Error(plain(otherwise));
+  if (!line) throw new Error(hideKeys(plain(otherwise)));
   let r: { v: number; ok: boolean; value?: unknown; error?: string };
   // Safe to print from here on, whatever it sent.
-  try { r = JSON.parse(line.slice(MARK.length), (_key, value) => (typeof value === 'string' ? plain(value) : value)); } catch { throw new Error(UNREADABLE); }
+  try { r = JSON.parse(line.slice(MARK.length), (_key, value) => (typeof value === 'string' ? hideKeys(plain(value)) : value)); } catch { throw new Error(UNREADABLE); }
   if (r.v !== VERSION) throw new ConfigError(OLD);
   if (!r.ok) throw new ConfigError(String(r.error));
   return r.value;
@@ -116,7 +128,9 @@ const isKey = (k: any) => text(k?.type) && text(k?.key);
 const SHAPES: Partial<Record<Action, (v: any) => boolean>> = {
   check: (v) => PARTS.every((p) => ['ok', 'fix', 'none'].includes(v?.[p]?.state) && text(v[p].text) && (v[p].fix === undefined || text(v[p].fix))),
   keys: (v) => isKey(v?.own) && Array.isArray(v.host) && v.host.every(isKey) && text(v.user),
+  dropKeys: (v) => Number.isInteger(v),
   hello: (v) => typeof v?.ok === 'boolean' && (v.why === undefined || text(v.why)),
+  missingKeys: (v) => Array.isArray(v) && v.every((n) => text(n) && KEY_NAME.test(n)),
   build: (v) => Array.isArray(v) && v.every((t) => ['ios', 'android'].includes(t?.platform) && ['opened', 'failed', 'not tried'].includes(t.result) && text(t.detail)),
 };
 
@@ -125,12 +139,16 @@ const OLD = 'It has another version of Gridbuild. Update both machines.';
 /** `gridbuild machines here <action>`: the reply to print. */
 export async function answerHere(here: Here, action: string, input: string): Promise<string> {
   const reply = (r: object) => `${MARK}${JSON.stringify({ v: VERSION, ...r })}`;
+  let m: { v?: number; body?: any };
+  // What Node says about a question it can't read quotes it, and there may be a key in it.
+  try { m = JSON.parse(input); } catch { return reply({ ok: false, error: 'The question makes no sense' }); }
   try {
-    const m = JSON.parse(input) as { v?: number; body?: any };
     if (m.v !== VERSION) throw new ConfigError(OLD);
-    return reply({ ok: true, value: await here(action as Action, m.body, HOUR * 2) });
+    const value = await here(action as Action, m.body, HOUR * 2);
+    // These two are names and SSH keys only, and have to arrive as they are.
+    return reply({ ok: true, value: ['missingKeys', 'keys'].includes(action) ? value : hideKeysInState(value) });
   } catch (err) {
-    return reply({ ok: false, error: (err as Error).message });
+    return reply({ ok: false, error: hideKeys((err as Error).message) });
   }
 }
 
@@ -195,6 +213,18 @@ async function act(d: HereDeps, action: string, body: any): Promise<unknown> {
     }
     case 'hello': return hello(d.exec);
     case 'build': return build(d, body);
+    case 'missingKeys': {
+      // Only a question, so it writes no settings: the ones sent along are used from memory.
+      const dir = await copyOf(d, body);
+      const config = body.dir || await inGit(d, dir) ? await loadConfig(dir, d.exec) : parseConfig(body.config, dir, await repoIdentity(dir, d.exec));
+      const repo = await keysRepo(d.exec, config.repoDir);
+      const has = repo ? savedKeys(repo) : [];
+      return (await missingFromJobs(d.exec, config)).filter((n) => KEY_NAME.test(n) && !has.includes(n));
+    }
+    case 'takeKeys': return takeKeys(d, body);
+    case 'dropKeys':
+      if (body.repo !== undefined && !REPO.test(body.repo)) throw new ConfigError('Not a valid repo name');
+      return body.repo === undefined ? dropAllKeys(d.exec) : (await dropKeys(d.exec, body.repo)).length;
     default: throw new ConfigError(OLD);
   }
 }
@@ -302,7 +332,19 @@ async function hello(exec: Exec): Promise<{ ok: boolean; why?: string }> {
   return r.stdout.split('\n').includes(`${HELLO} ${fleet.thisMachine}`) ? { ok: true } : { ok: false, why: plain(r.stderr.trim().split('\n').at(-1) ?? '') || 'no answer' };
 }
 
-async function build(d: HereDeps, o: { repo: string; config: unknown; dir?: string }): Promise<Tried[]> {
+async function takeKeys(d: HereDeps, o: { repo: string; keys: Record<string, string> }): Promise<true> {
+  const keys = Object.entries(o.keys && typeof o.keys === 'object' ? o.keys : {});
+  // Before anything can go wrong with them.
+  hideValues(keys.map(([, value]) => value).filter((v) => typeof v === 'string'), REPO.test(o.repo) ? o.repo : '');
+  if (!REPO.test(o.repo)) throw new ConfigError('Not a valid repo name');
+  const problem = keys.length ? keys.map(([name, value]) => keyProblem(name, value)).find(Boolean) : 'No keys were sent.';
+  if (problem) throw new ConfigError(problem);
+  await (d.keepKeys ?? ((repo, all) => keepKeys(d.exec, repo, all, d.platform)))(o.repo, Object.fromEntries(keys));
+  return true;
+}
+
+/** This machine's copy of the app's repo. */
+async function copyOf(d: HereDeps, o: App): Promise<string> {
   if (!REPO.test(o.repo)) throw new ConfigError('Not a valid repo name');
   let dir = o.dir;
   if (!dir) {
@@ -311,14 +353,24 @@ async function build(d: HereDeps, o: { repo: string; config: unknown; dir?: stri
       const r = await d.exec('gh', ['repo', 'clone', o.repo, dir], { timeoutMs: 20 * 60_000 });
       if (r.code !== 0) throw new Error(`Couldn't get a copy of ${o.repo}: ${firstLine(r.stderr)}`);
     }
-    const tracked = await d.exec('git', ['ls-files', '--error-unmatch', CONFIG_FILE], { cwd: dir, timeoutMs: 15_000 });
-    if (tracked.code !== 0) await writeFile(join(dir, CONFIG_FILE), JSON.stringify(o.config, null, 2) + '\n');
   }
+  return dir;
+}
+const inGit = async (d: HereDeps, dir: string) => (await d.exec('git', ['ls-files', '--error-unmatch', CONFIG_FILE], { cwd: dir, timeoutMs: 15_000 })).code === 0;
+
+async function build(d: HereDeps, o: App): Promise<Tried[]> {
+  const dir = await copyOf(d, o);
+  if (!o.dir && !(await inGit(d, dir))) await writeFile(join(dir, CONFIG_FILE), JSON.stringify(o.config, null, 2) + '\n');
   const config = await loadConfig(dir, d.exec);
+  // Keys go by where a copy came from. One that can't be told would be built without them, and "opened" would say nothing about them.
+  if (savedKeys(o.repo).length && (await keysRepo(d.exec, dir))?.toLowerCase() !== o.repo.toLowerCase()) {
+    throw new ConfigError(`The copy of ${o.repo} in ${dir} has another address as its origin, so it can't be built with the app's keys. Set it there: \`git remote set-url origin https://github.com/${o.repo}.git\`.`);
+  }
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];
-  const tried = await tryBuilds({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {}, signal: d.signal });
+  const tried = await tryApp({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {}, signal: d.signal });
+  if (!tried.length) throw new ConfigError(`${CONFIG_FILE} names no device that works on this machine.`);
   return tried.map((t) => ({ ...t, detail: firstLine(t.detail) }));
 }
 

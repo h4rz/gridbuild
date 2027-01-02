@@ -4,6 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentProblems, describeAgent } from './agent/account.ts';
+import { keysRepo, savedKeys } from './app-keys.ts';
 import { gridbuildHome, loadConfig, PUBLIC_REPO_DEFAULTS, type Config } from './config.ts';
 import { firstLine, run, type Exec } from './exec.ts';
 import { androidEmulator, androidSdkDir, buildToolsProblem } from './devices/android.ts';
@@ -99,12 +100,16 @@ export async function publicRepoCheck(exec: Exec, repo: string, config: Config):
  * when it builds, so one that is missing can leave the app stuck on its first screen. Gridbuild builds in a fresh
  * checkout: a .env file that git ignores isn't there, and a variable gets through only when `agent.env` lists it.
  */
-async function missingAppSettings(exec: Exec, repoDir: string, config: Pick<Config, 'agent' | 'proof'>): Promise<string[]> {
+export async function missingAppSettings(exec: Exec, repoDir: string, config: Pick<Config, 'agent' | 'proof'>, commit = 'HEAD'): Promise<string[]> {
   const names = async (pattern: string, files: string[]) => {
-    const r = await exec('git', ['grep', '-hoE', pattern, 'HEAD', '--', ...files], { cwd: repoDir, timeoutMs: 15_000 });
+    const r = await exec('git', ['grep', '-hoE', pattern, commit, '--', ...files], { cwd: repoDir, timeoutMs: 60_000 });
+    // 1: nothing found. Anything else isn't an answer.
+    if (r.code !== 0 && r.code !== 1 || r.timedOut) throw new Error(`The app's code couldn't be searched for the settings it reads${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr)}`);
     return new Set(r.stdout.match(/EXPO_PUBLIC_\w+/g) ?? []);
   };
   const read = await names('process\\.env\\.EXPO_PUBLIC_[A-Za-z0-9_]+', ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', ':!*.test.*', ':!*.spec.*']);
+  // Expo's own config runs in Node, so it may read them in any way, such as `const { EXPO_PUBLIC_KEY } = process.env`.
+  for (const n of await names('EXPO_PUBLIC_[A-Za-z0-9_]+', ['js', 'ts', 'mjs', 'cjs'].map((x) => `:(glob)**/app.config.${x}`))) read.add(n);
   if (!read.size) return [];
   const committed = await names('^[[:space:]]*(export[[:space:]]+)?EXPO_PUBLIC_[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*["\']?[^[:space:]"\'#]', [':(glob)**/.env', ':(glob)**/.env.production']);
   const runs = [config.proof.ios?.run, config.proof.android?.run].filter((c) => c !== undefined);
@@ -248,9 +253,11 @@ export async function doctor(o: { repoDir: string; exec?: Exec; devices?: Device
 
     { id: 'app-settings', name: 'App settings', check: async () => {
       if (!config || (!config.proof.ios && !config.proof.android)) return { status: 'skip', detail: 'no proof.ios or proof.android in gridbuild.json' };
-      const missing = await missingAppSettings(exec, o.repoDir, config);
+      const repo = isMac(platform) ? await keysRepo(exec, o.repoDir) : undefined;
+      const saved = repo ? savedKeys(repo) : [];
+      const missing = (await missingAppSettings(exec, o.repoDir, config)).filter((n) => !saved.includes(n));
       return missing.length
-        ? { status: 'warn', detail: `the app reads ${missing.join(', ')}, which its build here won't have`, fix: 'If the app needs one to start, set it in your environment and list its name in "agent.env" in gridbuild.json (a .env file that git ignores is not in the checkout Gridbuild builds). A made-up value may be enough to get past the first screen.' }
+        ? { status: 'warn', detail: `the app reads ${missing.join(', ')}, which its build here won't have`, fix: `If the app needs one to start, ${isMac(platform) ? 'save a test key with \`gridbuild secret add\`. Or ' : ''}set it in your environment and list its name in "agent.env" in gridbuild.json; the AI engineer can read that one (a .env file that git ignores is not in the checkout Gridbuild builds). A made-up value may be enough to get past the first screen.` }
         : { status: 'ok', detail: 'no missing EXPO_PUBLIC_ settings' };
     } },
 

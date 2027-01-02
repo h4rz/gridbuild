@@ -9,6 +9,7 @@
 // time across processes, and a crash leaves the list as it was before the change.
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { KeyMark } from '../app-keys.ts';
 import type { AgentProvider } from '../config.ts';
 import { addSpend, monthCap, monthOf, NO_SPEND, type Spend } from '../limits.ts';
 import type { DeviceProvider, Task } from '../types.ts';
@@ -29,6 +30,8 @@ export interface Machine {
   /** All it spent on AI this month, in every project, jobs from this list or not. `month` is like "2026-11". */
   month: string;
   spent: Spend;
+  /** The stops for a key it has, or goes on without (the salt of each `KeyMark`), and when the app opened there with its keys. */
+  keysFor?: { stops: string[]; opened: string };
 }
 
 /** A committed fix. Whoever takes the job over starts from it, and films and tests it again. */
@@ -37,6 +40,8 @@ export interface Fix {
   commit: string;
   /** What the AI engineer said about it. */
   summary?: object;
+  /** Everyone whose words it was made from: none of them may be without write access when a build gets keys. */
+  authors?: string[];
 }
 /** With the commits themselves, as a git bundle in base64. */
 export type PackedFix = Fix & { bundle: string };
@@ -86,6 +91,12 @@ export interface Job extends NewJob {
   lost: number;
   /** Why it failed, or what it needs from a person. */
   reason?: string;
+  /** While `blocked` for a key: a machine that has it takes the job by itself. */
+  needsKey?: KeyMark;
+  /** While `working`: the key it needed when this machine took it. If the machine gives it back or is gone, it goes to one that has that key too. */
+  neededKey?: KeyMark;
+  /** Machines that stopped for a key, and when the app had opened there. Not again until it opens there with other keys. */
+  keyStops?: Record<string, string>;
   pr?: string;
   /** Gridbuild's label on the issue now. */
   label?: string;
@@ -113,7 +124,10 @@ export interface GridStatus {
   jobs: Job[];
 }
 
-export type Outcome = { state: 'waiting' | 'failed' | 'blocked'; reason?: string };
+export type Outcome = { state: 'waiting' | 'failed' | 'blocked'; reason?: string; /** Blocked for a key. `opened`: when the app opened there with its keys. */ needsKey?: KeyMark & { opened?: string } };
+
+/** Why a job is blocked that goes on by itself where the key is. Never which key. */
+export const NEEDS_KEY = 'needs a key';
 
 /** There is nothing to do, and nothing holds jobs back. */
 export const NO_JOB = 'no job for this machine';
@@ -142,7 +156,12 @@ const TENDED_MS = 3 * 60_000;
 
 interface State {
   machines: GridStatus['machines'];
-  jobs: (Job & { request?: PrText })[];
+  jobs: (Job & {
+    request?: PrText;
+    /** The `keyStamp` its text, and the commits of its fix, were searched with. Until that is today's, no machine gets them. */
+    textFor?: string;
+    fixFor?: string;
+  })[];
   repos: (Tended & { repo: string; at: number })[];
   /** The last change, to notice that the list was out of reach. */
   changedAt: number;
@@ -172,8 +191,14 @@ function find(s: State, ref: string): State['jobs'][number] {
   return found[0];
 }
 
-export function jobList(file: string, o: { now?: () => number; leaseMs?: number } = {}) {
+/** Changes every text in a value. */
+const inAll = (v: unknown, text: (t: string) => string): unknown => (typeof v === 'string' ? text(v) : Array.isArray(v) ? v.map((x) => inAll(x, text))
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inAll(x, text)])) : v);
+
+export function jobList(file: string, o: { now?: () => number; leaseMs?: number; /** Which keys this machine keeps. Empty: none. */ keyStamp?: () => string } = {}) {
   const now = o.now ?? Date.now;
+  /** It may have a key of this machine in it, which only the machine itself can look for. */
+  const unsearched = (stamp?: string) => { const today = o.keyStamp?.() ?? ''; return !!today && stamp !== today; };
   const { leaseMs = 10 * 60_000 } = o;
   mkdirSync(dirname(file), { recursive: true });
   // Loaded here, and not at the top: some versions of Node print a warning when it is.
@@ -212,26 +237,33 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
   const lapsed = (j: Job) => j.state === 'working' && j.leaseUntil! < now();
   const holder = (j: Job) => (j.state === 'working' ? j.attempts.at(-1)!.machine : undefined);
   const renewed = <J extends Job>(j: J) => Object.assign(j, { leaseUntil: now() + leaseMs, graced: undefined });
-  const settle = <J extends Job>(j: J, state: JobState, reason?: string) => Object.assign(j, { state, reason, leaseUntil: undefined, graced: undefined });
+  const settle = <J extends Job>(j: J, state: JobState, reason?: string) => Object.assign(j, { state, reason, needsKey: undefined, neededKey: undefined, leaseUntil: undefined, graced: undefined });
   const bundleOf = (j: Job) => db.prepare('SELECT data FROM bundles WHERE job = ?').get(j.id)?.data as string;
 
-  function setFix(j: Job, { bundle, ...fix }: PackedFix): void {
+  function setFix(j: State['jobs'][number], { bundle, ...fix }: PackedFix): void {
+    if (fix.commit !== j.fix?.commit) delete j.fixFor;
+    delete j.textFor;
     j.fix = fix;
     db.prepare('INSERT INTO bundles (job, data) VALUES (?, ?) ON CONFLICT (job) DO UPDATE SET data = excluded.data').run(j.id, bundle);
   }
 
-  function handOver(j: Job): Work {
+  function handOver(j: State['jobs'][number]): Work {
     const me = j.attempts.at(-1)!.machine;
     return {
-      job: j.id, attempt: j.attempts.length, task: j.task, fix: j.fix && { ...j.fix, bundle: bundleOf(j) },
+      job: j.id, attempt: j.attempts.length, task: shown(j).task, fix: j.fix && { ...j.fix, bundle: bundleOf(j) },
       spentElsewhere: j.spent.filter((x) => x.machine !== me).reduce(addSpend, NO_SPEND),
     };
   }
 
+  /** Why its saved fix can't go to a machine yet, not even to the one that made it. */
+  const unread = (j: State['jobs'][number]) => (j.fix && (unsearched(j.fixFor) || unsearched(j.textFor)) ? 'the machine in charge first searches its saved fix for your keys. Try again in a minute' : undefined);
+
   /** Why no job of this repo may start. */
-  function closed(s: State, job: Job): string | undefined {
+  function closed(s: State, job: State['jobs'][number]): string | undefined {
     const r = s.repos.find((x) => sameRepo(x.repo, job.repo));
     if (!r || now() - r.at > TENDED_MS || (r.only && r.only !== job.id)) return `\`gridbuild watch\` isn't running for ${job.repo} on the machine in charge`;
+    const searching = unread(job);
+    if (searching) return searching;
     const over = monthCap(r.perMonthUsd, teamSpend(s.machines, monthOf(new Date(now()))));
     if (over ?? r.hold) return over ?? r.hold;
     const coming = s.jobs.filter((j) => j !== job && sameRepo(j.repo, job.repo) && (j.state === 'publishing' || (j.state === 'working' && !lapsed(j)))).length;
@@ -258,12 +290,36 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
     return c.attempt === j.attempts.length && states.includes(j.state) ? j : undefined;
   }
 
+  /** Stopped for a key this machine has, and the app opened there with it since it last stopped there. */
+  const keyIsHere = (j: Job, { name, keysFor }: Machine) => {
+    const mark = j.needsKey ?? j.neededKey;
+    return !!mark && !!keysFor?.stops.includes(mark.salt) && j.keyStops?.[name] !== keysFor.opened;
+  };
+
+  /** The key it needed stays noted. */
+  const begin = <J extends Job>(j: J) => {
+    const neededKey = j.needsKey ?? j.neededKey;
+    return Object.assign(renewed(settle(j, 'working')), { neededKey });
+  };
+
   /** Puts a job back in the list, for one machine or for any. An attempt in progress stops counting. */
   function putBack(j: Job, only?: string): void {
     if (j.state === 'publishing' || j.state === 'done') throw new GridError(j.pr ? `${j.id} is done: ${j.pr}` : `${j.id} is finished, and its pull request is being opened`);
     settle(j, 'waiting');
     Object.assign(j, { only, lost: 0, unlabelled: undefined });
   }
+
+  /** For anyone who asks: without what the AI engineer wrote, and without text that may have a key in it. */
+  const shown = ({ request, fix, textFor, fixFor, ...j }: State['jobs'][number]): Job => ({
+    ...j, ...(fix ? { fix: { base: fix.base, commit: fix.commit } } : {}),
+    ...(unsearched(textFor) ? { task: { ...j.task, title: `Issue ${j.task.ref}` }, reason: j.reason && (j.needsKey ? NEEDS_KEY : '`gridbuild status` on the machine in charge says why') } : {}),
+  });
+  /** Gives up a claim. If the job needed a key, any machine could take it now, so it waits for one that has it. */
+  const giveBack = (j: Job) => {
+    const { neededKey } = j;
+    settle(j, 'waiting');
+    if (neededKey) settle(j, 'blocked', NEEDS_KEY).needsKey = neededKey;
+  };
 
   function put(s: State, job: NewJob & { labelled?: boolean }): boolean {
     const id = `${job.repo}#${job.task.ref}`;
@@ -285,44 +341,62 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
      */
     ask(machine: Machine, o: { look?: boolean; job?: NewJob } = {}): Work | { wait: string } | { ready: true } {
       return change((s) => {
+        const { keysFor, ...about } = machine;
         const before = s.machines.find((m) => m.name === machine.name);
         const has = (repo: string) => machine.repos.some((r) => sameRepo(r, repo));
         // Each repo has its own `gridbuild watch`, and each of them names only its own.
         const repos = [...machine.repos, ...(before?.repos ?? []).filter((r) => !has(r))];
-        s.machines = [...s.machines.filter((m) => m !== before), { ...machine, repos, seenAt: now() }];
+        s.machines = [...s.machines.filter((m) => m !== before), { ...about, repos, seenAt: now() }];
 
         const held = s.jobs.find((j) => holder(j) === machine.name);
         if (held && !has(held.repo) && !lapsed(held)) return { wait: `${machine.name} has ${held.id}` };
-        const mine = held && has(held.repo) ? held : undefined;
-        let job: Job | undefined;
+        let mine = held && has(held.repo) ? held : undefined;
+        // Its key was taken away while Gridbuild was stopped there.
+        const lostKey = !!mine?.neededKey && !o.look && !keyIsHere(mine, machine);
+        if (lostKey) { giveBack(mine!); mine = undefined; }
+        let job: State['jobs'][number] | undefined;
         if (o.job) {
-          put(s, o.job);
+          const added = put(s, o.job);
           job = find(s, `${o.job.repo}#${o.job.task.ref}`);
           const busy = holder(job);
           const moved = job.state === 'stopped' && !job.unlabelled ? 'a person stopped it' : job.only && job.only !== machine.name ? `it was given to ${job.only}` : undefined;
-          const why = mismatch(job, machine) ?? (moved && `${moved}. Run \`gridbuild assign ${job.task.ref} ${machine.name}\` first`) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined : closed(s, job));
-          if (why) throw new GridError(`Can't start ${job.id}: ${why}`);
+          const keyed = job.needsKey ?? job.neededKey;
+          const why = mismatch(job, machine) ?? (moved && `${moved}. Run \`gridbuild assign ${job.task.ref} ${machine.name}\` first`) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined
+            : keyed && !keyIsHere(job, machine) ? `it needs a key, and the app hasn't opened with that key on ${machine.name}. To try it there anyway, run \`gridbuild assign ${job.task.ref} ${machine.name}\` first` : closed(s, job));
+          if (why) {
+            if (!lostKey) throw new GridError(`Can't start ${job.id}: ${why}`);
+            // Not an error, which would undo that the other job was given back.
+            if (added) s.jobs = s.jobs.filter((j) => j !== job);
+            return { wait: why };
+          }
           if (job !== mine) {
-            if (mine) settle(mine, 'waiting');
+            if (mine) giveBack(mine);
+            // Still this machine's job, when a person gave it to this one.
+            const { only } = job;
             putBack(job);
+            Object.assign(job, { only, neededKey: keyed });
           }
         } else if (!mine) {
           for (const j of s.jobs.filter(lapsed)) {
             if (j.lost + 1 >= MAX_LOST) settle(j, 'failed', `${MAX_LOST} times, the machine working on it stopped answering`);
           }
-          const fits = s.jobs.filter((j) => !mismatch(j, machine) && (lapsed(j) || (j.state === 'waiting' && (!j.only || j.only === machine.name))));
+          const fits = s.jobs.filter((j) => !mismatch(j, machine) && ((lapsed(j) && (!j.neededKey || keyIsHere(j, machine))) || ((j.state === 'waiting' || (j.state === 'blocked' && keyIsHere(j, machine))) && (!j.only || j.only === machine.name))));
           const open = fits.filter((j) => !closed(s, j));
           // A job given to this machine, then a fix that only needs its proof, then the oldest.
           job = open.find((j) => j.only === machine.name) ?? open.find((j) => j.fix) ?? open[0];
           if (!job) return { wait: fits[0] ? closed(s, fits[0])! : NO_JOB };
         }
         if (o.look) return { ready: true };
-        if (mine && (!job || job === mine)) return handOver(renewed(mine));
+        if (mine && (!job || job === mine)) {
+          renewed(mine);
+          const searching = unread(mine);
+          return searching ? { wait: searching } : handOver(mine);
+        }
 
         // Its machine stopped, so the job is anyone's now, even if it was given to that machine.
         if (job!.state === 'working') Object.assign(job!, { lost: job!.lost + 1, only: undefined });
         job!.attempts.push({ machine: machine.name, startedAt: now() });
-        return handOver(renewed(settle(job!, 'working')));
+        return handOver(begin(job!));
       });
     },
 
@@ -358,8 +432,16 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
     end(c: Claim, spent: Spend, outcome: Outcome): boolean {
       return change((s) => {
         const j = heard(s, c, spent, ['working']);
-        if (j) settle(j, outcome.state, outcome.reason);
-        return !!j;
+        if (!j) return false;
+        if (outcome.state === 'waiting') giveBack(j);
+        else settle(j, outcome.state, outcome.reason);
+        delete j.textFor;
+        if (outcome.needsKey) {
+          const { opened, ...mark } = outcome.needsKey;
+          j.needsKey = mark;
+          if (opened) j.keyStops = { ...j.keyStops, [c.machine]: opened };
+        }
+        return true;
       });
     },
 
@@ -370,7 +452,9 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         if (!j) return { wait: 'the job is no longer with this machine' };
         const held = s.jobs.find((x) => holder(x) === c.machine);
         const why = held ? `${c.machine} has ${held.id}` : closed(s, j);
-        return why ? { wait: why } : handOver(renewed(settle(j, 'working')));
+        if (why) return { wait: why };
+        delete j.keyStops?.[c.machine];
+        return handOver(begin(j));
       });
     },
 
@@ -384,7 +468,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         if (why) throw new GridError(`Can't give ${j.id} to ${m.name}: ${why}`);
         if (holder(j) === m.name) j.only = m.name;
         else putBack(j, m.name);
-        return j;
+        return shown(j);
       });
     },
 
@@ -393,7 +477,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
       return change((s) => {
         const j = find(s, ref);
         putBack(j);
-        return j;
+        return shown(j);
       });
     },
 
@@ -402,14 +486,14 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
       return change((s) => {
         const j = find(s, ref);
         putBack(j);
-        return settle(j, 'stopped');
+        return shown(settle(j, 'stopped'));
       });
     },
 
     /** Only reads. */
     status(): GridStatus {
       const s = load();
-      return { machines: s.machines, jobs: s.jobs.map(({ request, ...j }) => j) };
+      return { machines: s.machines, jobs: s.jobs.map(shown) };
     },
 
     // The rest is for the machine in charge only. No message reaches it.
@@ -417,6 +501,36 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
     /** It is looking after this repo now. Until it is again, jobs may start within `t`. */
     tend(repo: string, t: Tended): void {
       change((s) => { s.repos = [...s.repos.filter((r) => !sameRepo(r.repo, repo)), { ...t, repo, at: now() }]; });
+    },
+
+    /** Takes this machine's keys out of the text it keeps, which goes to other machines. `stamp` is from before the keys were read. */
+    hide(text: (t: string) => string, stamp: string): void {
+      change((s) => {
+        for (const j of s.jobs) {
+          j.task.title = text(j.task.title);
+          if (j.reason) j.reason = text(j.reason);
+          if (j.fix?.summary) j.fix.summary = inAll(j.fix.summary, text) as object;
+          if (j.request) Object.assign(j.request, { title: text(j.request.title), body: text(j.request.body) });
+          j.textFor = stamp;
+        }
+      });
+    },
+
+    /** The saved fixes of a repo that weren't searched for the keys this machine has now. */
+    unsearchedFixes(repo: string): { id: string; task: Task; fix: PackedFix }[] {
+      return load().jobs.filter((j) => j.fix && j.state !== 'done' && j.state !== 'publishing' && sameRepo(j.repo, repo) && unsearched(j.fixFor))
+        .map((j) => ({ id: j.id, task: j.task, fix: { ...j.fix!, bundle: bundleOf(j) } }));
+    },
+
+    /** That exact fix was searched. One with a key in it goes to nobody: the next machine starts over. */
+    searchedFix(id: string, commit: string, stamp: string, hasKey: boolean): void {
+      change((s) => {
+        const j = s.jobs.find((x) => x.id === id);
+        if (j?.fix?.commit !== commit || j.state === 'done' || j.state === 'publishing') return;
+        if (!hasKey) { j.fixFor = stamp; return; }
+        delete j.fix;
+        db.prepare('DELETE FROM bundles WHERE job = ?').run(id);
+      });
     },
 
     /** The finished jobs of a repo whose pull requests it has to open. */
@@ -431,6 +545,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         const j = find(s, id);
         if (j.state !== 'publishing' || j.attempts.length !== attempt) throw new GridError(`Attempt ${attempt} of ${j.id} isn't waiting for its pull request`);
         delete j.request;
+        delete j.textFor;
         if ('error' in result) return settle(j, 'failed', result.error);
         db.prepare('DELETE FROM bundles WHERE job = ?').run(j.id);
         return Object.assign(settle(j, 'done'), { pr: result.pr });
@@ -452,7 +567,8 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number 
         const j = s.jobs.find((x) => x.id === was.id);
         if (!j || j.state !== was.state || j.attempts.length !== was.attempts.length || j.label !== was.label) return false;
         if (!has) {
-          if (j.state !== 'waiting' || !j.labelled) return false;
+          // One that needs a key would go on by itself too.
+          if (!(j.state === 'waiting' || j.needsKey) || !j.labelled) return false;
           // One that was started keeps its attempt numbers, its fix and what it spent, for when the label is back.
           if (j.attempts.length) settle(j, 'stopped', 'its label was removed').unlabelled = true;
           else s.jobs = s.jobs.filter((x) => x !== j);

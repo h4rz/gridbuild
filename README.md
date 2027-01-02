@@ -57,6 +57,8 @@ gridbuild check 57               # checks a pull request or branch it didn't wri
 gridbuild watch                 # keeps working issues labelled `gridbuild`, one at a time
 gridbuild status                # tasks, what waits for approval, pull requests, AI spend and recent activity
 gridbuild approve <task id>     # lets a big task's plan go ahead
+gridbuild secret add            # saves the test keys your app needs, in your Mac's Keychain
+gridbuild needs-you             # one page with everything that waits for you
 ```
 
 ### Finding and building your app
@@ -153,7 +155,7 @@ The coding agent reads the issue's comments too, so a later decision in the thre
 - **GitHub:** issues are read with `gh`, and pull requests go to the repo behind `origin`. If you set `"github": { "repo": "owner/name" }`, it must be that same repo, or `origin` must be your fork of it (see [Contributing to someone else's repo](#contributing-to-someone-elses-repo)).
 - **Proof:** each `run` command builds the app, installs it on the device and opens it, then exits. `$GRIDBUILD_DEVICE_ID` holds the simulator or emulator id. Gridbuild checks that the app is really open, then the coding agent gets past anything in front of it, such as a welcome tour or a permission question. Only then does the device record, while the coding agent shows the problem, then the fix, within `seconds`. A recording that comes out empty or damaged is filmed again once. Set `deepLink` to start on the right screen. See [Tapping through the app](#tapping-through-the-app) for the tools it uses. While it fixes, the coding agent also runs your `run` command itself and checks the fix on the device before it finishes, so the fix step can take up to `buildMinutes` longer. If the after video still shows the fix not working, the coding agent gets what the device showed and tries again before the pull request opens (`proof.retries`: `gridbuild init` asks, 3 by default; 0 turns it off). Gridbuild builds the app only for the CPU type the simulator or emulator runs. Your project's own settings win: a list of CPU types without the emulator's, `ONLY_ACTIVE_ARCH = NO` in the repo, or your own `XCODE_XCCONFIG_FILE` passed with `agent.env`. Leave a platform out to skip its video. See [Device checks](#device-checks) for more devices. A simulator or emulator Gridbuild started is shut down when the command finishes; one that was already running is left alone. After Ctrl-C a simulator stays up for the next run.
 - **Coding agent:** `agent.provider` is `"claude"` (Claude Code, the default) or `"codex"` (OpenAI's Codex CLI). Also `agent.model`, `agent.minutes` (default 45), `agent.args` and `agent.env`. Permission prompts are off by default, because no one is there to answer them; set `agent.args` to change that. See [Models and accounts](#models-and-accounts) and [Security](#security).
-- **Keys your app needs:** Gridbuild builds in a fresh checkout, so a `.env` file that git ignores isn't there. Set the variable in your environment and list its name in `agent.env`. In an Expo app, `gridbuild doctor` names the `EXPO_PUBLIC_` settings the code reads that the build won't have; without one, an app can hang on its first screen.
+- **Keys your app needs:** Gridbuild builds in a fresh checkout, so a `.env` file that git ignores isn't there. On a Mac, save test keys with `gridbuild secret add` (see [App keys](#app-keys)). Or set the variable in your environment and list its name in `agent.env`, where the AI engineer can read it too. In an Expo app, `gridbuild doctor` names the `EXPO_PUBLIC_` settings the code reads that the build won't have; without one, an app can hang on its first screen.
 - **Plans:** `plan.check` (default `true`) asks for a plan before any code is written; `plan.threshold` (default `200`) is the estimated lines changed above which the plan waits for you. See [Big tasks](#big-tasks).
 - **Approvals:** `approval.label` (default `gridbuild-approved`) is the GitHub label that approves a plan; `approval.allowedUsers` adds people who may approve besides those with write access.
 - **Spending limits:** `"limits": { "perTaskUsd": 10, "perMonthUsd": 300 }`. See [Spending limits](#spending-limits).
@@ -209,6 +211,36 @@ Someone could write an issue to plant a bad lesson. So one is saved only when ev
 ## Big tasks
 
 The coding agent first reads the code and writes a short plan with an estimate of the lines it will change. Over `plan.threshold`, Gridbuild posts the plan on the issue (and keeps it in `runs/<task id>/plan.md`) and waits. Approve it with `gridbuild approve <task id>`, or on GitHub with the `gridbuild-approved` label or an `approve` reply from someone with write access. Then run `gridbuild once <task id>` and the coding agent follows the plan. Set `"plan": { "check": false }` to skip planning.
+
+## App keys
+
+Some apps don't open, or show an empty screen, without a key for a service they use. On a Mac, Gridbuild can keep those keys and use them when it builds your app. For now it takes only the `EXPO_PUBLIC_` settings of Expo apps:
+
+```sh
+gridbuild secret add                            # asks for each key it can tell is missing; it doesn't show while you paste
+gridbuild secret add EXPO_PUBLIC_MAPS_KEY --keys-file .env  # from a settings file, and nothing else in it
+gridbuild secret list                           # names only
+gridbuild secret remove EXPO_PUBLIC_MAPS_KEY    # or --all
+```
+
+**Use test keys, never live ones.** This stops accidental peeking. It isn't a wall against malicious code: the AI's code runs inside your app and its build, so bad code could read a key there, and a key inside an app can always be dug out. The last app Gridbuild built stays installed in the simulator or emulator, with its keys in it.
+
+- **Where they are.** Encrypted in your Mac's Keychain, with no extra password. Someone has to be logged in on that Mac's screen, because its Keychain is locked over SSH. While a saved key of any app can't be read, no job runs there. On Linux, Gridbuild refuses to keep keys rather than put them in a plain file. In a team, a job there that needs one waits for a Mac that has it, or for you to press Skip.
+- **Who builds.** Gridbuild does, in a folder of its own. The AI engineer asks for a build and gets back what it printed, with the keys taken out. While a Mac keeps keys, the coding agent and every command it starts run in a macOS sandbox that can't open the keys, those builds, the apps installed in a simulator, or the settings file you took the keys from. Another copy of a key on your Mac, such as a second `.env` file, isn't covered. Tests and package installs get no keys.
+- **Who gets them.** Only jobs whose text was all written by people with write access. `gridbuild check` uses them only for a branch of your own repo, and for a pull request only if the person who opened it has write access. Never code from a fork.
+- **What is published.** Keys are taken out of pull requests, notes, logs and prompts, and nothing is pushed if a commit has one in it. No job starts while a command or link in `gridbuild.json` has a saved key in it. Two kinds of value aren't hidden, because they are settings and not keys: a single plain word of up to 12 letters, such as `production`, and a part of your repo's own name. Nothing can take a key out of a video, so Gridbuild keeps no video in which the AI engineer reported a problem with a key. If your app shows a key anywhere else, so does its video.
+- **Is it working?** Gridbuild opens the app once with its keys, and starts its jobs only after that worked.
+- **More than one machine.** `gridbuild machines add` offers to send the keys to each machine, after a yes for each, over your own SSH. With no one at the terminal, `--keys-file` sends them only to this machine and the ones named in the command. Removing a machine deletes its keys; if it can't be reached, or its address leads to another machine by now, Gridbuild says they're still there.
+- **Signing files and service accounts** are refused.
+- **Codex** can't start its own sandbox inside this one. On a Mac that keeps keys, leave `--dangerously-bypass-approvals-and-sandbox` in `agent.args`; it's there by default.
+
+### When Gridbuild needs you
+
+If a job turns out to need a key you haven't given, it stops with its work saved, and other jobs go on. While `gridbuild watch` runs, your Mac shows one alert, and one reminder the next day, with the job's number and never the key's name. `gridbuild needs-you` opens a page on that Mac with everything that waits for you: keys, plans to approve and sign-ins that ended.
+
+Paste the key, tick any other machine that should get it, and press Save. Gridbuild opens the app with it and tells you if it works, and `gridbuild watch` carries on with the job. In [a team](#using-more-than-one-machine), any machine that has the key and opened the app with it carries on, unless you stopped the job or gave it to another machine. The machines never tell each other the key's name or value for that. If you started it with `gridbuild once`, run that again. The same goes for a task from a file and a dry run. Or press Skip: the job then finishes without it, and the pull request says NOT CHECKED, and why, for what couldn't be seen. A key you already saved stays until you remove it.
+
+The page only answers on the Mac itself (`127.0.0.1`), not on your network. Its link works once and ends after ten minutes, and other websites can't use it. It runs only while `gridbuild watch` or `gridbuild needs-you` does.
 
 ## Spending limits
 
@@ -359,6 +391,7 @@ List more devices to film the after-state on: other sizes, dark mode, large text
 - **Accounts connected to Claude.** Claude Code can use accounts you connected at claude.ai, such as mail or documents. Gridbuild turns them off, because the AI engineer reads issue text that strangers can write. To turn them back on, add `"ENABLE_CLAUDEAI_MCP_SERVERS"` to `agent.env`. MCP servers you set up in Claude Code itself still load.
 - **What it publishes.** Pull requests and issue notes have secrets removed first. Full build and test logs stay on your machine.
 - **Who can merge.** Give Gridbuild a GitHub account that can't merge on its own: protect the base branch with a required review. `gridbuild doctor` warns when it can.
+- **Keys your app needs.** Kept in the Mac's Keychain and away from the coding agent's own commands. That stops a peek, not hostile code. See [App keys](#app-keys).
 - **What it can still reach.** This is not a security boundary. With permission prompts off, the coding agent runs as your user and can read what you can. Run Gridbuild under its own user, signed in to `gh` with a token that can only reach this repo.
 
 Your code goes only to the AI provider you already use, on your own account.

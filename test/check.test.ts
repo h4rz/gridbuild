@@ -1,18 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA } from '../src/agent/prompt.ts';
+import { keepKeys, keyTimes, tried } from '../src/app-keys.ts';
 import { checkChange, checkExitCode, checkJson, findTarget, formatCheck, type CheckOptions } from '../src/check.ts';
-import { parseConfig } from '../src/config.ts';
-import { run } from '../src/exec.ts';
+import { parseConfig, type Config } from '../src/config.ts';
+import { run, type Exec } from '../src/exec.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
 import { failedAssertion } from '../src/proof/regression.ts';
 import { fileQueue } from '../src/queue.ts';
 import type { AgentJob, AgentResult } from '../src/types.ts';
+import { pretendMac } from './pretend-mac.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
 
 const OLD = 'export const greeting = (name) => `Helo, ${name}!`;\n';
@@ -21,7 +23,7 @@ const spec = (title: string, body: string) => `import assert from 'node:assert/s
 const GOOD_TEST = { 'test/greeting.test.js': spec('says Hello', "assert.equal(app.greeting('Sam'), 'Hello, Sam!')") };
 
 /** An app on "GitHub" (a local origin) with pull request 7, and a clone of it to run the check in. */
-async function setup(change: Record<string, string>, o: { npmFails?: string; fork?: boolean; config?: object; drive?: (job: AgentJob) => Partial<AgentResult>; run?: string; base?: Record<string, string> } = {}) {
+async function setup(change: Record<string, string>, o: { npmFails?: string; fork?: boolean; access?: string; config?: object; drive?: (job: AgentJob) => Partial<AgentResult>; run?: string; base?: Record<string, string> } = {}) {
   const origin = await fixtureRepo({ 'package.json': '{ "type": "module" }\n', '.gitignore': 'node_modules/\n', 'src/greeting.js': OLD, ...o.base });
   const before = await gitIn(origin, 'rev-parse', 'HEAD');
   await gitIn(origin, 'checkout', '-q', '-b', 'fix-greeting');
@@ -40,10 +42,11 @@ async function setup(change: Record<string, string>, o: { npmFails?: string; for
   const repo = join(tempDir(), 'app');
   await run('git', ['clone', '-q', origin, repo]);
   const state = tempDir('gridbuild-state-');
-  const pr = { number: 7, title: 'Spell the greeting right', body: 'It said "Helo".', url: 'https://github.com/o/app/pull/7', headRefName: 'fix-greeting', headRefOid: after, baseRefName: 'main', baseRefOid: main, isCrossRepository: !!o.fork };
+  const pr = { number: 7, title: 'Spell the greeting right', body: 'It said "Helo".', url: 'https://github.com/o/app/pull/7', headRefName: 'fix-greeting', headRefOid: after, baseRefName: 'main', baseRefOid: main, isCrossRepository: !!o.fork, author: { login: 'sam' } };
   const installed: string[] = [];
   const exec = gitAndFakes((cmd, args, opts) => {
     if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view') return { stdout: JSON.stringify(pr) };
+    if (cmd === 'gh' && args[1]?.includes('/collaborators/sam/')) return { stdout: o.access ?? 'write' };
     if (cmd === 'npm') {
       installed.push(readFileSync(join(opts.cwd!, 'package-lock.json'), 'utf8').trim());
       if (o.npmFails === installed.at(-1)) return { code: 1 };
@@ -177,6 +180,20 @@ test('check: code from a fork needs --allow-fork, before any of it is fetched', 
   await assert.rejects(t.check({}, 'theirs'), /comes from a fork/);
 });
 
+test('check: keys are only for a pull request by someone who can still write to the repo', async () => {
+  for (const [access, may] of [['write', true], ['read', false]] as const) {
+    const t = await setup({ 'src/greeting.js': NEW }, { access });
+    assert.equal(await (await findTarget(t.exec, t.deps.config, '7')).mayUseKeys(), may, access);
+  }
+});
+
+test('check: a branch gets keys only when it is on the repo itself, not on a fork of it', async () => {
+  const t = await setup({ 'src/greeting.js': NEW });
+  const may = async (fork?: object) => (await findTarget(t.exec, { ...t.deps.config, github: { ...t.deps.config.github, fork } } as Config, 'fix-greeting')).mayUseKeys();
+  assert.equal(await may(), true);
+  assert.equal(await may({ upstream: 'up/app', fork: 'o/app', owner: 'o', remote: 'origin' }), false);
+});
+
 test('check: a branch, here or on origin, and what can not be checked', async () => {
   const t = await setup({ 'src/greeting.js': NEW, ...GOOD_TEST });
   const r = await t.check({ testName: 'says Hello' }, 'fix-greeting');
@@ -228,4 +245,41 @@ test('cli: check reports a check that could not run as exit code 2, also as JSON
   assert.deepEqual([answer.version, answer.result], [1, 'ERROR']);
   assert.match(answer.reason, /No branch "nope"/);
   assert.ok(!existsSync(join(state, 'check')));
+});
+
+test('check: an app that doesn\'t open with its keys is not built with them', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const t = await setup({ 'src/greeting.js': NEW }, { run: 'echo "error: it is broken"; exit 1' });
+  const mac = pretendMac();
+  const builds: string[] = [];
+  const exec = (async (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('get-url')) return { code: 0, stdout: 'https://github.com/o/app.git\n', stderr: '', timedOut: false };
+    if (cmd === '/bin/sh') builds.push(opts!.cwd!);
+    const r = mac.handle(cmd, args, opts?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : t.exec(cmd, args, opts);
+  }) as Exec;
+  await keepKeys(exec, 'o/app', { EXPO_PUBLIC_SHOP_KEY: 'made-up-check-key' });
+  const d = { ...t.deps, exec };
+  await assert.rejects(checkChange(d, await findTarget(exec, d.config, '7'), {}), /didn't open here with its keys/);
+  assert.equal(builds.length, 1, 'only the try, and nothing of the change');
+});
+
+test('check: after a build with keys that failed, the next one starts from nothing it left', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.HOME = tempDir('gridbuild-home-');
+  const notes = tempDir();
+  const t = await setup({ 'src/greeting.js': NEW }, { base: { 'build.sh': `[ ! -e node_modules ] || touch ${notes}/reused; touch ${notes}/built; mkdir -p node_modules; ! grep -q Helo src/greeting.js` }, run: 'sh build.sh' });
+  const mac = pretendMac();
+  const exec = (async (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('get-url')) return { code: 0, stdout: 'https://github.com/o/app.git\n', stderr: '', timedOut: false };
+    const r = mac.handle(cmd, args, opts?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : t.exec(cmd, args, opts);
+  }) as Exec;
+  await keepKeys(exec, 'o/app', { EXPO_PUBLIC_SHOP_KEY: 'made-up-check-key' });
+  await tried('o/app', keyTimes('o/app'));
+  const d = { ...t.deps, exec, devices: [{ ...fakeDevice('ios'), frontApp: async () => 'com.app' }] };
+  const r = await checkChange(d, await findTarget(exec, d.config, '7'), {});
+  assert.match(r.checks.find((c) => c.id === 'ios-video')!.reason!, /it works in the after video/);
+  assert.deepEqual(readdirSync(notes), ['built']);
 });

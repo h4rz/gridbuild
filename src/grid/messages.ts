@@ -13,7 +13,7 @@ import type { Spend } from '../limits.ts';
 import { GridError, type Claim, type GridStatus, type Job, type JobList, type Machine, type NewJob, type Outcome, type PackedFix, type Platform, type PrText, type Work } from './jobs.ts';
 
 /** Raised when a message changes shape, so an older Gridbuild is told to update instead of guessing. */
-const VERSION = 1;
+const VERSION = 2;
 /** Starts the reply's line. A shell's startup files may print lines of their own before it. */
 const MARK = 'gridbuild-reply ';
 
@@ -60,13 +60,24 @@ const fixOf = (v: unknown): PackedFix => {
   const f = object(v, 'fix');
   return {
     base: commit(f.base, 'fix.base'), commit: commit(f.commit, 'fix.commit'),
-    summary: maybe(f.summary, object, 'fix.summary'), bundle: match(f.bundle, /^[A-Za-z0-9+/]+=*$/, 'fix.bundle'),
+    summary: maybe(f.summary, object, 'fix.summary'),
+    authors: maybe(f.authors, (v) => list(v, (a) => (typeof a === 'string' ? a : bad('fix.authors')), 'fix.authors'), 'fix.authors'), bundle: match(f.bundle, /^[A-Za-z0-9+/]+=*$/, 'fix.bundle'),
   };
 };
 
 const spend = (v: unknown): Spend => {
   const s = object(v, 'spent');
   return { usd: amount(s.usd, 'spent.usd'), runs: amount(s.runs, 'spent.runs'), unknown: amount(s.unknown, 'spent.unknown') };
+};
+
+const keyMark = (v: unknown) => {
+  const k = object(v, 'outcome.needsKey');
+  return { salt: text(k.salt, 'outcome.needsKey.salt'), hash: match(k.hash, /^[0-9a-f]{64}$/, 'outcome.needsKey.hash'), opened: maybe(k.opened, text, 'outcome.needsKey.opened') };
+};
+
+const keysFor = (v: unknown) => {
+  const k = object(v, 'keysFor');
+  return { stops: list(k.stops, (j) => text(j, 'keysFor.stops'), 'keysFor.stops'), opened: text(k.opened, 'keysFor.opened') };
 };
 
 const newJob = (v: unknown): NewJob => {
@@ -91,6 +102,7 @@ function apply(jobs: JobList, from: string, type: unknown, b: Fields): unknown {
         freeDiskGb: maybe(b.freeDiskGb, amount, 'freeDiskGb'),
         month: match(b.month, /^\d{4}-\d{2}$/, 'month'),
         spent: spend(b.spent),
+        keysFor: maybe(b.keysFor, keysFor, 'keysFor'),
       }, { look: maybe(b.look, flag, 'look'), job: maybe(b.job, newJob, 'job') });
     case 'renew':
       return jobs.renew(claim(), spend(b.spent), b.fix === undefined ? undefined : fixOf(b.fix));
@@ -106,6 +118,7 @@ function apply(jobs: JobList, from: string, type: unknown, b: Fields): unknown {
       return jobs.end(claim(), spend(b.spent), {
         state: oneOf(o.state, ['waiting', 'failed', 'blocked'], 'outcome.state'),
         reason: o.reason === undefined ? undefined : text(o.reason, 'outcome.reason'),
+        needsKey: maybe(o.needsKey, keyMark, 'outcome.needsKey'),
       });
     }
     case 'resume': return jobs.resume(claim(), spend(b.spent));

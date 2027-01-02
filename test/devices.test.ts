@@ -174,6 +174,20 @@ test('android: a recorder that fails at once, or stops before the filming is don
   await assert.rejects(rec.stop(), /stopped recording before the filming was done/);
 });
 
+test('android: a recording that can\'t be copied doesn\'t stay on the device, or that is said', async () => {
+  let stuck = false;
+  const recorder: { end?: () => void } = {};
+  const exec = fakeExec((_cmd, args) => {
+    if (args.includes('kill')) recorder.end?.();
+    return args[2] === 'pull' ? { code: 1, stderr: 'No space left on device' } : args.includes('rm') && stuck ? { code: 1, stderr: 'device offline' } : {};
+  });
+  const android = androidEmulator({ sdkDir: '/sdk', exec, start: fakeStart('4242\n', 0, recorder).start });
+  await assert.rejects((await android.record('emulator-5554', '/tmp/x.mp4')).stop(), /No space left/);
+  assert.match(exec.calls.at(-1)!.args.join(' '), /^-s emulator-5554 shell rm -f \/sdcard\/gridbuild-\d+\.mp4$/);
+  stuck = true;
+  await assert.rejects((await android.record('emulator-5554', '/tmp/x.mp4')).stop(), /No space left.*couldn't be deleted from the device: \/sdcard\/gridbuild-/);
+});
+
 test('ios: the open app is the one that started last, never Apple\'s own or a test runner', async () => {
   const list = (...apps: string[]) => ['PID\tStatus\tLabel', '-\t0\tcom.apple.homed', ...apps].join('\n');
   let listed = list('100\t0\tUIKitApplication:com.example.old[1a][rb-legacy]', '90\t0\tUIKitApplication:com.example.app[2b][rb-legacy]', '300\t0\tUIKitApplication:com.apple.Preferences[3c][rb-legacy]', '400\t0\tUIKitApplication:com.example.uitests.xctrunner[4d][rb-legacy]');

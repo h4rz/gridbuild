@@ -4,7 +4,9 @@ import { writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { firstLine, run, type Exec, type RunOptions } from '../exec.ts';
 import type { PullRequest, Task } from '../types.ts';
+import { knowAllKeys } from '../app-keys.ts';
 import { AI_LABEL_DESCRIPTION } from '../public-repo.ts';
+import { redact } from '../redact.ts';
 import { resolveRepo, type Fork } from '../github.ts';
 import { branchFor } from '../worktree.ts';
 
@@ -140,14 +142,17 @@ export function githubHost(opts: { repoDir: string; baseBranch: string; stateDir
       const labels = fork ? [] : req.labels ?? [];
       if (labels.length) await ensureLabels(target, labels);
       const bodyFile = join(req.runDir, 'pr-body.md');
-      await writeFile(bodyFile, req.body);
+      // Last of all: a key may have been saved during the push, or while GitHub answered.
+      await knowAllKeys(exec);
+      const title = redact(req.title);
+      await writeFile(bodyFile, redact(req.body));
       if (existing) {
         // Refresh the title and description, so proof filmed after a resume shows up on the PR.
-        await gh(['pr', 'edit', String(existing.number), '--repo', target, '--title', req.title, '--body-file', bodyFile, ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
+        await gh(['pr', 'edit', String(existing.number), '--repo', target, '--title', title, '--body-file', bodyFile, ...labels.flatMap((l) => ['--add-label', l])], { timeoutMs: 300_000 });
         return toPr(existing.url, existing.number);
       }
       const head = fork ? `${fork.owner}:${req.branch}` : req.branch;
-      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', req.title, '--body-file', bodyFile, ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])], { timeoutMs: 300_000 });
+      const out = await gh(['pr', 'create', '--repo', target, '--base', opts.baseBranch, '--head', head, '--title', title, '--body-file', bodyFile, ...(req.draft || fork ? ['--draft'] : []), ...labels.flatMap((l) => ['--label', l])], { timeoutMs: 300_000 });
       const url = out.split('\n').reverse().find((l) => l.startsWith('https://'));
       if (!url) throw new Error(`gh pr create gave no URL: ${firstLine(out)}`);
       const pr = toPr(url);

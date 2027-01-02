@@ -2,19 +2,20 @@
 // correct pull request at the end. Only GitHub, SSH and the coding agent are pretend (see grid-machine.ts).
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Job, JobState } from '../src/grid/jobs.ts';
+import { requestSkip } from '../src/needs/jobs.ts';
 import { fixtureRepo, gitIn, tempDir } from './fakes.ts';
-import { IN_CHARGE, openList, readLabels, readPrs } from './grid-machine.ts';
+import { IN_CHARGE, KEY, openList, readLabels, readPrs, VALUE } from './grid-machine.ts';
 
 const running = new Set<ChildProcess>();
 after(() => { for (const p of running) p.kill('SIGKILL'); });
 
 async function team(...names: string[]) {
   const world = tempDir('gridbuild-team-');
-  const seed = await fixtureRepo({ 'a.txt': 'Helo\n' });
+  const seed = await fixtureRepo({ 'a.txt': 'Helo\n', 'app.ts': `start(process.env.${KEY});\n` });
   await gitIn(world, 'clone', '-q', '--bare', seed, 'origin.git');
   mkdirSync(join(world, 'prs'));
   writeFileSync(join(world, 'labels'), '["gridbuild"]');
@@ -41,6 +42,9 @@ async function team(...names: string[]) {
         wake: () => p.kill('SIGCONT'),
       };
     },
+    /** The app as the fix makes it builds only with a key. */
+    needsKey: () => writeFileSync(join(world, 'needs-key'), ''),
+    saveKey: (name: string) => execFileSync(process.execPath, [join(import.meta.dirname, 'grid-machine.ts'), 'key', world, name], { env: { ...process.env, HOME: join(world, name, 'home') } }),
     hold: (name: string, step: string) => writeFileSync(join(world, `hold-${name}-${step}`), ''),
     letGo: (name: string, step: string) => rmSync(join(world, `hold-${name}-${step}`)),
     async until(what: string, ok: () => boolean) {
@@ -182,4 +186,51 @@ test('a job a person stops ends on its machine, and comes back when they say so'
   t.jobs.assign('7', 'laptop');
   await t.onePullRequest('laptop');
   assert.ok(existsSync(join(t.world, 'laptop/state/worktrees/github-7-old-1/a.txt')), 'the half-done fix is kept');
+});
+
+test('a job that stops for a key goes on by itself on the machine that has it, from the same fix', limit, async () => {
+  const t = await team('desk', 'laptop', 'studio');
+  t.needsKey();
+  t.start('desk', 'no-work');
+  t.start('laptop');
+  await t.state('blocked');
+  assert.equal(t.job()!.reason, 'needs a key');
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(t.job()!.attempts.length, 1, 'nobody has the key, so nobody tries again');
+  t.saveKey('studio');
+  t.start('studio');
+  await t.onePullRequest('laptop');
+  assert.deepEqual(t.job()!.attempts.map((a) => a.machine), ['laptop', 'studio']);
+  assert.deepEqual(t.read('fixing'), ['laptop'], 'the fix was made once');
+  await t.until('the laptop to stop waiting for the key', () => t.read('laptop/state/queue.json').some((l) => /"state": "failed"/.test(l)));
+  const messages = t.read('messages').join('\n');
+  assert.ok(messages.includes('needs a key') && messages.includes('keysFor'));
+  assert.ok(!messages.includes(KEY) && !messages.includes(VALUE), 'never the name or the value');
+});
+
+test('a job that stops for a key goes on by itself where it stopped, once the key is there', limit, async () => {
+  const t = await team('desk', 'laptop', 'studio');
+  t.needsKey();
+  t.start('desk', 'no-work');
+  t.start('laptop');
+  await t.state('blocked');
+  t.start('studio');
+  t.saveKey('laptop');
+  await t.onePullRequest('laptop');
+  assert.deepEqual(t.job()!.attempts.map((a) => a.machine), ['laptop']);
+  assert.deepEqual(t.read('fixing'), ['laptop']);
+});
+
+test('a job told to go on without its key finishes where it stopped, and says what it didn\'t check', limit, async () => {
+  const t = await team('desk', 'laptop');
+  t.needsKey();
+  t.start('desk', 'no-work');
+  t.start('laptop');
+  await t.state('blocked');
+  await requestSkip(join(t.world, 'laptop/state'), 'github-7');
+  await t.onePullRequest('laptop');
+  assert.equal(t.job()!.attempts.length, 1);
+  const { body } = readPrs(t.world)[0];
+  assert.match(body, /NOT CHECKED/);
+  assert.ok(!body.includes(KEY));
 });

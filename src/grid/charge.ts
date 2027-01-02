@@ -2,12 +2,16 @@
 // the list, opens the pull requests of finished jobs, and keeps the labels on GitHub right.
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { hideAllKeys, keyStamp, knowAllKeys, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
 import { BLOCKED, FAILED, labels, watchedIssues, WORKING, type GitHub } from '../backlog.ts';
 import { AI_DISCLOSURE } from '../pr/body.ts';
+import { KeyInCommit, refuseKeyInCommits } from '../proof/keyed.ts';
+import { hideKeys, redact } from '../redact.ts';
 import { AI_LABEL, capMessage } from '../public-repo.ts';
 import type { RunnerDeps } from '../runner.ts';
+import type { Task } from '../types.ts';
 import { branchFor, git } from '../worktree.ts';
-import type { JobList, JobState, Tended } from './jobs.ts';
+import type { JobList, JobState, PackedFix, Tended } from './jobs.ts';
 import { platformsOf } from './work.ts';
 import type { Team } from './team.ts';
 
@@ -47,7 +51,35 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
     jobs.tend(repo, { ...pulls, perMonthUsd: d.config.limits.perMonthUsd, only: o.only });
   };
 
+  /** Someone may have pasted a key of this machine into an issue or a fix. */
+  const keysKnown = async () => {
+    const stamp = keyStamp();
+    await knowAllKeys(d.exec);
+    jobs.hide(hideKeys, stamp);
+    return stamp;
+  };
+
+  /** A key may be saved here after a fix was: another machine gets that fix only once it was searched. */
+  const search = async () => {
+    const stamp = await keysKnown();
+    for (const { id, task, fix } of jobs.unsearchedFixes(repo)) {
+      await attempt(`the saved fix of ${id}`, async () => {
+        try {
+          await fetchFix(d, task, fix);
+          jobs.searchedFix(id, fix.commit, stamp, false);
+        } catch (err) {
+          if (!(err instanceof KeyInCommit)) throw err;
+          jobs.searchedFix(id, fix.commit, stamp, true);
+          await d.activity.log('job.fix-dropped', { task: task.id, error: message(err) });
+        } finally {
+          await forgetFix(d, task);
+        }
+      });
+    }
+  };
+
   const look = async () => {
+    await keysKnown();
     if (max !== undefined) {
       pulls = counting;
       const open = await d.host.openPrs!();
@@ -65,11 +97,12 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
     for (const issue of issues) {
       if (known.some((j) => j.task.ref === String(issue.number))) continue;
       const task = await free(issue);
-      if (task && jobs.add({ repo, task, platforms: platformsOf(d), agent: d.config.agent.provider, labelled: true })) await d.activity.log('job.added', { task: task.id });
+      if (task && jobs.add({ repo, task: { ...task, title: withoutKeyNames(redact(task.title)) }, platforms: platformsOf(d), agent: d.config.agent.provider, labelled: true })) await d.activity.log('job.added', { task: task.id });
     }
   };
 
   const publish = async () => {
+    await keysKnown();
     for (const job of jobs.unpublished(repo)) {
       const id = job.task.id;
       if (!first.has(job.id)) first.set(job.id, Date.now());
@@ -84,9 +117,11 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
         // Stopping: the next start does it.
         if (d.signal?.aborted) return;
         const given = err instanceof Refused || Date.now() - first.get(job.id)! > PUBLISH_MS;
-        await d.activity.log('publish.failed', { task: id, error: message(err), again: !given });
+        // The other machines read it.
+        const error = await hideAllKeys(d.exec) ? withoutKeyNames(redact(message(err))) : UNREADABLE;
+        await d.activity.log('publish.failed', { task: id, error, again: !given });
         if (!given) continue;
-        jobs.published(job.id, job.attempt, { error: message(err) });
+        jobs.published(job.id, job.attempt, { error });
       }
       first.delete(job.id);
     }
@@ -107,6 +142,7 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
       await attempt('issues', look);
       await attempt('list', async () => tend());
     }
+    await attempt('saved fixes', search);
     await attempt('pull requests', publish);
     await attempt('labels', label);
   };
@@ -129,6 +165,28 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
 /** Trying again would not help. */
 class Refused extends Error {}
 
+const publishDir = (config: RunnerDeps['config'], task: Task) => join(config.stateDir, 'publish', task.id);
+const fixRef = (task: Task) => `refs/gridbuild/${task.id}`;
+/** Gets a saved fix into this repo, under a name of its own, and looks for this machine's keys in its commits. */
+async function fetchFix({ exec, config }: RunnerDeps, task: Task, fix: PackedFix): Promise<string> {
+  const dir = publishDir(config, task);
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, 'fix.bundle');
+  await writeFile(file, Buffer.from(fix.bundle, 'base64'));
+  // Into refs of its own: a job on this machine may be fetching too.
+  const fetch = (from: string, head: string, to: string) => git(exec, config.repoDir, ['fetch', '--no-write-fetch-head', '--no-tags', '--refmap=', from, `+refs/heads/${head}:${to}`], 300_000);
+  const ref = fixRef(task);
+  await fetch('origin', config.baseBranch, 'refs/gridbuild/base');
+  await fetch(file, branchFor(task.id), ref);
+  if ((await git(exec, config.repoDir, ['rev-parse', ref])) !== fix.commit) throw new Refused('What arrived is not the commit that was tested and filmed');
+  await refuseKeyInCommits(exec, { worktree: config.repoDir, base: fix.base, head: fix.commit, runDir: dir });
+  return dir;
+}
+async function forgetFix({ exec, config }: RunnerDeps, task: Task): Promise<void> {
+  await git(exec, config.repoDir, ['update-ref', '-d', fixRef(task)]);
+  await rm(publishDir(config, task), { recursive: true, force: true });
+}
+
 /** Pushes the exact commit that was tested and filmed, and opens its pull request, or finds the one a run before a restart opened. */
 async function openPr(d: RunnerDeps, job: ReturnType<JobList['unpublished']>[number]): Promise<string> {
   const { exec, config } = d;
@@ -136,16 +194,7 @@ async function openPr(d: RunnerDeps, job: ReturnType<JobList['unpublished']>[num
   const branch = branchFor(task.id);
   const others = (await d.sources.find((s) => s.name === task.source)?.openPullRequests?.(task)) ?? [];
   if (others.length) throw new Refused(`There is another open pull request for it already: ${others.join(', ')}`);
-  const dir = join(config.stateDir, 'publish', task.id);
-  await mkdir(dir, { recursive: true });
-  const file = join(dir, 'fix.bundle');
-  await writeFile(file, Buffer.from(fix.bundle, 'base64'));
-  // Into refs of its own: a job on this machine may be fetching too.
-  const fetch = (from: string, head: string, to: string) => git(exec, config.repoDir, ['fetch', '--no-write-fetch-head', '--no-tags', '--refmap=', from, `+refs/heads/${head}:${to}`], 300_000);
-  const ref = `refs/gridbuild/${task.id}`;
-  await fetch('origin', config.baseBranch, 'refs/gridbuild/base');
-  await fetch(file, branch, ref);
-  if ((await git(exec, config.repoDir, ['rev-parse', ref])) !== fix.commit) throw new Refused('What arrived is not the commit that was tested and filmed');
+  const dir = await fetchFix(d, task, fix).catch((err) => { throw err instanceof KeyInCommit ? new Refused(message(err)) : err; });
   // Without the repo's own hooks: they would look at the code in this folder, which is not what is pushed.
   const push = await exec('git', ['push', '--no-verify', 'origin', `${fix.commit}:refs/heads/${branch}`], { cwd: config.repoDir, timeoutMs: 300_000 });
   if (push.code !== 0) {
@@ -156,15 +205,14 @@ async function openPr(d: RunnerDeps, job: ReturnType<JobList['unpublished']>[num
   if (d.host.head && (await d.host.head(at)) !== fix.commit) throw new Refused(`${branch} on GitHub is no longer at the commit that was tested and filmed`);
   // What a public repo needs holds whatever the settings were on the machine that wrote it.
   const { publicRepo } = config;
-  const { title, body } = job.pr;
+  const [title, body] = [redact(job.pr.title), redact(job.pr.body)];
   const pr = await d.host.open({
     task, ...at, title, runDir: dir,
     body: publicRepo && !body.includes(AI_DISCLOSURE) ? `${AI_DISCLOSURE}\n\n${body}` : body,
     draft: job.pr.draft || !!publicRepo?.draft,
     labels: publicRepo ? [...new Set([...job.pr.labels, AI_LABEL])] : job.pr.labels,
   });
-  await git(exec, config.repoDir, ['update-ref', '-d', ref]);
-  await rm(dir, { recursive: true, force: true });
+  await forgetFix(d, task);
   return pr.url;
 }
 

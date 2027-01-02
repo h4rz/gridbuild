@@ -2,6 +2,7 @@
 // read posted back on the issue, and plan approvals from people with write access (or listed in
 // approval.allowedUsers): the approval label, or an `approve` reply.
 import { firstLine, run, type Exec } from './exec.ts';
+import { cut } from './redact.ts';
 import type { Source, Task } from './types.ts';
 
 const FIELDS = 'number,title,body,url,labels,author,comments';
@@ -29,16 +30,21 @@ export function issueToTask(issue: GhIssue): Task {
   // Every comment, oldest first: a later decision in the thread often changes what the issue asks for.
   const comments = (issue.comments ?? []).filter((c) => c.body?.trim()).slice(-MAX_COMMENTS).map((c) => {
     const text = c.body!.trim();
-    return `${c.author?.login ?? 'someone'}${c.createdAt ? ` (${c.createdAt.slice(0, 10)})` : ''}: ${text.length > MAX_COMMENT_CHARS ? `${text.slice(0, MAX_COMMENT_CHARS)} [cut]` : text}`;
+    return `${c.author?.login ?? 'someone'}${c.createdAt ? ` (${c.createdAt.slice(0, 10)})` : ''}: ${cut(text, MAX_COMMENT_CHARS, ' [cut]')}`;
   });
   const thread = comments.length ? `Comments, oldest first (a newer comment overrides older ones and the description):\n\n${comments.join('\n\n')}` : '';
   const body = [issue.body?.trim() ?? '', labels.length ? `Labels: ${labels.join(', ')}` : '', thread].filter(Boolean).join('\n\n');
   return { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body, url: issue.url, authors: issueAuthors(issue) };
 }
 
-/** "owner/repo" from a GitHub remote, including SSH host aliases such as `git@github.com-work:owner/repo.git`. */
+/**
+ * "owner/repo" from a GitHub remote, including SSH host aliases such as `git@github.com-work:owner/repo.git`. The
+ * whole address counts: another host with github.com in its path or name isn't GitHub, and must not get an app's keys.
+ */
 export function parseRemote(url: string): string | undefined {
-  return /github\.com(?:-[\w.-]+)?[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1];
+  const host = '(?:www\\.|ssh\\.)?github\\.com';
+  const from = `(?:(?:https?|git)://(?:[^@/\\s]+@)?${host}(?::\\d+)?/|ssh://(?:[^@/\\s]+@)?${host}(?:-[\\w-]+)?(?::\\d+)?/|(?:[^@/:\\s]+@)?${host}(?:-[\\w-]+)?:/?)`;
+  return new RegExp(`^${from}([^/\\s]+/[^/\\s]+?)(?:\\.git)?/?$`).exec(url.trim())?.[1];
 }
 
 /**

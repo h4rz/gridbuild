@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { redact } from './redact.ts';
 import type { Activity, ActivityEvent } from './types.ts';
 
+const OWN_WORDS = new Set(['task', 'step', 'platform', 'agent']);
+
 function redactAll(value: unknown): unknown {
   if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map(redactAll);
@@ -11,11 +13,16 @@ function redactAll(value: unknown): unknown {
   return value;
 }
 
-export function fileActivity(stateDir: string, echo?: (line: string) => void): Activity {
+/** Without any text but Gridbuild's own words, and with the numbers: the limits count on them. */
+const noText = (data: object) => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, typeof v === 'number' || typeof v === 'boolean' || OWN_WORDS.has(k) ? v : v === undefined ? v : '(not shown)']));
+
+/** `know` learns of app keys saved since the last event, so they are left out too. When it can't, it says false, and the event keeps no text. */
+export function fileActivity(stateDir: string, echo?: (line: string) => void, know?: () => Promise<boolean>): Activity {
   const file = join(stateDir, 'activity.jsonl');
   return {
     async log(type, data = {}) {
-      const event = redactAll({ ts: new Date().toISOString(), type, ...data }) as ActivityEvent;
+      const known = !know || await know();
+      const event = redactAll({ ts: new Date().toISOString(), type, ...(known ? data : noText(data)) }) as ActivityEvent;
       await mkdir(dirname(file), { recursive: true });
       await appendFile(file, JSON.stringify(event) + '\n', { mode: 0o600 });
       echo?.(formatEvent(event));

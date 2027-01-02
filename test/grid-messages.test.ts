@@ -73,7 +73,7 @@ test('a lost reply loses no job', async () => {
 
 test('a machine can only speak for itself, and a bad message changes nothing', () => {
   const { jobs } = setup();
-  const say = (m: unknown, from = 'laptop') => answer(jobs, from, typeof m === 'string' ? m : JSON.stringify({ v: 1, ...(m as object) }));
+  const say = (m: unknown, from = 'laptop') => answer(jobs, from, typeof m === 'string' ? m : JSON.stringify({ v: 2, ...(m as object) }));
   assert.match(say({ type: 'ask', body: { ...able, name: 'desk' } }), /"attempt":1/);
   assert.deepEqual(jobs.status().machines.map((m) => m.name), ['laptop']);
   const claim = { job: 'acme/app#42', attempt: 1, spent: free };
@@ -83,7 +83,7 @@ test('a machine can only speak for itself, and a bad message changes nothing', (
   assert.match(say({ type: 'published', body: claim }), /Not a valid message: type/);
   assert.match(say('{'), /not JSON/);
   assert.match(say({ type: 'status', body: {} }, '-oProxyCommand=x'), /machine name/);
-  assert.match(say({ v: 2, type: 'status', body: {} }), /different versions/);
+  assert.match(say({ v: 1, type: 'status', body: {} }), /different versions/);
   assert.equal(JSON.stringify(jobs.status().jobs), before);
 });
 
@@ -123,7 +123,7 @@ test('renewing keeps the newest fix, and stops for good when the versions differ
   const { bundle, ...saved } = newer;
   assert.deepEqual(jobs.status().jobs[0].fix, saved);
 
-  const updated = sshGrid(fakeExec(() => ({ stdout: 'gridbuild-reply {"v":2,"ok":true,"value":true}\n' })), { host: 'desk', args: [] });
+  const updated = sshGrid(fakeExec(() => ({ stdout: 'gridbuild-reply {"v":3,"ok":true,"value":true}\n' })), { host: 'desk', args: [] });
   const old = keepClaim(updated, work, () => free, 5);
   await until(() => old.lost.aborted);
 });

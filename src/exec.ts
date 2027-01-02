@@ -2,6 +2,7 @@
 // always with a timeout. Commands run in their own process group so a hung grandchild
 // (for example `simctl` under `xcrun`) is killed along with its parent.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { hideKeys } from './redact.ts';
 
 export interface RunOptions {
   cwd?: string;
@@ -268,7 +269,7 @@ export function firstLine(text: string): string {
 
 /** The part of a failed build's output that says why: Gradle's own summary, the compiler's errors, or else the last lines. */
 export function usefulEnd(output: string, max = 15): string {
-  const lines = output.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
+  const lines = hideKeys(output).split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
   const errors = [...new Set(lines.filter((l) => /(^|\s)(fatal )?error: |^e: /.test(l)))].slice(0, max);
   const from = lines.findIndex((l) => l.startsWith('* What went wrong:'));
   const to = lines.findIndex((l, i) => i > from && l.startsWith('* Try:'));

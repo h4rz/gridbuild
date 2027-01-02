@@ -19,9 +19,14 @@ import { toClip, videoLink } from './proof/clip.ts';
 import { deviceSession, devicesEnv, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, startDeviceSession, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { installPackages } from './packages.ts';
-import { redact, writePrivate } from './redact.ts';
+import { hideSavedKeys, jobKeys, jobWaits, knowAllKeys, mayUseKeys, writeLog, type JobKeys } from './app-keys.ts';
+import { missingAppSettings } from './doctor.ts';
+import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
+import { makeReady, readyKeys } from './trial.ts';
+import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
+import { cut, hideKeysInState, redact } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
-import type { Activity, Agent, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
+import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, dropChanges, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
 
 export interface RunnerDeps {
@@ -40,10 +45,15 @@ export interface RunnerDeps {
   /** Where tasks come from: GitHub issues. */
   sources: Source[];
   dryRun: boolean;
+  /** The keys this job's builds get, and the folder its AI engineer works in. */
+  keys?: JobKeys;
+  workdir?: string;
   /** Takes this machine for one job. Throws JobCantStart when it is taken or has no room. `once` and `check` run inside one; `watch` takes one for each piece of work. */
   startJob?: () => Promise<Job>;
   /** What other machines have spent on the task. */
   spentElsewhere?: Spend;
+  /** The job is from a team's list, so a machine that has the key it needs can go on with it. */
+  inTeam?: boolean;
   /** Called each time a fix is committed and saved in the task's progress. */
   fixCommitted?: () => Promise<void>;
   /** Aborted on Ctrl-C. Work stops without failing the task, and resumes on the next start. */
@@ -58,7 +68,7 @@ function asFixSummary(data: unknown, text: string): FixSummary {
   return {
     regression: parseRegression(d.regression),
     wrong: str(d.wrong),
-    changed: str(d.changed) || text.trim().slice(0, 2000),
+    changed: str(d.changed) || cut(text.trim(), 2000),
     tested: str(d.tested),
     notChecked: Array.isArray(d.notChecked) ? d.notChecked.filter((n): n is string => typeof n === 'string') : [],
   };
@@ -140,6 +150,12 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
   const { exec, config } = d;
   const film = (worktree: string) => recordPhase(d, { task, worktree, outDir: join(runDir, 'proof'), phase: 'before' });
   if (!films(d)) return film(wt.path);
+  if (hasKeys(d)) {
+    const before = await film(await keyedCheckout(d, task.id, p.base));
+    // The fix builds on this one, so only when it went well.
+    if (before.buildFailed || before.lockChanged) await dropKeyed(d, task.id);
+    return before;
+  }
   /** A new checkout of the base, dropping all the build left. */
   const startOver = async () => {
     await git(exec, wt.path, ['reset', '--hard', '-q', p.base]);
@@ -164,7 +180,11 @@ async function filmBefore(d: RunnerDeps, task: Task, wt: Worktree, p: Progress, 
     await dropBuild(late, wt.path);
     delete p.filmingBefore;
     await persist();
-  }, () => film(wt.path));
+  }, () => film(wt.path)).catch(async (err) => {
+    // It starts again from here with the key, in another folder: nothing of this build may look like a fix.
+    if (err instanceof NeedsKey) { await stopServers(exec, wt.path); await startOver(); delete p.filmingBefore; await persist(); }
+    throw err;
+  });
   if (d.signal?.aborted) throw new Stopped();
   await stopServers(exec, wt.path);
   // The build is kept only for a fix to build on, and only when it left the checkout as it was.
@@ -192,6 +212,19 @@ export async function filmFix<T>(
 ): Promise<T> {
   const { exec, config } = d;
   if (!films(d)) return film(o.worktree);
+  if (hasKeys(d)) {
+    const commit = await head(exec, o.worktree);
+    const inClosed = async (fresh?: boolean) => {
+      const path = await keyedCheckout(d, o.task.id, commit, fresh);
+      const filmed = await film(path);
+      if (!d.signal?.aborted && (await head(exec, path)) !== commit) throw new Error(`The closed checkout moved to another commit while ${commit.slice(0, 12)} was filmed there, so that proof was dropped. Run it again to film it again.`);
+      return filmed;
+    };
+    const filmed = await inClosed(o.clean && !o.reuse);
+    if (d.signal?.aborted || !o.doubt?.(filmed)) return filmed;
+    await d.activity.log('proof.clean-build', { task: o.task.id, reason: 'the fix was not seen in a build on top of an older one' });
+    return inClosed(true);
+  }
   await stopServers(exec, o.worktree);
   if (!o.clean && (await onlyCodeChanged(exec, o.worktree, o.base))) {
     const filmed = await film(o.worktree);
@@ -241,6 +274,13 @@ async function fixDevices(d: RunnerDeps, task: Task, step: string, worktree: str
   return devices;
 }
 
+/** Lets the AI engineer fix the task. An app that needs keys is built by Gridbuild, each time it asks. */
+async function fixOn(d: RunnerDeps, o: { task: Task; worktree: string; runDir: string; devices: FixDevice[] }, work: (devices: FixDevice[]) => Promise<AgentResult>): Promise<AgentResult> {
+  if (!hasKeys(d) || !o.devices.length) return work(o.devices);
+  const devices = o.devices.map((x) => ({ device: d.devices.find((y) => y.platform === x.platform)!, id: x.id, run: x.run }));
+  return withBuilds(d, { task: o.task.id, worktree: o.worktree, runDir: o.runDir, devices }, (ask) => work(o.devices.map((x) => ({ ...x, ask: ask[x.platform], env: {} }))));
+}
+
 /** No device reproduced the problem, and at least one said so plainly. A failed build or recording proves nothing either way. */
 function notReproduced(before: Filmed): boolean {
   const tried = before.videos.filter((v) => v.reproduced !== undefined);
@@ -252,8 +292,8 @@ async function makePlan(d: RunnerDeps, task: Task, worktree: string, runDir: str
   const prompt = planPrompt({ task, rules: await readRepoRules(worktree), lessons: await d.lessons.read(worktree), skills: await readRepoSkills(worktree) });
   const dirty = await hasChanges(d.exec, worktree);
   await d.activity.log('agent.started', { task: task.id, step: 'plan', agent: d.agent.name });
-  const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs, schema: PLAN_SCHEMA, model: d.config.agent.models.plan });
-  await writePrivate(join(runDir, 'plan.txt'), result.text || result.error || '');
+  const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs, schema: PLAN_SCHEMA, model: d.config.agent.models.plan, keyedApp: true });
+  await writeLog(d.exec, join(runDir, 'plan.txt'), result.text || result.error || '');
   await d.activity.log('agent.finished', agentEvent(task.id, 'plan', result));
   // Planning must never change the code. Changes from before it are someone's work: the fix step stops for those.
   if (!dirty) await discardChanges(d.exec, worktree);
@@ -263,7 +303,7 @@ async function makePlan(d: RunnerDeps, task: Task, worktree: string, runDir: str
   const lines = Number(data.estimatedLines);
   if (!Number.isFinite(lines) || lines < 0) throw new Error('The AI engineer gave no size estimate for the plan');
   const plan: PlanRecord = {
-    plan: typeof data.plan === 'string' && data.plan.trim() ? data.plan.trim() : result.text.trim().slice(0, 4000),
+    plan: typeof data.plan === 'string' && data.plan.trim() ? data.plan.trim() : cut(result.text.trim(), 4000),
     files: Array.isArray(data.files) ? data.files.filter((f): f is string => typeof f === 'string') : [],
     estimatedLines: Math.round(lines),
     at: new Date().toISOString(),
@@ -294,12 +334,12 @@ async function writePullRequest(d: RunnerDeps, worktree: string, input: BodyInpu
   try {
     const prompt = prPrompt({ task, rules: await readRepoRules(worktree), template: await readPrTemplate(worktree), defaultTemplate: DEFAULT_PR_TEMPLATE, facts: prFacts({ ...input, agent }) });
     await d.activity.log('agent.started', { task: task.id, step: 'write-pr', agent: d.agent.name });
-    const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs: 10 * 60_000, schema: PR_SCHEMA });
+    const result = await d.agent.run({ prompt, cwd: worktree, timeoutMs: 10 * 60_000, schema: PR_SCHEMA, keyedApp: true });
     await d.activity.log('agent.finished', agentEvent(task.id, 'write-pr', result));
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { title?: unknown; body?: unknown };
     const body = result.ok && typeof data.body === 'string' ? fillPrBody(data.body, input) : undefined;
     if (!body) return undefined;
-    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().replace(/\s+/g, ' ').slice(0, 120) : prTitle(task);
+    const title = typeof data.title === 'string' && data.title.trim() ? cut(data.title.trim().replace(/\s+/g, ' '), 120) : prTitle(task);
     return { title, body: redact(body) };
   } catch (err) {
     await d.activity.log('pr.write-failed', { task: task.id, error: message(err) });
@@ -384,6 +424,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   const report = async (text: string) => {
     const source = d.sources.find((s) => s.name === task.source);
     try {
+      await knowAllKeys(exec);
       if (d.dryRun || config.github.fork) {
         const file = join(runDir, 'issue-note.md');
         await writeFile(file, redact(text) + '\n');
@@ -397,7 +438,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   let saved: Progress | null = null;
   let unreadable: string | undefined;
   try {
-    saved = ((await readState(progressFile)) as Progress | undefined) ?? null;
+    saved = hideKeysInState((await readState(progressFile)) as Progress | undefined) ?? null;
   } catch (err) {
     unreadable = message(err);
   }
@@ -410,7 +451,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     if (budget.hit()) throw new SpendingCapHit();
     const p: Progress = saved ?? { phase: 'started', base: await baseCommit(exec, config.repoDir, config.baseBranch, !d.dryRun, config.github.fork?.remote) };
     const finished = (phase: Phase) => PHASES.indexOf(p.phase) >= PHASES.indexOf(phase);
-    const persist = () => writeState(progressFile, p);
+    const persist = () => writeState(progressFile, hideKeysInState(p));
     const save = async (phase: Phase, update: Partial<Progress> = {}) => {
       // A phase cut short by Ctrl-C, or by the task's spending limit, is never recorded as finished.
       if (d.signal?.aborted) throw new Stopped();
@@ -423,6 +464,32 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     const wt = await createWorktree(exec, { repoDir: config.repoDir, stateDir: config.stateDir, taskId: task.id, baseRef: p.base });
     await activity.log('worktree.ready', { task: task.id, branch: wt.branch, path: wt.path, base: p.base });
     if (!saved) await save('started');
+
+    // A dry run starts from the local branch, which may have commits GitHub doesn't. Going on for real would publish those too.
+    if (saved && !d.dryRun) {
+      const published = await baseCommit(exec, config.repoDir, config.baseBranch, true, config.github.fork?.remote);
+      if ((await exec('git', ['merge-base', '--is-ancestor', p.base, published], { cwd: config.repoDir, timeoutMs: 30_000 })).code !== 0) {
+        throw new Error(`This task starts from commits that ${config.baseBranch} on GitHub doesn't have, and its pull request would publish them too. Push them to ${config.baseBranch} first, or go on with --dry-run.`);
+      }
+    }
+    /** Also right after each fix, before anything else can stop the task: a key may be changed here before it goes on. */
+    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, runDir });
+    /** Looked up again after each fix: it may read a setting the app didn't read before. */
+    const findKeys = async () => {
+      const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys, inTeam: d.inTeam }));
+      d = { ...d, keys, workdir: hasKeys({ keys }) ? wt.path : undefined };
+      // The last one was removed: what was built with it goes too, and the server that still has it.
+      if (!hasKeys(d)) await dropKeyed(d, task.id);
+      return keys;
+    };
+    await refuseKeys();
+    const keys = await findKeys();
+    if (keys) await activity.log('keys.checked', { task: task.id, given: Object.keys(keys.values).length, refused: keys.refused });
+    const push = async () => {
+      await refuseKeys();
+      await atFix();
+      await d.host.push({ branch: wt.branch, worktree: wt.path });
+    };
 
     // Something that would stop the pull request at the end stops the task now, before the filming and the AI spend.
     if (d.host.refusal && !finished('checked-devices')) {
@@ -437,7 +504,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (d.signal?.aborted) throw new Stopped();
       // The app didn't build on any platform: the after video would fail the same way, so stop before paying for a fix.
       const filming = d.devices.filter((x) => config.proof[x.platform] && !x.unsupported);
-      if (filming.length && !before.videos.length && filming.every((x) => before.buildFailed?.includes(x.platform))) {
+      // Told to go on without a key, it does, and the pull request says what wasn't checked.
+      if (!item.skippedKeys?.length && filming.length && !before.videos.length && filming.every((x) => before.buildFailed?.includes(x.platform))) {
         const reason = `The app did not build before the fix (${before.notChecked.join('; ')}). Fix the \`run\` command in gridbuild.json, then run \`gridbuild once ${task.id}\` again.`;
         await d.queue.needsAttention(task.id, reason);
         await activity.log('task.needs-attention', { task: task.id, reason });
@@ -469,7 +537,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       if (!p.plan.posted) {
         const note = planNote(d, task, p.plan);
         // Kept on this machine too, for tasks with no issue to post on, such as a task file.
-        await writePrivate(planFile, redact(note) + '\n');
+        await writeLog(exec, planFile, redact(note) + '\n');
         await report(note);
         p.plan.posted = true;
         await persist();
@@ -500,20 +568,23 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         // Nothing the install left behind may reach the fix.
         await discardChanges(exec, wt.path);
         const devices = await fixDevices(d, task, 'fix', wt.path);
-        const prompt = fixPrompt({
+        const [rules, skills, lessons] = [await readRepoRules(wt.path), await readRepoSkills(wt.path), await d.lessons.read(wt.path)];
+        const prompt = (devices: FixDevice[]) => fixPrompt({
           task,
-          rules: await readRepoRules(wt.path),
-          skills: await readRepoSkills(wt.path),
-          lessons: await d.lessons.read(wt.path),
+          rules,
+          skills,
+          lessons,
           test: config.test,
           branch: wt.branch,
           plan: p.plan?.plan,
           devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
         });
         await activity.log('agent.started', { task: task.id, step: 'fix', agent: d.agent.name });
-        const result = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) }).finally(() => endSessions(devices, 'fix'));
-        await writePrivate(join(runDir, 'agent.txt'), result.text || result.error || '');
+        const result = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, 'fix'));
+        // First: what it cost counts, whatever comes next.
         await activity.log('agent.finished', agentEvent(task.id, 'fix', result));
+        await refuseKeys(); // it may have made a commit itself
+        await writeLog(exec, join(runDir, 'agent.txt'), result.text || result.error || '');
         if (d.signal?.aborted) throw new Stopped();
         if (!result.ok) throw new Error(result.error ?? 'The AI engineer stopped without finishing');
 
@@ -521,6 +592,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
         if (!(await commitCode(exec, wt.path, commitMessage))) {
           throw new Error(`The AI engineer made no changes. It said: ${firstLine(result.text) || '(nothing)'}`);
         }
+        await refuseKeys();
         summary = asFixSummary(result.data, result.text);
       }
       // The fix is committed, so only leftovers go.
@@ -532,7 +604,9 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await persist();
       await save('fixed');
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix });
+      // Saved first: if it stops for a key now, another machine can go on from this fix.
       await d.fixCommitted?.();
+      await findKeys();
     } else {
       if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
         throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
@@ -602,24 +676,28 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       p.retries = (p.retries ?? 0) + 1;
       await persist();
       const devices = await fixDevices(d, task, `fix-again-${p.retries}`, wt.path);
-      const prompt = fixPrompt({
-        task, rules: await readRepoRules(wt.path), skills: await readRepoSkills(wt.path), lessons: await d.lessons.read(wt.path), test: config.test, branch: wt.branch,
+      const [rules, skills, lessons] = [await readRepoRules(wt.path), await readRepoSkills(wt.path), await d.lessons.read(wt.path)];
+      const prompt = (devices: FixDevice[]) => fixPrompt({
+        task, rules, skills, lessons, test: config.test, branch: wt.branch,
         plan: p.plan?.plan, retry: seen.join('\n'), devices, tools: d.deviceTools, buildMinutes: config.proof.buildMinutes,
       });
       await activity.log('agent.started', { task: task.id, step: `fix-again-${p.retries}`, agent: d.agent.name });
       const result = await tidied(d, tidy, async () => {
-        const r = await d.agent.run({ prompt, cwd: wt.path, timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) }).finally(() => endSessions(devices, `fix-again-${p.retries}`));
-        await writePrivate(join(runDir, `agent-again-${p.retries}.txt`), r.text || r.error || '');
+        const r = await fixOn(d, { task, worktree: wt.path, runDir, devices }, (on) => d.agent.run({ prompt: prompt(on), cwd: wt.path, keyedApp: hasKeys(d), timeoutMs: fixMs(devices), schema: FIX_SCHEMA, env: agentDevices(devices) })).finally(() => endSessions(devices, `fix-again-${p.retries}`));
         await activity.log('agent.finished', agentEvent(task.id, `fix-again-${p.retries}`, r));
+        await refuseKeys();
+        await writeLog(exec, join(runDir, `agent-again-${p.retries}.txt`), r.text || r.error || '');
         if (d.signal?.aborted) throw new Stopped();
         return r.ok && (await commitCode(exec, wt.path, `${prTitle(task)}: make the fix work on the device\n\n${taskTrailer(task.id, d.config.pr.attribution)}`)) ? r : undefined;
       });
+      await refuseKeys();
       if (!result) break;
       // Saved right away: a stop during the tests must not leave the first try's proof with this commit.
       newFix(p, await head(exec, wt.path), asFixSummary(result.data, result.text));
       await persist();
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix, retry: p.retries });
       await d.fixCommitted?.();
+      await findKeys();
       await test();
       await filmAfter();
     }
@@ -633,8 +711,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
 
     // Again after a stop too: git refuses when someone added commits on GitHub since, which nobody here tested or filmed.
     if (!finished('pr-opened')) {
-      await atFix();
-      await d.host.push({ branch: wt.branch, worktree: wt.path });
+      await push();
       await save('pushed');
       await activity.log('branch.pushed', { task: task.id, branch: wt.branch, dryRun: d.dryRun || undefined });
     }
@@ -665,7 +742,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       };
       const written = await writePullRequest(d, wt.path, input);
       await stillPublished(d, wt, p.fix);
-      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: written?.title ?? prTitle(task), body: written?.body ?? redact(prBody(input)), draft: !!config.publicRepo?.draft || failed, labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
+      await knowAllKeys(exec);
+      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: redact(written?.title ?? prTitle(task)), body: redact(written?.body ?? prBody(input)), draft: !!config.publicRepo?.draft || failed, labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
       await save('pr-opened', { pr });
       await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });
     }
@@ -677,6 +755,13 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   } catch (err) {
     // Ctrl-C: the claim is given back and the next start resumes from the last finished phase.
     if (err instanceof Stopped || d.signal?.aborted) return undefined;
+    // Parked with its progress saved, so it goes on from here once the key is there. Other tasks go on.
+    if (err instanceof NeedsKey) {
+      await d.queue.awaitKey(task.id, err.key);
+      await jobWaits(err.key.repo, task.id, err.key.name);
+      await activity.log('task.needs-key', { task: task.id, key: err.key.name, wrong: err.key.wrong });
+      return undefined;
+    }
     // The spending limit: parked with its progress saved, so `once` goes on after the limit is raised.
     const capHit = budget.hit();
     if (capHit) {
@@ -696,6 +781,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     await d.queue.fail(task.id, message(err));
     await activity.log('task.failed', { task: task.id, error: message(err) });
     return undefined;
+  } finally {
+    await dropKeyed(d, task.id);
   }
 }
 
@@ -744,20 +831,39 @@ export async function refuseDuplicate(d: RunnerDeps, task: Task): Promise<void> 
   if (others.length) throw new Error(`${task.url ?? task.id} already has an open pull request: ${others.join(', ')}. Gridbuild won't open a second one.`);
 }
 
+/** Only a machine where the app opens with its keys takes its jobs. Throws when this one can't start the task, or the task waits for a key. */
+export async function readyFor(d: RunnerDeps, task: Task): Promise<void> {
+  await resumeJobs(d); // told to go on without a key, it may be ready already
+  const job = async () => (await d.queue.list()).find((i) => i.task.id === task.id);
+  const before = await job();
+  // A key that just came has to be tried, also for a job told to go on without another one.
+  let notReady = await makeReady({ ...d, locked: true, skipped: before && keyCame(before) ? undefined : before?.skippedKeys });
+  await resumeJobs(d);
+  const now = await job();
+  const waits = now?.state === 'needs-key' ? now : undefined;
+  if (now?.skippedKeys?.length && !waits) notReady = undefined;
+  if (waits && !notReady) throw new Error(keyMessage(waits));
+  if (notReady) throw new Error(`${notReady.replace(/\.$/, '')}. Nothing was started.`);
+}
+
 /** `gridbuild once <task>`: work one task now. */
 export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest | undefined> {
+  await hideSavedKeys(d.exec, d.config);
   const task = await resolveTask(d, ref);
   await checkApprovals(d);
   const existing = (await d.queue.list()).find((i) => i.task.id === task.id);
   if (existing?.state === 'done') throw new Error(`Task ${task.id} is already done: ${existing.pr?.url}`);
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
+  await readyFor(d, task);
   if (!existing) await refuseDuplicate(d, task);
-  if (await d.queue.add(task)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
+  // GitHub took its time, and the title is kept.
+  await knowAllKeys(d.exec);
+  if (await d.queue.add(task, d.dryRun)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
   const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) throw new Error(capped);
   const prCap = await openPrCap(d);
   if (prCap) throw new Error(prCap);
-  const item = await d.queue.claim(task.id);
+  const item = await d.queue.claim(task.id, d.dryRun);
   if (!item) throw new Error(`Task ${task.id} is being worked on by another Gridbuild process`);
   return workTask(d, item);
 }

@@ -1,11 +1,13 @@
 // The end of `gridbuild machines add`: which bug to fix first, and whether to keep watching.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keepKeys } from '../src/app-keys.ts';
 import { findBugs, firstBug, type FirstBugOptions } from '../src/machines/first-bug.ts';
 import { quietScreen, type Row } from '../src/machines/screen.ts';
 import { readMachineAnswers } from '../src/machines/setup.ts';
 import { defaultAsk } from '../src/setup.ts';
-import { fakeExec } from './fakes.ts';
+import { fakeExec, tempDir } from './fakes.ts';
+import { pretendMac } from './pretend-mac.ts';
 
 const issue = (number: number, title: string, o: { labels?: string[]; by?: string; comments?: string[] } = {}) =>
   ({ number, title, labels: (o.labels ?? []).map((name) => ({ name })), author: { login: o.by ?? 'owner' }, comments: (o.comments ?? []).map((login) => ({ author: { login } })) });
@@ -30,6 +32,30 @@ test('first bug: up to five that look like bugs, labelled ones first, with outsi
   assert.ok(exec.calls.every((c) => ['list', 'view'].includes(c.args[1]) || /permission$/.test(c.args[1])), 'only reads');
   assert.ok((await findBugs(github(issues, 'PRIVATE'), 'octo/shop'))!.every((b) => !b.stranger));
   assert.equal(await findBugs(fakeExec(() => ({ code: 1 })), 'octo/shop'), undefined);
+});
+
+test('first bug: a key pasted into a title never shows, nor does a title when the keys can\'t be read', async () => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  process.env.HOME = tempDir('gridbuild-home-');
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  try {
+    const mac = pretendMac();
+    const gh = github([issue(3, 'Blank screen with made-up-title-key and made-up-other-app')]);
+    let locked = false;
+    const exec = fakeExec(async (cmd, args, o) => (cmd === 'gh' ? gh(cmd, args, o) : locked ? { code: 36, stderr: 'User interaction is not allowed.' } : mac.handle(cmd, args, o.input) ?? {}));
+    await keepKeys(exec, 'octo/shop', { EXPO_PUBLIC_SHOP_KEY: 'made-up-title-key' });
+    // Another app's key, which this process has never seen.
+    await keepKeys(exec, 'octo/other', { EXPO_PUBLIC_SHOP_KEY: 'made-up-first-value' });
+    const other = [...mac.items.keys()].find((k) => k.includes('octo/other'))!;
+    mac.items.set(other, Buffer.from('made-up-other-app').toString('base64'));
+    locked = true;
+    assert.match((await findBugs(exec, 'octo/shop'))![0].title, /^\(title not shown/);
+    locked = false;
+    assert.equal((await findBugs(exec, 'octo/shop'))![0].title, 'Blank screen with [redacted] and [redacted]');
+  } finally {
+    process.env.HOME = HOME;
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 });
 
 /** Runs it, with the answers of a person when given, and says what was started. */

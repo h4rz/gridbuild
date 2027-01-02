@@ -2,7 +2,7 @@
 // pretend ssh runs commands there, so keys, settings and the forced command are the real files and the real code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { overSsh, thisMachine } from '../src/machines/here.ts';
 import { findMachines } from '../src/machines/find.ts';
 import { quietScreen, type Screen } from '../src/machines/screen.ts';
 import { inLoginSession } from '../src/machines/session.ts';
+import { hideValues } from '../src/redact.ts';
 import { addMachines, parseMachine, readMachineAnswers, removeMachine, settleAgents, table } from '../src/machines/setup.ts';
 import { plain } from '../src/machines/ssh.ts';
 import { defaultAsk } from '../src/setup.ts';
@@ -175,6 +176,31 @@ test('machines: a new machine is refused until its code was read there, then the
   });
 });
 
+test('machines: an address that leads to another machine now is noticed before any key is deleted there', async () => {
+  const net = await network(['studio', 'tower']);
+  await inHome(net, async () => {
+    const repoDir = await fixtureRepo({ 'a.txt': 'a' });
+    const asked: string[] = [];
+    const o = options(net);
+    const exec: Exec = (cmd, args, x) => { asked.push(args.at(-1) ?? ''); return o.exec(cmd, args, x); };
+    const add = (machines: string[]) => addMachines({ ...o, exec, repoDir, machines, answers: readMachineAnswers({ trust: [net.codes.studio, net.codes.tower], 'no-try-build': true }) });
+    await add(['me@studio', 'me@tower']);
+    const ids = (await fleetOf(net, 'laptop')).machines.map((m) => m.id);
+    assert.equal(new Set(ids.filter(Boolean)).size, 3);
+    net.state.moved = 'studio';
+    said.length = 0;
+    await add([]);
+    assert.match(said.join('\n'), /studio is left out: me@studio leads to another machine or account/);
+    assert.deepEqual((await fleetOf(net, 'laptop')).machines.find((m) => m.name === 'studio')?.id, ids[1]);
+    asked.length = 0;
+    await removeMachine({ ...o, exec }, 'studio');
+    assert.match(said.join('\n'), /keys Gridbuild saved on studio are still there: its address leads to another machine/);
+    assert.ok(!asked.some((a) => a.includes('dropKeys')));
+    await removeMachine({ ...o, exec }, 'tower');
+    assert.ok(asked.some((a) => a.includes('dropKeys')));
+  });
+});
+
 test('machines: one SSH knows skips the code, and a changed key stops everything', async () => {
   const net = await network(['studio']);
   await inHome(net, async () => {
@@ -226,12 +252,39 @@ test('machines: Gridbuild is installed where it is missing, and the app is tried
     assert.ok(existsSync(join(net.homes.studio, '.gridbuild/repos/octo/shop/gridbuild.json')));
     assert.match(said.join('\n'), /studio, Android: adb is not installed/);
     assert.deepEqual((await fleetOf(net, 'studio')).repos, ['octo/shop']);
+
+    // Nobody said yes to sending a key that someone put in a command.
+    const key = 'made-up-key-in-a-command';
+    hideValues([key]);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify({ proof: { android: { run: `KEY=${key} true` } } }));
+    const sent: string[] = [];
+    const o = options(net);
+    await addMachines({ ...o, exec: (cmd, args, x) => { sent.push(args.join(' '), x?.input ?? ''); return o.exec(cmd, args, x); }, repoDir, machines: ['me@studio'], answers: readMachineAnswers({ trust: [net.codes.studio], 'try-build': true }) });
+    assert.match(said.join('\n'), /studio: the app wasn't tried: gridbuild\.json has one/);
+    assert.doesNotMatch([...sent, ...said].join('\n'), /made-up-key-in/);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify(config));
+
+    // Also when only the file named as an option says that it is one.
+    const other = 'made-up-key-only-in-the-file';
+    writeFileSync(join(repoDir, 'keys.env'), `EXPO_PUBLIC_MAP=${other}\n`);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify({ proof: { android: { run: `EXPO_PUBLIC_MAP=${other} true` } } }));
+    sent.length = 0;
+    await addMachines({ ...o, exec: (cmd, args, x) => { sent.push(args.join(' '), x?.input ?? ''); return o.exec(cmd, args, x); }, repoDir, machines: ['me@studio'], answers: readMachineAnswers({ trust: [net.codes.studio], 'try-build': true, 'keys-file': join(repoDir, 'keys.env') }) });
+    assert.ok(sent.some((x) => x.includes('"run":"build EXPO_PUBLIC_MAP="')), 'the name is enough to tell what is missing');
+    assert.doesNotMatch([...sent, ...said].join('\n'), /only-in-the-file/);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify(config));
+
+    // One that can't tell which keys its builds miss is never taken for one that misses none.
+    script(join(bin, 'gh'), 'echo "no access" >&2; exit 1');
+    rmSync(join(net.homes.studio, '.gridbuild/repos'), { recursive: true });
+    await addMachines({ ...options(net), repoDir, machines: ['me@studio'], answers: readMachineAnswers({ trust: [net.codes.studio], 'try-build': true }) });
+    assert.match(said.join('\n'), /studio: couldn't tell which keys your app's builds miss there: .*no access/);
   });
 });
 
 test('machines: a reply can\'t change the screen, and one that makes no sense is refused', async () => {
   const check = (extra: object) => ({ ...Object.fromEntries(['ios', 'android', 'memory', 'disk', 'github', 'claude', 'codex'].map((p) => [p, { state: 'ok', text: 'a\x1b[2Jb\r\nc' }])), ...extra });
-  const answer = (value: object) => overSsh(async () => ok(`gridbuild-here ${JSON.stringify({ v: 1, ok: true, value })}\n`))('check', {});
+  const answer = (value: object) => overSsh(async () => ok(`gridbuild-here ${JSON.stringify({ v: 2, ok: true, value })}\n`))('check', {});
   assert.equal((await answer(check({}))).ios.text, 'ab c');
   await assert.rejects(answer(check({ ios: { state: 'odd', text: 'x' } })), /makes no sense/);
   await assert.rejects(answer(check({ ios: undefined })), /makes no sense/);
@@ -282,13 +335,14 @@ test('machines: over SSH a Mac does its checks in the login session, and leaves 
   const net = await network([]);
   await inHome(net, async () => {
     let job = '';
-    const exec = fakeExec(async (cmd, args) => {
+    const exec = fakeExec(async (cmd, args, o) => {
+      if (cmd === 'mkfifo') return run(cmd, args, o);
       assert.equal(cmd, 'launchctl');
       if (args[0] === 'bootstrap') {
         job = readFileSync(args[2], 'utf8');
         const text = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
         const argv = [...job.split('<array>')[1].split('</array>')[0].matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => text(m[1]));
-        await run(argv[0], argv.slice(1));
+        void run(argv[0], argv.slice(1)); // launchd doesn't wait for it
       }
       return {};
     });

@@ -3,9 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
+import { dropKeys, keepKeys, keyStamp, keyTimes, tried } from '../src/app-keys.ts';
 import { approve } from '../src/approval.ts';
 import { BLOCKED, connect, FAILED } from '../src/backlog.ts';
 import { parseConfig } from '../src/config.ts';
@@ -13,7 +15,10 @@ import { run } from '../src/exec.ts';
 import { writeFleet } from '../src/fleet.ts';
 import { takeCharge } from '../src/grid/charge.ts';
 import { jobList, type GridStatus, type Work } from '../src/grid/jobs.ts';
-import { answer, localGrid, sshGrid } from '../src/grid/messages.ts';
+import { answer, localGrid, sshGrid, Unreachable } from '../src/grid/messages.ts';
+import { requestSkip, resumeJobs } from '../src/needs/jobs.ts';
+import { hideValues } from '../src/redact.ts';
+import { ownTasks, takeJob } from '../src/grid/work.ts';
 import { onceInTeam } from '../src/grid/once.ts';
 import { formatTeam } from '../src/grid/show.ts';
 import type { Team } from '../src/grid/team.ts';
@@ -24,6 +29,7 @@ import type { RunnerDeps } from '../src/runner.ts';
 import type { AgentJob, AgentResult, Source, Task } from '../src/types.ts';
 import { watchStep } from '../src/watch.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, gitIn, tempDir, writeFiles } from './fakes.ts';
+import { pretendMac } from './pretend-mac.ts';
 
 const free = { usd: 0, runs: 0, unknown: 0 };
 
@@ -32,7 +38,7 @@ async function team() {
   const world = tempDir('gridbuild-work-');
   await gitIn(world, 'clone', '-q', '--bare', await fixtureRepo({ 'a.txt': 'Helo\n' }), 'origin.git');
   const clock = { now: Date.now() };
-  const jobs = jobList(join(world, 'grid.db'), { now: () => clock.now });
+  const jobs = jobList(join(world, 'grid.db'), { now: () => clock.now, keyStamp });
   const github = { labels: new Set(['gridbuild']), labelledBy: 'maya', opened: [] as OpenRequest[], openPrs: undefined as number | undefined };
   const task: Task = { id: 'github-7', source: 'github', ref: '7', title: 'Greeting is wrong', body: 'Helo', url: 'https://github.com/acme/app/issues/7' };
   const exec = gitAndFakes((cmd, args) => {
@@ -84,7 +90,7 @@ async function team() {
     await charge.ready;
     try { return await fn(); } finally { await charge.stop(); }
   }
-  return { world, clock, jobs, github, machine, desk, job, until, inCharge };
+  return { world, clock, jobs, github, issue: task, calls: exec.calls, machine, desk, job, until, inCharge };
 }
 
 const steps = (agent: { jobs: AgentJob[] }, schema: object) => agent.jobs.filter((j) => j.schema === schema).length;
@@ -149,6 +155,243 @@ test('a big plan blocks the job until a person says yes, then the same attempt g
     await w.until(() => !w.github.labels.has(BLOCKED));
   });
   assert.equal(steps(laptop.agent, PLAN_SCHEMA), 1);
+});
+
+test('a plan is no longer there to approve once a person stopped its job or gave it to another machine', async () => {
+  const w = await team();
+  const laptop = await w.machine('laptop', (job) => (job.schema === PLAN_SCHEMA ? { data: { plan: 'Rewrite it', files: [], estimatedLines: 5000 } } : {}));
+  await w.inCharge(async () => {
+    await laptop.step();
+    const state = async () => (await laptop.d.queue.list())[0].state;
+    await laptop.step();
+    assert.equal(await state(), 'plan-proposed');
+    w.jobs.stop('7');
+    // Also on a machine that takes no work now.
+    laptop.d.config.watch.busy = ['launchd'];
+    assert.match(await laptop.step(), /^waiting: /);
+    assert.equal(await state(), 'failed');
+  });
+});
+
+test('a job that went elsewhere is settled also while the saved keys keep this machine from working', async () => {
+  const w = await team();
+  const laptop = await w.machine('laptop', (job) => (job.schema === PLAN_SCHEMA ? { data: { plan: 'Rewrite it', files: [], estimatedLines: 5000 } } : {}));
+  await w.inCharge(async () => {
+    await laptop.step();
+    w.jobs.stop('7');
+    hideValues(['made-up-key-in-a-command'], 'acme/app');
+    laptop.d.config.test = 'true made-up-key-in-a-command';
+    await assert.rejects(laptop.step(), /has one of the saved keys in it/);
+    assert.equal((await laptop.d.queue.list())[0].state, 'failed');
+  });
+});
+
+const KEY = 'EXPO_PUBLIC_MAPS_KEY';
+type Helper = Awaited<ReturnType<Awaited<ReturnType<typeof team>>['machine']>>;
+
+/** The app reads a key, and once it is fixed it doesn't build without. Returns whose words were checked each time. */
+async function keyedApp(m: Helper, authors: () => string[]): Promise<string[][]> {
+  const { repoDir } = m.d.config;
+  writeFiles(repoDir, { 'app.ts': `start(process.env.${KEY});\n` });
+  await gitIn(repoDir, 'add', '-A');
+  await gitIn(repoDir, 'commit', '-qm', 'Read a key');
+  await gitIn(repoDir, 'push', '-q', 'origin', 'main');
+  const { exec } = m.d;
+  m.d.exec = (async (cmd, args, o) => (cmd === 'git' && args.join(' ').endsWith('remote get-url origin') ? { code: 0, stdout: 'https://github.com/acme/app.git\n', stderr: '', timedOut: false } : exec(cmd, args, o))) as typeof exec;
+  m.d.config.proof.android!.run = `if grep -q Hello a.txt; then echo '${KEY} is missing'; exit 1; fi`;
+  const asked: string[][] = [];
+  const [source] = m.d.sources;
+  const { get } = source;
+  source.get = async (ref) => ({ ...(await get(ref))!, authors: authors() });
+  source.onlyWriters = async (task) => { asked.push(task.authors ?? []); return !!task.authors && !task.authors.includes('stranger'); };
+  return asked;
+}
+
+test('whoever wrote on the issue when the work began still counts after their comment is gone', async () => {
+  const w = await team();
+  let authors = ['maya', 'stranger', ''];
+  const laptop = await w.machine('laptop', (job) => (job.schema === PLAN_SCHEMA ? { data: { plan: 'Rewrite it', files: [], estimatedLines: 5000 } } : {}));
+  const asked = await keyedApp(laptop, () => authors);
+  await w.inCharge(async () => {
+    await laptop.step();
+    assert.equal(w.job().state, 'blocked');
+    authors = ['maya'];
+    await approve(laptop.d.queue, laptop.d.activity, (await laptop.d.queue.list())[0], 'maya');
+    const before = asked.length;
+    await laptop.step();
+    assert.ok(asked.length > before);
+  });
+  assert.ok(asked.every((a) => a.includes('stranger')), JSON.stringify(asked));
+});
+
+for (const platform of ['darwin', 'linux']) {
+  test(`a fix that couldn't be saved is saved when the job stops for a key (${platform})`, async (c) => {
+    const real = process.platform;
+    Object.defineProperty(process, 'platform', { value: platform });
+    c.after(() => Object.defineProperty(process, 'platform', { value: real }));
+    const w = await team();
+    const laptop = await w.machine('laptop', (job) => (job.schema === FIX_SCHEMA ? { data: { wrong: `${KEY} was unset`, changed: 'Fixed.', tested: '', notChecked: [] } } : {}));
+    // One of them deleted their GitHub account.
+    await keyedApp(laptop, () => ['maya', '']);
+    laptop.d.sources[0].onlyWriters = async () => true;
+    const { grid } = laptop.t;
+    let lost = 0;
+    laptop.t.grid = (async (type: 'renew', body: { fix?: object }) => {
+      if (type === 'renew' && body.fix && !lost++) throw new Unreachable('no network');
+      return grid(type, body as never);
+    }) as typeof grid;
+    await w.inCharge(async () => {
+      await laptop.step();
+      assert.deepEqual([w.job().state, w.job().reason, !!w.job().needsKey, !!w.job().fix], ['blocked', 'needs a key', true, true]);
+      assert.ok(!JSON.stringify(w.jobs.status()).includes(KEY));
+
+      // A person's own work in its folder waits for them, also once they skip the key.
+      const draft = join(laptop.d.config.stateDir, 'worktrees/github-7/draft.txt');
+      writeFiles(join(draft, '..'), { 'draft.txt': 'mine' });
+      await requestSkip(laptop.d.config.stateDir, 'github-7');
+      await laptop.step();
+      assert.ok(existsSync(draft));
+      assert.match(w.job().reason!, /uncommitted changes/);
+      assert.equal(w.github.opened.length, 0);
+    });
+  });
+}
+
+test('a saved key in an issue\'s title reaches no command, commit or other machine', async () => {
+  const w = await team();
+  const value = 'made-up-key-in-a-title';
+  w.issue.title = `Broken with ${value}`;
+  const laptop = await w.machine('laptop');
+  w.jobs.add({ repo: 'acme/app', task: { ...w.issue, body: '' }, platforms: ['android'], agent: 'claude' });
+  assert.ok(JSON.stringify(w.jobs.status()).includes(value), 'in the list from before it was saved');
+  hideValues([value]);
+  await keyedApp(laptop, () => ['maya']);
+  laptop.d.config.proof.android!.run = 'true';
+  await w.inCharge(async () => {
+    assert.ok(!JSON.stringify(w.jobs.status()).includes(value));
+    assert.equal(await laptop.step(), 'worked github-7');
+  });
+  assert.equal(w.github.opened.length, 1);
+  assert.ok(!JSON.stringify([w.calls, w.github.opened]).includes(value));
+});
+
+test('a saved fix goes to another machine only once it was searched for a key saved after it, and never with one', async (c) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  c.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  for (const [text, kept] of [['made-up-key-in-a-fix', false], ['nothing special', true]] as const) {
+    process.env.HOME = tempDir('gridbuild-home-');
+    const w = await team();
+    const mac = pretendMac();
+    const { exec } = w.desk.d;
+    w.desk.d.exec = (async (cmd, args, o) => {
+      const r = mac.handle(cmd, args, o?.input);
+      return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : exec(cmd, args, o);
+    }) as typeof exec;
+    const { repoDir } = (await w.machine('laptop')).d.config;
+    const base = await gitIn(repoDir, 'rev-parse', 'HEAD');
+    await gitIn(repoDir, 'checkout', '-qb', 'gridbuild/github-7');
+    writeFiles(repoDir, { 'b.txt': `${text}\n` });
+    await gitIn(repoDir, 'add', '-A');
+    await gitIn(repoDir, 'commit', '-qm', 'Fix it');
+    await gitIn(repoDir, 'bundle', 'create', '-q', 'fix.bundle', `${base}..gridbuild/github-7`);
+    const fix = { base, commit: await gitIn(repoDir, 'rev-parse', 'HEAD'), bundle: readFileSync(join(repoDir, 'fix.bundle')).toString('base64') };
+    const ask = (name: string) => w.jobs.ask({ name, platforms: ['android'], agents: ['claude'], repos: ['acme/app'], month: '2026-01', spent: free });
+    w.jobs.add({ repo: 'acme/app', task: w.issue, platforms: ['android'], agent: 'claude' });
+    w.jobs.tend('acme/app', {});
+    const a = ask('laptop') as Work;
+    const claim = { machine: 'laptop', job: a.job, attempt: a.attempt };
+    w.jobs.renew(claim, free, fix);
+    w.jobs.end(claim, free, { state: 'waiting' });
+
+    await keepKeys(w.desk.d.exec, 'acme/app', { [KEY]: 'made-up-key-in-a-fix' });
+    assert.match((ask('studio') as { wait: string }).wait, /first searches its saved fix/);
+    const b = await w.inCharge(async () => ask('studio')) as Work;
+    assert.deepEqual([b.attempt, b.fix?.bundle], [2, kept ? fix.bundle : undefined]);
+    assert.equal(await gitIn(w.desk.d.config.repoDir, 'for-each-ref', 'refs/gridbuild/github-7'), '');
+  }
+});
+
+for (const moment of ['the AI engineer works', 'the fix is packed', 'the fix is searched']) test(`a key that another Gridbuild saves while ${moment} is found before its fix is sent`, async (c) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  c.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
+  process.env.HOME = tempDir('gridbuild-home-');
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const late = `made-up-key-saved-while-${moment.replaceAll(' ', '-')}`;
+  const mac = pretendMac();
+  const w = await team();
+  const laptop = await w.machine('laptop', (job) => {
+    if (job.schema !== FIX_SCHEMA) return {};
+    writeFiles(job.cwd, { 'b.txt': late });
+    if (moment === 'the AI engineer works') mac.elsewhere('acme/app', KEY, late);
+    return {};
+  });
+  await keyedApp(laptop, () => ['maya']);
+  laptop.d.config.proof.android!.run = 'true';
+  const { exec } = laptop.d;
+  let packed = false;
+  laptop.d.exec = (async (cmd, args, o) => {
+    // The last search before it is sent.
+    if (moment === 'the fix is packed' ? args[0] === 'bundle' : packed && args[0] === 'log') mac.elsewhere('acme/app', KEY, late);
+    packed ||= args[0] === 'bundle';
+    const r = mac.handle(cmd, args, o?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : exec(cmd, args, o);
+  }) as typeof exec;
+  // The machine in charge runs in this process too, and would read the key for both: its Keychain doesn't answer here.
+  w.jobs.add({ repo: 'acme/app', task: w.issue, platforms: ['android'], agent: 'claude' });
+  await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-from-before' });
+  mac.elsewhere('acme/app', KEY, 'made-up-key-from-before');
+  const sent: string[] = [];
+  const { grid } = laptop.t;
+  laptop.t.grid = (async (type: 'renew', body: { fix?: object }) => { if (body.fix) sent.push(type); return grid(type, body as never); }) as typeof grid;
+  await w.inCharge(laptop.step);
+  assert.deepEqual(sent, []);
+  assert.match((await laptop.d.queue.list())[0].error!, /has one of the app's keys in it/);
+});
+
+test('a key that is taken away before the job it came for goes on is asked for again', async (c) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  c.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
+  process.env.HOME = tempDir('gridbuild-home-');
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const mac = pretendMac();
+  const w = await team();
+  const laptop = await w.machine('laptop');
+  await keyedApp(laptop, () => ['maya']);
+  const { exec } = laptop.d;
+  laptop.d.exec = (async (cmd, args, o) => {
+    const r = mac.handle(cmd, args, o?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : exec(cmd, args, o);
+  }) as typeof exec;
+  await w.inCharge(async () => {
+    await laptop.step();
+    assert.ok(w.job().needsKey);
+    const take = async () => takeJob(laptop.d, laptop.t, { repo: 'acme/app', look: { wait: 'nothing' }, own: await ownTasks(laptop.d, laptop.t, 'acme/app'), start: async () => {} });
+    // With it, the app shows that it needs a second one. Then the first goes, and a person skips the second.
+    await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-for-a-while' });
+    const other = 'EXPO_PUBLIC_SECOND_KEY';
+    await tried('acme/app', keyTimes('acme/app'), 'It did not build', { name: other, wrong: false });
+    await resumeJobs(laptop.d);
+    const asked = async () => (await laptop.d.queue.list())[0].needsKey?.name;
+    assert.equal(await asked(), other);
+    await dropKeys(laptop.d.exec, 'acme/app');
+    await requestSkip(laptop.d.config.stateDir, 'github-7');
+    await resumeJobs(laptop.d);
+    assert.deepEqual([await take(), await asked()], [{ wait: 'nothing' }, KEY]);
+
+    await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-for-a-while' });
+    mac.elsewhere('acme/app', KEY, 'made-up-key-for-a-while');
+    await resumeJobs(laptop.d);
+    const state = async () => (await laptop.d.queue.list())[0].state;
+    assert.equal(await state(), 'queued');
+    await dropKeys(laptop.d.exec, 'acme/app');
+    assert.deepEqual(await take(), { wait: 'nothing' });
+    assert.deepEqual([w.job().state, !!w.job().needsKey, w.job().attempts.length, await state()], ['blocked', true, 1, 'needs-key']);
+
+    await requestSkip(laptop.d.config.stateDir, 'github-7');
+    await resumeJobs(laptop.d);
+    assert.deepEqual(await take(), { task: 'github-7' });
+  });
 });
 
 test('a failed job waits for a person to remove its label, then starts over', async () => {

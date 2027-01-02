@@ -1,5 +1,6 @@
 // The lists you move through with the arrow keys, and the part of the screen that updates while work goes on.
 import { emitKeypressEvents } from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { stripVTControlCharacters, styleText } from 'node:util';
 import { ConfigError } from '../config.ts';
 import { terminalAsk, type Ask } from '../setup.ts';
@@ -22,6 +23,8 @@ export interface Screen extends Ask {
   /** Tick any of them. `add` types in one more: it returns the new row, or why not. */
   many(rows: Row[], add?: { what: string; row: (typed: string) => Row | string }): Promise<Row[]>;
   one(rows: Row[], at: number): Promise<number>;
+  /** Something to type or paste that never shows; empty to skip it. */
+  secret(question: string): Promise<string>;
   /** Redraws `lines` until the work is done, then leaves the last version there. */
   live<T>(lines: (spinner: string) => string[], work: Promise<T>): Promise<T>;
 }
@@ -66,6 +69,50 @@ function keys<T>(on: (key: string) => T | undefined): Promise<T> {
     input.on('keypress', press);
     input.on('end', ended);
     input.setRawMode(true);
+    input.resume();
+  });
+}
+
+interface Typed extends NodeJS.EventEmitter { isTTY?: boolean; setRawMode?(on: boolean): unknown; resume(): unknown; pause(): unknown }
+
+/**
+ * Reads one line that never shows. What comes right after it, such as the rest of a paste of several lines, belongs
+ * to it: left alone, it would show up as the answer to the next question. Such a paste counts as one value with line breaks.
+ */
+export function readHidden(question: string, input: Typed = process.stdin, print = (t: string): unknown => out.write(t), settleMs = 150): Promise<string> {
+  return new Promise((resolve, reject) => {
+    // Without raw mode the terminal itself would show it.
+    if (!input.isTTY || !input.setRawMode) { reject(new ConfigError('There is no terminal to type it in without showing it.')); return; }
+    const decoder = new StringDecoder('utf8');
+    let typed = '';
+    let done: NodeJS.Timeout | undefined;
+    const stop = () => {
+      clearTimeout(done);
+      input.off('data', read);
+      input.off('end', ended);
+      input.setRawMode!(false);
+      input.pause();
+      print('\n');
+    };
+    const ended = () => { stop(); reject(new ConfigError('The terminal closed before you answered, so nothing more was done.')); };
+    const finish = () => { stop(); resolve(typed.replace(/[\r\n]+$/, '')); };
+    const read = (chunk: Buffer | string) => {
+      // Arrow keys and the like are not part of a key.
+      const text = (typeof chunk === 'string' ? chunk : decoder.write(chunk)).replace(/\x1b(\[[0-9;?]*[ -/]*[@-~]|O.)/g, '');
+      for (const c of text) {
+        if (c === '\x03') { stop(); process.kill(process.pid, 'SIGINT'); return; }
+        if (c === '\x04') return ended();
+        if (c === '\x7f' || c === '\b') typed = [...typed].slice(0, -1).join('');
+        else if (c === '\x15') typed = '';
+        else typed += c;
+      }
+      clearTimeout(done);
+      if (/[\r\n]/.test(typed)) done = setTimeout(finish, settleMs);
+    };
+    input.setRawMode(true);
+    input.on('data', read);
+    input.on('end', ended);
+    print(question);
     input.resume();
   });
 }
@@ -116,6 +163,10 @@ export function terminalScreen(write: (line: string) => void): Screen {
       const wide = width(rows);
       return (await choose(rows, at, (x) => `${x.text.padEnd(wide)}${x.note ? `  ${dim(x.note)}` : ''}`, 'Arrows move · Enter picks', (key) => (key === 'return' || key === 'enter' ? 'done' : undefined))).at;
     },
+    secret(question) {
+      ask.pause?.();
+      return readHidden(question);
+    },
     async live(lines, work) {
       ask.pause?.();
       const paint = painter();
@@ -139,6 +190,7 @@ export function quietScreen(ask: Ask, write: (line: string) => void): Screen {
     ...ask,
     many: async (rows) => rows.filter((r) => r.picked || r.fixed),
     one: async (_rows, at) => at,
+    secret: async () => '',
     async live(lines, work) {
       try { return await work; } finally { for (const l of lines(' ')) write(l); }
     },

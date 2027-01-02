@@ -1,7 +1,7 @@
 // Over SSH a Mac's Keychain is locked, so Claude Code and gh look signed out, and there is no screen for a simulator.
 // This runs one command in the login session of the person using that Mac instead, as a launchd job that is
 // removed when the command ends.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { ConfigError, gridbuildHome } from '../config.ts';
@@ -12,6 +12,29 @@ const KEEP = ['PATH', 'LANG', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'JAVA_HOME', '
 
 const xml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const string = (text: string) => `<string>${xml(text)}</string>`;
+
+/** Hands over the input through a named pipe: there may be keys in it, and a pipe never puts them on the disk. */
+function feed(pipe: string, input: string) {
+  let left = Buffer.from(input);
+  let fd: number | undefined;
+  let done = false;
+  const close = () => { done = true; if (fd !== undefined) closeSync(fd); fd = undefined; };
+  return {
+    /** As much as the other side takes now. Never waits. */
+    more() {
+      if (done) return;
+      try {
+        // Fails until the other side has opened it.
+        fd ??= openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+        while (left.length) left = left.subarray(writeSync(fd, left));
+        close();
+      } catch (err) {
+        if (!['ENXIO', 'EAGAIN'].includes((err as NodeJS.ErrnoException).code ?? '')) close();
+      }
+    },
+    close,
+  };
+}
 
 export async function inLoginSession(exec: Exec, command: string[], input: string, o: { timeoutMs: number; env?: NodeJS.ProcessEnv; pollMs?: number }): Promise<RunResult> {
   const env = o.env ?? process.env;
@@ -29,7 +52,8 @@ export async function inLoginSession(exec: Exec, command: string[], input: strin
     await exec('launchctl', ['bootout', `${domain}/${label}`], { timeoutMs: 30_000, whileStopping: true });
     rmSync(dir, { recursive: true, force: true });
   });
-  writeFileSync(file('in'), input);
+  if ((await exec('mkfifo', ['-m', '600', file('in')], { timeoutMs: 15_000 })).code !== 0) { await end(); throw new Error('The question for your login session couldn\'t be passed on.'); }
+  const question = feed(file('in'), input);
   writeFileSync(file('job.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -46,6 +70,7 @@ export async function inLoginSession(exec: Exec, command: string[], input: strin
     if (started.code !== 0) throw new Error(`macOS didn't start the check in your login session: ${firstLine(started.stderr)}`);
     const deadline = Date.now() + o.timeoutMs;
     for (let polls = 1; !existsSync(file('code')); polls++) {
+      question.more();
       if (Date.now() > deadline) return { code: 124, stdout: read('out'), stderr: read('err'), timedOut: true };
       // Whoever asked over SSH is gone, such as after Ctrl-C there.
       if (process.ppid !== parent) break;
@@ -55,6 +80,7 @@ export async function inLoginSession(exec: Exec, command: string[], input: strin
     }
     return { code: Number(read('code') || 1), stdout: read('out'), stderr: read('err'), timedOut: false };
   } finally {
+    question.close();
     await end();
   }
 }

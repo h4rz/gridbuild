@@ -2,7 +2,7 @@
 // engineer run in the activity log. The month counts every project on this machine. Codex reports
 // tokens, so its cost is worked out from OpenAI's prices (see models.ts); a run with no cost even
 // then counts as unknown: never guessed, and the caps can't count it.
-import { appendFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileActivity } from './activity.ts';
 import { gridbuildHome, type Config } from './config.ts';
@@ -24,19 +24,30 @@ const readElsewhere = (): string[] => {
   try { return readFileSync(elsewhere(), 'utf8').split('\n').filter(Boolean); } catch { return []; }
 };
 
-/** Call when a project starts work, so the others count what it spends. */
+const folderFile = (stateDir: string) => join(stateDir, 'project-folder');
+/** Where the project that keeps its state here is, when it has worked since Gridbuild notes that. */
+export const projectFolder = (stateDir: string): string | undefined => { try { return readFileSync(folderFile(stateDir), 'utf8').trim() || undefined; } catch { return undefined; } };
+
+/** Call when a project starts work, so the others count what it spends, and a page opened elsewhere can say where its commands go. */
 export function rememberProject(config: Config): void {
   const dir = resolve(config.stateDir);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(folderFile(dir), `${config.repoDir}\n`);
   if (dirname(dir) === gridbuildHome() || readElsewhere().includes(dir)) return;
   mkdirSync(gridbuildHome(), { recursive: true });
   appendFileSync(elsewhere(), `${dir}\n`);
 }
 
-/** The activity of every project on this machine: this one's, all in ~/.gridbuild, and those with a folder elsewhere. */
-export async function everyProject(config: Config, events: ActivityEvent[]): Promise<ActivityEvent[]> {
+/** Where the projects on this machine may keep their state: every folder in ~/.gridbuild, and those elsewhere. */
+export function projectFolders(): string[] {
   let names: string[] = [];
-  try { names = readdirSync(gridbuildHome()); } catch { /* only this one */ }
-  const others = [...new Set([...names.map((n) => join(gridbuildHome(), n)), ...readElsewhere()])].filter((dir) => dir !== resolve(config.stateDir));
+  try { names = readdirSync(gridbuildHome()); } catch { /* none yet */ }
+  return [...new Set([...names.map((n) => join(gridbuildHome(), n)), ...readElsewhere()])];
+}
+
+/** The activity of every project on this machine. */
+export async function everyProject(config: Config, events: ActivityEvent[]): Promise<ActivityEvent[]> {
+  const others = projectFolders().filter((dir) => dir !== resolve(config.stateDir));
   return [events, ...(await Promise.all(others.map((dir) => fileActivity(dir).read())))].flat();
 }
 

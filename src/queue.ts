@@ -4,7 +4,8 @@
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { PullRequest, Queue, QueueItem, Task } from './types.ts';
+import { hideKeysInState } from './redact.ts';
+import type { KeyNeeded, PullRequest, Queue, QueueItem, Task } from './types.ts';
 
 export function alive(pid: number | undefined): boolean {
   if (!pid) return false;
@@ -15,6 +16,19 @@ export function alive(pid: number | undefined): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/** The process working in this state folder now, such as `gridbuild watch`. */
+export function workedBy(stateDir: string): number | undefined {
+  try { const pid = Number(readFileSync(join(stateDir, 'gridbuild.lock'), 'utf8').trim()); return alive(pid) ? pid : undefined; } catch { return undefined; }
+}
+
+const watchFile = (stateDir: string) => join(stateDir, 'watch.pid');
+export const noteWatch = (stateDir: string): void => writeFileSync(watchFile(stateDir), String(process.pid));
+/** Whether that process is `gridbuild watch`, which goes on with the jobs that wait. `gridbuild once` doesn't. */
+export function watched(stateDir: string): boolean {
+  const pid = workedBy(stateDir);
+  try { return pid !== undefined && Number(readFileSync(watchFile(stateDir), 'utf8')) === pid; } catch { return false; }
 }
 
 export class LockError extends Error {}
@@ -57,18 +71,24 @@ export function lockStateDir(stateDir: string): { release(): void } {
   };
 }
 
+/** In a task's `authors`: someone nobody can name, so they never count as having write access. GitHub's deleted users are this too. */
+export const UNKNOWN = '';
+
+const noteGiven = (i: QueueItem) => { if (i.needsKey) i.givenKeys = [...(i.givenKeys ?? []).filter((k) => k.name !== i.needsKey!.name), i.needsKey]; };
+
 export function fileQueue(stateDir: string): Queue {
   const file = join(stateDir, 'queue.json');
 
   async function load(): Promise<QueueItem[]> {
     const text = await readFile(file, 'utf8').catch(() => '');
-    return text ? (JSON.parse(text).items as QueueItem[]) : [];
+    // Saved before a key was added, it may still have that key in it.
+    return text ? hideKeysInState(JSON.parse(text).items as QueueItem[]) : [];
   }
 
   async function save(items: QueueItem[]): Promise<void> {
     await mkdir(stateDir, { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify({ items }, null, 2) + '\n');
+    await writeFile(tmp, JSON.stringify(hideKeysInState({ items }), null, 2) + '\n');
     await rename(tmp, file);
   }
 
@@ -81,20 +101,30 @@ export function fileQueue(stateDir: string): Queue {
   }
 
   return {
-    async claim(id: string) {
+    async claim(id: string, dryRun = false) {
       const items = await load();
-      const item = items.find((i) => i.task.id === id && i.state !== 'plan-proposed' && (i.state !== 'claimed' || !alive(i.pid)));
+      const item = items.find((i) => i.task.id === id && i.state !== 'plan-proposed' && i.state !== 'needs-key' && (i.state !== 'claimed' || !alive(i.pid)));
       if (!item) return undefined;
       Object.assign(item, { state: 'claimed', pid: process.pid, claimedAt: new Date().toISOString(), attempts: item.attempts + 1 });
       delete item.error;
+      if (dryRun) item.dryRun = true; else delete item.dryRun;
       await save(items);
       return item;
     },
 
-    async add(task: Task) {
+    async add(task: Task, dryRun = false) {
       const items = await load();
-      if (items.some((i) => i.task.id === task.id)) return false;
-      items.push({ task, state: 'queued', addedAt: new Date().toISOString(), attempts: 0 });
+      const known = items.find((i) => i.task.id === task.id);
+      if (known) {
+        // A new writer counts from now on, and one whose comment is gone still does: its work so far came from it.
+        const before = known.task.authors ?? [UNKNOWN];
+        if (task.authors?.some((a) => !before.includes(a))) {
+          known.task.authors = [...new Set([...before, ...task.authors])];
+          await save(items);
+        }
+        return false;
+      }
+      items.push({ task: task, state: 'queued', addedAt: new Date().toISOString(), attempts: 0, ...(dryRun ? { dryRun } : {}) });
       await save(items);
       return true;
     },
@@ -126,6 +156,27 @@ export function fileQueue(stateDir: string): Queue {
         delete i.pid;
         delete i.claimedAt;
         delete i.planApproved;
+      });
+    },
+
+    async awaitKey(id: string, key: KeyNeeded, since = new Date().toISOString()) {
+      await change(id, (i) => {
+        noteGiven(i);
+        Object.assign(i, { state: 'needs-key', needsKey: key, error: `waiting for a key: ${key.name}`, waitingSince: since, attempts: i.state === 'claimed' ? Math.max(0, i.attempts - 1) : i.attempts });
+        delete i.pid;
+        delete i.claimedAt;
+      });
+    },
+
+    async keySettled(id: string, skip: boolean) {
+      await change(id, (i) => {
+        if (i.state !== 'needs-key' || !i.needsKey) return;
+        if (skip) i.skippedKeys = [...new Set([...(i.skippedKeys ?? []), i.needsKey.name])];
+        else noteGiven(i);
+        i.state = 'queued';
+        delete i.needsKey;
+        delete i.error;
+        delete i.waitingSince;
       });
     },
 
