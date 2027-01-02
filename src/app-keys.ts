@@ -154,8 +154,8 @@ export async function readKeys(exec: Exec, repo: string): Promise<Record<string,
 export async function hideSavedKeys(exec: Exec, repoDir: string): Promise<void> {
   const repo = await keysRepo(exec, repoDir);
   if (repo && isMac()) await readKeys(exec, repo);
-  // Another app's may turn up as well. A job goes on without those: it only gets no shared lessons then.
-  await hideAllKeys(exec);
+  // Another app's may turn up as well.
+  if (!await hideAllKeys(exec)) throw new ConfigError('Not every key saved on this Mac can be read now, for this app or another one, so one could go unseen into what a job writes, and no job runs. Log in on the Mac\'s own screen and start Gridbuild there. If the Keychain lost a key, add it again or remove it with `gridbuild secret` in the folder of its app.');
 }
 
 let allHidden = '';
