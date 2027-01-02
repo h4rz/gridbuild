@@ -113,7 +113,8 @@ async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: strin
   // the next build makes it again.
   const changed = (await git(d.exec, dir, ['status', '--porcelain', '-z', '--untracked-files=all'])).split('\0');
   for (const f of changed.filter((x) => /(^|[ /])\.gitignore$/.test(x))) {
-    const native = /^\?\? ((?:.*?\/)?(?:ios|android))\//.exec(f)?.[1];
+    // The outermost one: a committed project can have another such folder inside.
+    const native = /^\?\? ((?:.*?\/)??(?:ios|android))\//.exec(f)?.[1];
     if (!native || (await git(d.exec, dir, ['ls-tree', 'HEAD', '--', native]))) return false;
   }
   const file = join(runDir, `interrupted-${Date.now()}.patch`);

@@ -217,6 +217,10 @@ test('exact proof: a file hidden by a .gitignore change nobody committed is neve
   assert.equal(await t.once(), undefined);
   assert.equal(readFileSync(join(t.wt, 'ios/keys/key.p8'), 'utf8'), 'KEY=3\n');
   rmSync(join(t.wt, 'ios/keys'), { recursive: true });
+  writeFiles(t.wt, { 'ios/fastlane/ios/.gitignore': '*.p8\n', 'ios/fastlane/ios/key.p8': 'KEY=4\n' });
+  assert.equal(await t.once(), undefined);
+  assert.equal(readFileSync(join(t.wt, 'ios/fastlane/ios/key.p8'), 'utf8'), 'KEY=4\n');
+  rmSync(join(t.wt, 'ios/fastlane'), { recursive: true });
   // Once it is committed, the task goes on.
   writeFiles(t.wt, { '.gitignore': '.env\n', '.env': 'KEY=1\n' });
   await gitIn(t.wt, 'add', '.gitignore');
