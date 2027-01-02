@@ -161,7 +161,7 @@ export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
     exec: run,
     queue: fileQueue(config.stateDir),
     activity: fileActivity(config.stateDir, (line) => err(line)),
-    lessons: fileLessons(),
+    lessons: fileLessons(undefined, () => hideAllKeys(run)),
     agent: buildAgent(config),
     devices: [iosSimulator({ device: config.proof.ios?.device }), androidEmulator({ avd: config.proof.android?.device })],
     deviceChecks: deviceChecks(config),
@@ -190,7 +190,8 @@ async function work<T>(config: Config, dryRun: boolean, command: string, fn: (de
     const deps = buildDeps(config, dryRun);
     deps.startJob = () => startJob({ job: `\`gridbuild ${command}\` in ${config.repoDir}`, config, devices: deps.devices, signal: stop.signal });
     try {
-      const moved = await adoptProjectLessons(config.stateDir);
+      // Not while a key in one couldn't be seen: the next start moves them.
+      const moved = (await hideAllKeys(run)) ? await adoptProjectLessons(config.stateDir) : 0;
       if (moved) await deps.activity.log('lessons.moved', { count: moved, to: join(gridbuildHome(), 'lessons.md') });
     } catch (e) {
       await deps.activity.log('lessons.move-failed', { error: (e as Error).message });

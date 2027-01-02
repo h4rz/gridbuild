@@ -154,6 +154,8 @@ export async function readKeys(exec: Exec, repo: string): Promise<Record<string,
 export async function hideSavedKeys(exec: Exec, repoDir: string): Promise<void> {
   const repo = await keysRepo(exec, repoDir);
   if (repo && isMac()) await readKeys(exec, repo);
+  // Another app's may turn up as well. A job goes on without those: it only gets no shared lessons then.
+  await hideAllKeys(exec);
 }
 
 let allHidden = '';
@@ -166,7 +168,12 @@ export async function hideAllKeys(exec: Exec): Promise<boolean> {
   try {
     const apps = appsWithKeys();
     const now = JSON.stringify([keysDir(), apps.map((repo) => [repo, keyTimes(repo)])]);
-    if (now !== allHidden) for (const repo of apps) await readKeychain(exec, repo, savedKeys(repo));
+    if (now !== allHidden) for (const repo of apps) {
+      const names = savedKeys(repo);
+      const found = await readKeychain(exec, repo, names);
+      // One the Keychain lost can't be looked for in the text.
+      if (names.some((n) => !found[n])) return false;
+    }
     allHidden = now;
     return true;
   } catch { return false; }

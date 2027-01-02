@@ -3,13 +3,15 @@
 // restart resumes where it stopped.
 import { verifyRegression, regressionCheck, parseRegression, restoreRegression } from './proof/regression.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { FIX_SCHEMA, fixPrompt, PLAN_SCHEMA, planPrompt, PR_SCHEMA, prPrompt, readPrTemplate, readRepoRules, readRepoSkills, type FixDevice, type FixSummary, type Plan } from './agent/prompt.ts';
+import { keysAreKept } from './agent/fence.ts';
 import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
 import { firstLine, type Exec } from './exec.ts';
 import type { Job } from './job.ts';
+import { keysDir } from './keychain.ts';
 import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
 import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer, type BodyInput } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
@@ -24,7 +26,7 @@ import { missingAppSettings } from './doctor.ts';
 import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
-import { hideKeys, hideKeysInState, redact, writePrivate } from './redact.ts';
+import { cut, hideKeys, hideKeysInState, redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
@@ -62,7 +64,7 @@ function asFixSummary(data: unknown, text: string): FixSummary {
   return {
     regression: parseRegression(d.regression),
     wrong: str(d.wrong),
-    changed: str(d.changed) || text.trim().slice(0, 2000),
+    changed: str(d.changed) || cut(text.trim(), 2000),
     tested: str(d.tested),
     notChecked: Array.isArray(d.notChecked) ? d.notChecked.filter((n): n is string => typeof n === 'string') : [],
   };
@@ -130,16 +132,21 @@ async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: strin
   // Staged work can differ from what is in the files now, so it gets a copy of its own.
   const staged = (await d.exec('git', ['diff', '--cached', '--quiet'], { cwd: dir, timeoutMs: 60_000 })).code !== 0;
   const files = [file, ...(staged ? [file.replace('.patch', '-staged.patch')] : [])];
-  for (const args of [...(staged ? [diff(files[1], '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(file, 'HEAD')]) {
-    if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
-  }
-  // Someone may have put a .env there. A copy would be one the AI engineer can read, and throwing it away could lose the key.
-  for (const f of files) {
-    const text = await readFile(f, 'utf8').catch(() => undefined);
-    if (text !== undefined && hideKeys(text) === text) continue;
-    await Promise.all(files.map((x) => rm(x, { force: true })));
-    if (text === undefined) return false;
-    throw new Error(`The uncommitted changes in ${dir} have one of the app's keys in them, so nothing was copied or thrown away. Move that file out of there, then run \`gridbuild once ${task.id}\` again.`);
+  // Made where the AI engineer can't look, and moved only once they are seen to have no key: someone may have put a .env there.
+  const closed = keysAreKept() ? await mkdtemp(join(keysDir(), 'copy-')) : undefined;
+  const made = files.map((f) => (closed ? join(closed, basename(f)) : f));
+  try {
+    for (const args of [...(staged ? [diff(made[1], '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(made[0], 'HEAD')]) {
+      if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
+    }
+    for (const f of made) {
+      const text = await readFile(f, 'utf8');
+      // Throwing it away could lose the key.
+      if (hideKeys(text) !== text) throw new Error(`The uncommitted changes in ${dir} have one of the app's keys in them, so nothing was copied or thrown away. Move that file out of there, then run \`gridbuild once ${task.id}\` again.`);
+    }
+    if (closed) for (const [i, f] of made.entries()) await copyFile(f, files[i]);
+  } finally {
+    if (closed) await rm(closed, { recursive: true, force: true });
   }
   await d.activity.log('worktree.changes-saved', { task: task.id, file });
   return true;
@@ -315,7 +322,7 @@ async function makePlan(d: RunnerDeps, task: Task, worktree: string, runDir: str
   const lines = Number(data.estimatedLines);
   if (!Number.isFinite(lines) || lines < 0) throw new Error('The AI engineer gave no size estimate for the plan');
   const plan: PlanRecord = {
-    plan: typeof data.plan === 'string' && data.plan.trim() ? data.plan.trim() : result.text.trim().slice(0, 4000),
+    plan: typeof data.plan === 'string' && data.plan.trim() ? data.plan.trim() : cut(result.text.trim(), 4000),
     files: Array.isArray(data.files) ? data.files.filter((f): f is string => typeof f === 'string') : [],
     estimatedLines: Math.round(lines),
     at: new Date().toISOString(),
@@ -351,7 +358,7 @@ async function writePullRequest(d: RunnerDeps, worktree: string, input: BodyInpu
     const data = (result.data && typeof result.data === 'object' ? result.data : {}) as { title?: unknown; body?: unknown };
     const body = result.ok && typeof data.body === 'string' ? fillPrBody(data.body, input) : undefined;
     if (!body) return undefined;
-    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().replace(/\s+/g, ' ').slice(0, 120) : prTitle(task);
+    const title = typeof data.title === 'string' && data.title.trim() ? cut(data.title.trim().replace(/\s+/g, ' '), 120) : prTitle(task);
     return { title, body: redact(body) };
   } catch (err) {
     await d.activity.log('pr.write-failed', { task: task.id, error: message(err) });
@@ -449,7 +456,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   let saved: Progress | null = null;
   let unreadable: string | undefined;
   try {
-    saved = ((await readState(progressFile)) as Progress | undefined) ?? null;
+    saved = hideKeysInState((await readState(progressFile)) as Progress | undefined) ?? null;
   } catch (err) {
     unreadable = message(err);
   }

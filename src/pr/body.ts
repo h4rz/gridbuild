@@ -5,6 +5,7 @@ import type { FixSummary } from '../agent/prompt.ts';
 import { checksSection, devicesSection, type Check } from '../proof/checks.ts';
 import { CLIP_NOTE, videoLink } from '../proof/clip.ts';
 import { stillBroken, testLine, type TestResult, type Video } from '../proof/proof.ts';
+import { cut } from '../redact.ts';
 import type { Task } from '../types.ts';
 
 export const GRIDBUILD_URL = 'https://gridbuild.h4rz.dev';
@@ -19,7 +20,7 @@ export const AI_DISCLOSURE = '> This pull request was written by an AI engineer 
 
 export function prTitle(task: Task): string {
   const title = task.title.trim().replace(/\s+/g, ' ');
-  return title.length > 100 ? `${title.slice(0, 97)}...` : title;
+  return title.length > 100 ? cut(title, 97, '...') : title;
 }
 
 function sourceLine(task: Task): string {

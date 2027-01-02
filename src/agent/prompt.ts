@@ -3,6 +3,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deviceVariable, NO_DEVICE_TOOLS, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
+import { cut } from '../redact.ts';
 import type { Task } from '../types.ts';
 import { keysAreKept } from './fence.ts';
 
@@ -25,7 +26,7 @@ export async function readRepoRules(dir: string): Promise<RepoFile[]> {
     return true;
   }).map((f) => ({
     name: f.name,
-    text: f.text.length > MAX_FILE_CHARS ? f.text.slice(0, MAX_FILE_CHARS) + `\n\n[${f.name} cut at ${MAX_FILE_CHARS} characters]` : f.text,
+    text: cut(f.text, MAX_FILE_CHARS, `\n\n[${f.name} cut at ${MAX_FILE_CHARS} characters]`),
   }));
 }
 
@@ -49,7 +50,7 @@ export async function readRepoSkills(dir: string): Promise<RepoSkill[]> {
       const name = field('name') ?? folder;
       if (!text || skills.has(name)) continue;
       const description = field('description') ?? '';
-      skills.set(name, { name, path, description: description.length > 300 ? `${description.slice(0, 297)}...` : description });
+      skills.set(name, { name, path, description: description.length > 300 ? cut(description, 297, '...') : description });
     }
   }
   return [...skills.values()].slice(0, 40);
@@ -346,7 +347,7 @@ export async function readPrTemplate(dir: string): Promise<RepoFile | undefined>
     const name = names.find((n) => n.toLowerCase() === 'pull_request_template.md');
     if (!name) continue;
     const text = await readFile(join(dir, folder, name), 'utf8').catch(() => '');
-    if (text.trim()) return { name: folder ? `${folder}/${name}` : name, text: text.slice(0, MAX_FILE_CHARS) };
+    if (text.trim()) return { name: folder ? `${folder}/${name}` : name, text: cut(text, MAX_FILE_CHARS) };
   }
   return undefined;
 }

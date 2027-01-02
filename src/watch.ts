@@ -23,7 +23,7 @@ import { prTitle, taskTrailer } from './pr/body.ts';
 import { videoLink } from './proof/clip.ts';
 import { recordPhase, runTests, agentEvent, stillBroken, testLine } from './proof/proof.ts';
 import { openPrCap } from './public-repo.ts';
-import { redact, writePrivate } from './redact.ts';
+import { hideKeysInState, redact, writePrivate } from './redact.ts';
 import { filmFix, fixNotSeen, publishVideos, stillPublished, runOnce, type Progress, type RunnerDeps } from './runner.ts';
 import { noteWatch } from './queue.ts';
 import { readState, writeState } from './state-file.ts';
@@ -356,7 +356,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
   await writeState(reviewedFile(d), reviewed);
   await activity.log('review.started', { task: task.id, pr: r.pr.url, by: r.by, round: r.round });
   try {
-    const progress = (await readState(join(runDir, 'progress.json'))) as Progress | undefined;
+    const progress = hideKeysInState((await readState(join(runDir, 'progress.json'))) as Progress | undefined);
     if (!progress) throw new Error(`No progress file for ${task.id}`);
     const wt = await createWorktree(exec, { repoDir: config.repoDir, stateDir: config.stateDir, taskId: task.id, baseRef: progress.base });
     if (await hasChanges(exec, wt.path)) throw new Error(`${wt.path} has uncommitted changes`);

@@ -273,6 +273,11 @@ test('needs you: a key in text saved before the key was never shows, here or in 
   const locked = await said();
   assert.ok(locked.includes('github-50') && locked.includes('(not shown') && !locked.includes('pk-older'));
   t.mac.broken.on = undefined;
+  const [id, value] = [...t.mac.items].find(([k]) => k.includes(repo))!;
+  t.mac.items.delete(id);
+  assert.match(await plan(), /^\(not shown/, 'one the Keychain lost is unknown too');
+  assert.doesNotMatch(await said(), /pk-older/);
+  t.mac.items.set(id, value);
   assert.equal(await plan(), '1. Call https://x.test/?k=[redacted]');
   assert.doesNotMatch(await said(), /pk-older/);
 });

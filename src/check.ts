@@ -16,7 +16,7 @@ import { toClip } from './proof/clip.ts';
 import { dropKeyed, hasKeys, keyedCheckout } from './proof/keyed.ts';
 import { recordPhase, runTests, type Video } from './proof/proof.ts';
 import { regressionCheck, verifyRegression } from './proof/regression.ts';
-import { redact } from './redact.ts';
+import { cut, redact } from './redact.ts';
 import { readyKeys } from './trial.ts';
 import { filmFix, fixNotSeen, type RunnerDeps } from './runner.ts';
 import type { Task } from './types.ts';
@@ -120,7 +120,7 @@ export async function findTarget(exec: Exec, config: Config, ref: string, allowF
   return {
     branch: found.branch, before, after: found.after, pullRequest: found.pullRequest, mayUseKeys: found.mayUseKeys,
     task: {
-      id: found.id, source: found.pullRequest ? 'pull request' : 'branch', ref, title: found.title, body: found.body.slice(0, 8000), url: found.pullRequest?.url,
+      id: found.id, source: found.pullRequest ? 'pull request' : 'branch', ref, title: found.title, body: cut(found.body, 8000), url: found.pullRequest?.url,
       change: { before, after: found.after },
     },
   };

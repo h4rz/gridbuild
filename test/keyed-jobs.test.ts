@@ -8,16 +8,17 @@ import { basename, join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { fenced, fenceProblems, keyedDir } from '../src/agent/fence.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA, PR_SCHEMA } from '../src/agent/prompt.ts';
-import { dropAllKeys, dropKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
+import { dropAllKeys, dropKeys, hideAllKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
 import { run, type Exec } from '../src/exec.ts';
+import { issueToTask } from '../src/github.ts';
 import { JobCantStart } from '../src/job.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
 import { keyedCheckout, keyedEnv, keyItNames, NeedsKey, refuseKeyInCommits } from '../src/proof/keyed.ts';
 import { writeState } from '../src/state-file.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
-import { hideValues } from '../src/redact.ts';
+import { cut, hideValues } from '../src/redact.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fileQueue } from '../src/queue.ts';
 import { runOnce, type RunnerDeps } from '../src/runner.ts';
@@ -547,6 +548,64 @@ test('keys: a settings file left in a paused job\'s folder is never copied or th
   assert.match(item.error!, /have one of the app's keys in them, so nothing was copied or thrown away/);
   assert.deepEqual([t.pushed, readFileSync(file, 'utf8')], [[], `${KEY}=${GOOD}\n`]);
   assert.ok(!allText(join(t.state, 'runs')).includes(GOOD));
+});
+
+test('keys: a copy of loose work is made where the AI engineer can\'t look, also when git stops halfway', async () => {
+  let asked = false;
+  const t = await setup((job, step) => {
+    if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
+    if (step === 'fix' || job.prompt.includes('before the fix') || asked) return undefined;
+    asked = true;
+    return { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } };
+  });
+  await runOnce(t.deps, '42');
+  const worktree = join(t.state, 'worktrees/github-42');
+  writeFiles(worktree, { 'my.env': `${KEY}=${GOOD}\n` });
+  await gitIn(worktree, 'add', 'my.env');
+  // Git can't add a repo without a commit, so it stops after the staged part was copied.
+  mkdirSync(join(worktree, 'nested'));
+  await gitIn(join(worktree, 'nested'), 'init', '-q');
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  const copies: string[] = [];
+  const exec = t.deps.exec;
+  t.deps.exec = (async (cmd, args, opts) => { copies.push(...args.filter((a) => a.startsWith('--output=')).map((a) => a.slice(9))); return exec(cmd, args, opts); }) as Exec;
+  await runOnce(t.deps, '42').catch(() => {});
+  assert.ok(copies.length && copies.every((f) => f.startsWith(join(homedir(), '.gridbuild/keys/')) && !existsSync(f)), copies.join());
+  assert.ok(!allText(join(t.state, 'runs')).includes(GOOD));
+  assert.equal(readFileSync(join(worktree, 'my.env'), 'utf8'), `${KEY}=${GOOD}\n`);
+});
+
+test('keys: text from before a key was added has none of it in a job: the task, and the lessons of other apps', async () => {
+  const t = await setup(() => undefined);
+  const [mine, theirs] = ['pk-mine-older-than-this-process', 'pk-theirs-older-than-this-process'];
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await keepKeys(t.deps.exec, 'octo/other', { [KEY]: 'made-up-other-key' });
+  // As in a new process: this one has never seen these values.
+  for (const id of t.mac.items.keys()) if (id.includes('octo/')) t.mac.items.set(id, Buffer.from(id.includes(REPO) ? mine : theirs).toString('base64'));
+  await t.deps.queue.add({ ...issue, title: `Blank with ${mine}` });
+  writeFiles(join(homedir(), '.gridbuild'), { 'lessons.md': `# Gridbuild lessons\n\n- Wait for ${theirs} first. (2026-12-01)\n` });
+  const lessons = fileLessons(undefined, () => hideAllKeys(t.deps.exec));
+
+  t.mac.broken.on = /find-generic.*octo\/other/;
+  assert.equal(await lessons.read(t.repo), '', 'not while that key can\'t be read');
+  t.mac.broken.on = undefined;
+  t.deps.lessons = lessons;
+  await hideAllKeys(t.deps.exec);
+  assert.equal((await t.deps.queue.claim('github-42'))!.task.title, 'Blank with [redacted]');
+  await t.deps.queue.release('github-42');
+  await runOnce(t.deps, 'github-42');
+  assert.ok(t.agent.jobs.some((j) => j.prompt.includes('Wait for [redacted] first')));
+  assert.ok(t.agent.jobs.every((j) => !j.prompt.includes('older-than-this-process')));
+});
+
+test('keys: one in a long comment is taken out before the comment is shortened', () => {
+  hideValues([GOOD]);
+  const log = 'x'.repeat(2_000 - GOOD.length + 1);
+  const task = issueToTask({ number: 1, title: 'Crash', comments: [{ body: `${log}${GOOD} and more` }] });
+  assert.ok(!task.body.includes(GOOD.slice(0, 8)), task.body.slice(-60));
+  assert.equal(cut(`12345${GOOD}`, 12), '12345[redact');
+  assert.equal(cut('12345', 3, '...'), '123...');
 });
 
 test('keys: an app isn\'t tried while another job has this machine, and nothing is noted against its keys', async () => {

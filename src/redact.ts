@@ -54,6 +54,12 @@ export function hideKeys(text: string): string {
   return forms.length && text.includes('\n') ? hideBroken(text, forms) : text;
 }
 
+/** Shortens text. The keys go first: half of one that was cut would no longer be recognised. */
+export const cut = (text: string, length: number, end = ''): string => {
+  const safe = hideKeys(text);
+  return safe.length > length ? safe.slice(0, length) + end : safe;
+};
+
 /** A tool may have broken one over lines, so this looks in the text without its line breaks. */
 function hideBroken(text: string, forms: string[]): string {
   let joined = '';

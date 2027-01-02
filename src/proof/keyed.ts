@@ -148,7 +148,7 @@ exit "$code"
 `;
 
 /** As much of a build's output as is worth reading. */
-const end = (text: string) => text.split('\n').slice(-200).join('\n').slice(-30_000);
+const end = (text: string) => hideKeys(text).split('\n').slice(-200).join('\n').slice(-30_000);
 
 /** While `work` runs, builds the app each time the AI engineer asks. `commands` are what it runs, by platform. */
 export async function withBuilds<T>(

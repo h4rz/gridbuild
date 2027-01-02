@@ -7,7 +7,7 @@ import { DRIVE_SCHEMA, drivePrompt, READY_SECONDS, readRepoSkills } from '../age
 import { agentEnv, type Config } from '../config.ts';
 import { firstLine, shell, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
-import { hideKeys, redact, writePrivate } from '../redact.ts';
+import { cut, hideKeys, redact, writePrivate } from '../redact.ts';
 import { deviceSession, devicesEnv, endDeviceSession, NO_DEVICE_TOOLS, openInSession, startDeviceSession, type DeviceSession, type DeviceTools } from '../devices/tools.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, Source, Task } from '../types.ts';
 import type { JobKeys } from '../app-keys.ts';
@@ -269,7 +269,7 @@ export async function filmOnce(
       // Whatever else it answered, and also when this build got none, or no key is known any more: the app may still show one it kept from before.
       keyOnScreen = true;
       const ask = result.ok && answer.shown === false && ctx.keys?.names.includes(name) ? canAsk(ctx.keys, name) : { ok: false, why: undefined };
-      if (ctx.keys && ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: (text(missing.seen) ?? note ?? 'The app can\'t get past this screen without it.').slice(0, 300), wrong: name in ctx.keys.values });
+      if (ctx.keys && ask.ok) needsKey = new NeedsKey({ repo: ctx.keys.repo, repoDir: ctx.keys.repoDir, name, why: cut(text(missing.seen) ?? note ?? 'The app can\'t get past this screen without it.', 300), wrong: name in ctx.keys.values });
       shown = { ok: false, why: ask.why || 'a key for this screen was missing' };
     }
   } finally {
@@ -328,7 +328,7 @@ export async function runTests(ctx: ProofContext, o: { worktree: string; outDir:
   await writePrivate(file, `$ ${command}\n${output}\n\nexit code ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${fresh ? await readReports(ctx.exec, o.worktree) : ''}`);
   // Files the tests leave behind (snapshots, reports) must not end up in a later commit.
   if (o.cleanup !== false) await discardChanges(ctx.exec, o.worktree);
-  return { command, passed: r.code === 0, code: r.code, timedOut: r.timedOut, tail: output.split('\n').slice(-40).join('\n'), file };
+  return { command, passed: r.code === 0, code: r.code, timedOut: r.timedOut, tail: hideKeys(output).split('\n').slice(-40).join('\n'), file };
 }
 
 export function testLine(t: TestResult | undefined): string {

@@ -76,7 +76,8 @@ export function fileQueue(stateDir: string): Queue {
 
   async function load(): Promise<QueueItem[]> {
     const text = await readFile(file, 'utf8').catch(() => '');
-    return text ? (JSON.parse(text).items as QueueItem[]) : [];
+    // Saved before a key was added, it may still have that key in it.
+    return text ? hideKeysInState(JSON.parse(text).items as QueueItem[]) : [];
   }
 
   async function save(items: QueueItem[]): Promise<void> {

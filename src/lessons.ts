@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { gridbuildHome } from './config.ts';
-import { redact } from './redact.ts';
+import { hideKeys, redact } from './redact.ts';
 import type { Lessons } from './types.ts';
 
 /** Where older versions saved every lesson, in the target repo. No longer written. */
@@ -90,13 +90,14 @@ function addLines(file: string, added: string[], older = false): number {
   return fresh.length;
 }
 
-export function fileLessons(home = gridbuildHome()): Lessons {
+/** `canHide`: whether every app's keys are known now. An older lesson may have one in it, so without that none are read. */
+export function fileLessons(home = gridbuildHome(), canHide: () => Promise<boolean> = async () => true): Lessons {
   const file = join(home, 'lessons.md');
   const legacy = async (repoDir: string) => (await readFile(join(repoDir, LEGACY_LESSONS_PATH), 'utf8').catch(() => '')).trim();
   return {
     async read(repoDir) {
-      const own = (await readFile(file, 'utf8').catch(() => '')).trim();
-      const old = await legacy(repoDir);
+      const own = (await canHide()) ? hideKeys(await readFile(file, 'utf8').catch(() => '')).trim() : '';
+      const old = hideKeys(await legacy(repoDir));
       return [own, old && `## From the old ${LEGACY_LESSONS_PATH} (still followed until moved into the repo's rules file)\n\n${old}`].filter(Boolean).join('\n\n');
     },
     legacy,
