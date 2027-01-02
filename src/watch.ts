@@ -250,7 +250,7 @@ interface Review {
 }
 
 /** How many times each pull request was updated after a review, and the newest review handled. */
-type Reviewed = Record<string, { at: string; rounds: number; /** Someone without write access asked for a change, so no build of it gets the app's keys. */ noKeys?: true }>;
+type Reviewed = Record<string, { at: string; rounds: number; /** Someone without write access asked for a change, so no build of it gets the app's keys. */ noKeys: boolean }>;
 const reviewedFile = (d: RunnerDeps) => join(d.config.stateDir, 'reviews.json');
 
 interface GhReview {
@@ -271,7 +271,7 @@ async function nextReview(d: RunnerDeps, github: GitHub, items: QueueItem[]): Pr
     // a fork can have a branch with the same name.
     const item = items.find((i) => i.state === 'done' && branchFor(i.task.id) === pr.headRefName && i.pr?.number === pr.number);
     if (!item) continue;
-    const seen = reviewed[item.task.id] ?? { at: '', rounds: 0 };
+    const seen = reviewed[item.task.id] ?? { at: '', rounds: 0, noKeys: false };
     const fromSteerers = async <T extends { author?: { login?: string } }>(list: T[]) => {
       const keep: T[] = [];
       for (const x of list) if (await github.canSteer(x.author?.login ?? '')) keep.push(x);
@@ -312,8 +312,10 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
   // Write access itself: `approval.allowedUsers` may ask for changes, but not use the app's keys. What one of them asked
   // for stays in the code, so it counts for later rounds too.
   const writes = steeringCheck(exec, async () => github.repo);
-  const noKeys = !!reviewed[task.id]?.noKeys || !(await Promise.all(r.from.map(writes))).every(Boolean);
-  reviewed[task.id] = { at: r.at, rounds: r.round, ...(noKeys ? { noKeys } : {}) };
+  // From before this was noted, nobody knows who asked.
+  const before = reviewed[task.id];
+  const noKeys = (!!before?.rounds && before.noKeys !== false) || !(await Promise.all(r.from.map(writes))).every(Boolean);
+  reviewed[task.id] = { at: r.at, rounds: r.round, noKeys };
   await writeState(reviewedFile(d), reviewed);
   await activity.log('review.started', { task: task.id, pr: r.pr.url, by: r.by, round: r.round });
   try {

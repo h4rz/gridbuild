@@ -316,14 +316,24 @@ test('watch: once someone without write access had a change made, no later round
   await keepKeys(first.exec, 'example/app', { EXPO_PUBLIC_SHOP_KEY: 'made-up-watch-key' });
   assert.equal(await watchStep(first, await connect(first)), 'worked github-2');
   const reviews: unknown[] = [];
-  for (const [login, at] of [['maya', '2026-12-04T00:00:00Z'], ['sam', '2026-12-05T00:00:00Z'], ['maya', '2026-12-06T00:00:00Z']]) {
-    reviews.push(review(login, at));
+  const round = async () => {
     const d = using(fakeGitHub({ writers: ['maya'], prs: [{ number: 9, url: 'https://github.com/example/app/pull/9', headRefName: 'gridbuild/github-2', reviewDecision: 'CHANGES_REQUESTED', reviews: [...reviews] }] }));
     d.config = { ...d.config, watch: { ...d.config.watch, reviewRounds: 9 } };
     assert.equal(await watchStep(d, await connect(d)), 'reviewed github-2');
+  };
+  for (const [login, at] of [['maya', '2026-12-04T00:00:00Z'], ['sam', '2026-12-05T00:00:00Z'], ['maya', '2026-12-06T00:00:00Z']]) {
+    reviews.push(review(login, at));
+    await round();
   }
-  const given = (await t.deps.activity.read()).filter((e) => e.type === 'keys.checked').map((e) => e.given);
-  assert.deepEqual(given, [1, 1, 0, 0]);
+  const given = async () => (await t.deps.activity.read()).filter((e) => e.type === 'keys.checked').map((e) => e.given);
+  assert.deepEqual(await given(), [1, 1, 0, 0]);
+
+  // An earlier Gridbuild didn't note whose changes it made.
+  const file = join(t.state, 'reviews.json');
+  writeFiles(t.state, { 'reviews.json': readFileSync(file, 'utf8').replace(/"noKeys":\s*true/, '"other": 1') });
+  reviews.push(review('maya', '2026-12-07T00:00:00Z'));
+  await round();
+  assert.deepEqual(await given(), [1, 1, 0, 0, 0]);
 });
 
 /** Runs `watch` on a pretend clock, stopping at `sleeps` waits. Returns the tasks fixed before each wait. */
