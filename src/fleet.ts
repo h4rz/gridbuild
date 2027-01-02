@@ -11,6 +11,8 @@ export interface Machine {
   name: string;
   /** Where SSH reaches it from here: a host, user@host, ssh://user@host:port, or a name from your SSH settings. */
   ssh?: string;
+  /** The public key Gridbuild made for itself there. An address can lead to another machine or account later; this stays. */
+  id?: string;
 }
 
 export interface Fleet {
@@ -46,7 +48,8 @@ export function parseFleet(raw: unknown, file = fleetFile()): Fleet {
     const m = obj(value, `machines[${i}]`);
     if (typeof m.name !== 'string' || !NAME.test(m.name)) throw wrong(`"machines[${i}].name" must be letters, numbers and dashes, like "studio"`);
     if (m.ssh !== undefined && (typeof m.ssh !== 'string' || !SSH.test(m.ssh))) throw wrong(`"machines[${i}].ssh" must be a host, user@host, ssh://user@host:port, or a name from your SSH settings`);
-    return { name: m.name, ...(m.ssh ? { ssh: m.ssh } : {}) };
+    if (m.id !== undefined && (typeof m.id !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(m.id))) throw wrong(`"machines[${i}].id" must be a public key`);
+    return { name: m.name, ...(m.ssh ? { ssh: m.ssh } : {}), ...(m.id ? { id: m.id } : {}) };
   });
   const twice = machines.find((m, i) => machines.findIndex((x) => x.name.toLowerCase() === m.name.toLowerCase()) !== i);
   if (twice) throw wrong(`two machines are named "${twice.name}"`);

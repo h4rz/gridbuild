@@ -10,7 +10,7 @@ import { fleetFile, NAME, readFleet, REPO, SSH, type Fleet, type Machine } from 
 import { resolveRepo } from '../github.ts';
 import { MODELS, type Model } from '../models.ts';
 import type { Tried } from '../trial.ts';
-import { sendAppKeys } from './app-keys.ts';
+import { readKeysFile, sendAppKeys } from './app-keys.ts';
 import { findMachines, type FoundMachine } from './find.ts';
 import { hasGridbuild, install, INSTALL, overSsh, ownName, PARTS, type Checked, type Finding, type Here } from './here.ts';
 import { bold, dim, green, yellow, type Screen } from './screen.ts';
@@ -113,6 +113,12 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
       if (m === self) continue;
       try {
         await reach(o, m);
+        // The one in charge has its own check, and an address you give now is your word for it.
+        const known = fleet.machines.find((x) => x.name === m.name)?.id;
+        const given = o.machines.some((x) => parseMachine(x).name === m.name);
+        if (known && !given && m.name !== fleet.inCharge && (await m.here('keys', {})).own.key !== known) {
+          throw new ConfigError(`${m.ssh} leads to another machine or account than the ${m.name} in your team. If you moved it there yourself, name its address: \`gridbuild machines add ${m.name}=${m.ssh}\`.`);
+        }
       } catch (err) {
         // Someone may be in between: stop everything, not only this machine.
         if (err instanceof KeyChanged || (!o.interactive && !fleet.machines.some((x) => x.name === m.name))) throw err;
@@ -157,6 +163,12 @@ export async function addMachines(o: AddOptions): Promise<boolean> {
 
 /** Only the machine the team was set up from has every address. The others know the one in charge. */
 export const addressOf = (m: Machine, fleet: Fleet) => m.ssh ?? (m.name === fleet.inCharge ? fleet.inChargeAt : undefined);
+
+/** Before keys are sent to a machine or deleted there: its address may lead to another one by now, or to another account. */
+export async function sameMachine(m: Machine, here: Here): Promise<void> {
+  if (!m.id) throw new ConfigError(`this machine can't tell whether that is still ${m.name}. Run \`gridbuild machines add\` once on the machine you built your team from.`);
+  if ((await here('keys', {})).own.key !== m.id) throw new ConfigError(`its address leads to another machine or account than the ${m.name} in your team.`);
+}
 
 async function pickMachines(o: AddOptions, fleet: Fleet, found: Awaited<ReturnType<typeof findMachines>>, self: string): Promise<Member[]> {
   const member = (m: Machine): Member => ({ ...m, here: o.here });
@@ -341,7 +353,8 @@ async function whichModel(o: AddOptions, team: Member[], fleet: Fleet): Promise<
 
 /** Lets the helpers in on the machine in charge, and gives every machine its copy of the settings. Returns what didn't work. */
 async function joinUp(o: { exec: Exec; fleet: Fleet; before: Fleet; team: Member[]; away: Machine[]; inCharge: Member; self: Member; selfHost?: string; write: (line: string) => void }): Promise<string[]> {
-  const { fleet, team, inCharge, self } = o;
+  const { team, inCharge, self } = o;
+  let { fleet } = o;
   const left: string[] = [];
   const behind: Member[] = [];
   const helpers = team.filter((m) => m !== inCharge);
@@ -356,6 +369,8 @@ async function joinUp(o: { exec: Exec; fleet: Fleet; before: Fleet; team: Member
     // This machine checked who it is, so it says so before anything changes if the keys don't match.
     if (inCharge.address) await checkKeys(o.exec, inCharge.address, own.host);
     const allowed = await Promise.all(helpers.map(async (m) => ({ name: m.name, key: (await m.here('keys', {})).own })));
+    const ids = new Map([...allowed, { name: inCharge.name, key: own.own }].map((m) => [m.name, m.key.key]));
+    fleet = { ...fleet, machines: fleet.machines.map((m) => ({ ...m, id: ids.get(m.name) ?? m.id })) };
     const stays = o.before.inCharge === inCharge.name;
     await inCharge.here('allow', { helpers: allowed, keep: stays ? o.away.map((m) => m.name) : [] });
     if (o.away.length) left.push(`${o.away.map((m) => m.name).join(', ')}: can't be reached now, so ${stays ? 'it keeps its old settings' : `${inCharge.name} doesn't let it in`}. Run \`gridbuild machines add\` when it is back.`);
@@ -365,7 +380,7 @@ async function joinUp(o: { exec: Exec; fleet: Fleet; before: Fleet; team: Member
   if (old && old !== inCharge) await old.here('allow', { helpers: [] });
   for (const m of team) {
     // The addresses are as you gave them here, so they may mean nothing on another machine.
-    const machines = m === self ? fleet.machines : fleet.machines.map(({ name }) => ({ name }));
+    const machines = m === self ? fleet.machines : fleet.machines.map(({ name, id }) => ({ name, id }));
     const saved = m.here('save', { fleet: { ...fleet, machines, thisMachine: m.name, inChargeAt: address }, trust: m === inCharge ? undefined : trusted });
     if (m === self || m === inCharge) await saved;
     else await saved.catch((err) => { behind.push(m); left.push(`${m.name} didn't save the team's settings: ${why(err)}`); });
@@ -378,16 +393,28 @@ async function joinUp(o: { exec: Exec; fleet: Fleet; before: Fleet; team: Member
   return left;
 }
 
+/** All that finding the missing keys takes, by name: no one said yes to sending a key that is in a command. */
+function namesOnly(config: object): object {
+  const c = config as { baseBranch?: unknown; github?: { repo?: unknown }; agent?: { env?: unknown }; proof?: Record<string, { run?: unknown } | undefined> };
+  const proof = (['ios', 'android'] as const).flatMap((p) => {
+    const run = c.proof?.[p]?.run;
+    return typeof run === 'string' ? [[p, { run: ['build', ...(run.match(/EXPO_PUBLIC_\w+=/g) ?? [])].join(' ') }]] : [];
+  });
+  return { baseBranch: c.baseBranch, github: { repo: c.github?.repo }, agent: { env: c.agent?.env }, proof: Object.fromEntries(proof) };
+}
+
 /** The keys this folder's app needs, to each machine that takes them. Before the app is tried there: it may not open without. */
 async function giveKeys(o: AddOptions, team: Member[]): Promise<string[]> {
   const config = localConfig(o.repoDir);
   const repo = config && await resolveRepo(o.exec, o.repoDir);
   // Looking makes a copy of the repo on each machine, so only for an app that will be built there.
   if (!repo || o.answers.tryBuild === false && !o.answers.keysFile) return [];
+  // Known before anything is sent, so the settings of a project that has one of them in a command stay here.
+  if (o.answers.keysFile) await readKeysFile(o.answers.keysFile, [], process.cwd(), repo);
   const named = o.machines.map((m) => parseMachine(m).name);
   const left: string[] = [];
   const machines = (await Promise.all(team.map(async (m) => {
-    const ask = async () => m.here('missingKeys', { repo, config: m.ssh ? await keylessConfig(o.exec, config) : config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000);
+    const ask = async () => m.here('missingKeys', { repo, config: m.ssh ? await keylessConfig(o.exec, namesOnly(config)) : config, ...(m.ssh ? {} : { dir: o.repoDir }) }, 20 * 60_000);
     const missing = await ask().catch((err): string[] => { left.push(`${m.name}: couldn't tell which keys your app's builds miss there: ${why(err)}`); return []; });
     return { name: m.name, here: m.here, missing, bystander: m.ssh !== undefined && !named.includes(m.name) };
   }))).filter((m) => m.missing.length);
@@ -498,7 +525,9 @@ async function deleteKeysOn(o: Pick<AddOptions, 'exec' | 'terminal' | 'interacti
   let connection: Connection | undefined;
   try {
     connection = await connect(o.exec, await lookUp(o.exec, address), { terminal: o.interactive ? o.terminal : undefined });
-    const count = await overSsh(connection.run)('dropKeys', {});
+    const there = overSsh(connection.run);
+    await sameMachine(m, there);
+    const count = await there('dropKeys', {});
     if (count) o.write(`${green('✓')} Deleted ${count} app key${count === 1 ? '' : 's'} on ${m.name}.`);
     return undefined;
   } catch (err) { return still(why(err).replace(/\.?$/, '.')); } finally { await connection?.close(); }

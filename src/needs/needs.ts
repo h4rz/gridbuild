@@ -10,7 +10,7 @@ import type { Exec } from '../exec.ts';
 import { readFleet, type Machine } from '../fleet.ts';
 import { keyProblem } from '../machines/app-keys.ts';
 import { overSsh } from '../machines/here.ts';
-import { addressOf } from '../machines/setup.ts';
+import { addressOf, sameMachine } from '../machines/setup.ts';
 import { connect, lookUp, plain } from '../machines/ssh.ts';
 import { fileQueue, watched, workedBy } from '../queue.ts';
 import { hideKeys, hideKeysInState, hideValues } from '../redact.ts';
@@ -124,6 +124,7 @@ export function needsActions(o: NeedsOptions): Actions {
           const show = (...now: Step[]) => steps.set(m.name, [...done, ...now]);
           try {
             await on(m, async (here) => {
+              await sameMachine(m, here);
               await here('takeKeys', { repo: k.repo, keys: { [k.name]: key } });
               done.push({ state: 'ok', text: `Saved on ${m.name}` });
               const began = new Date().toISOString();

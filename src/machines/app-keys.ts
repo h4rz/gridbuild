@@ -62,7 +62,8 @@ export async function readKeysFile(path: string, names: string[], from = process
   // What Node says about a file it can't read may quote it.
   try { all = parseEnv(text); } catch { throw new ConfigError(`${shown} isn't a settings file with a NAME=value on each line.`); }
   const found = Object.fromEntries(names.filter((n) => all[n]).map((n) => [n, all[n]!]));
-  hideValues(Object.values(found), repo);
+  // Also the ones nobody asked for: they are keys all the same.
+  hideValues(Object.entries(all).flatMap(([n, v]) => (KEY_NAME.test(n) && v ? [v] : [])), repo);
   if (isMac() && Object.keys(found).length) closeFile(real);
   for (const [name, value] of Object.entries(found)) {
     const problem = keyProblem(name, value);

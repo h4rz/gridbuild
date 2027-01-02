@@ -80,7 +80,7 @@ test('needs you: a link works once and runs out, and only this page\'s own reque
 });
 
 /** A project with one job that needs a key and one with a plan. */
-async function project() {
+async function project(ssh: (args: string[], input: string) => object = () => ({})) {
   process.env.HOME = tempDir('gridbuild-home-');
   const stateDir = defaultStateDir('github.com/octo/pocket-budget');
   const config = parseConfig({ stateDir }, tempDir());
@@ -93,7 +93,7 @@ async function project() {
   await queue.awaitPlanApproval('github-38', 'a plan');
   await writeState(join(stateDir, 'runs/github-38/progress.json'), { plan: { plan: '1. Do <b>it</b>.', estimatedLines: 340 } });
   const mac = pretendMac();
-  const exec = fakeExec((cmd, args, o) => mac.handle(cmd, args, o.input));
+  const exec = fakeExec((cmd, args, o) => (cmd === 'ssh' ? ssh(args, o.input ?? '') : mac.handle(cmd, args, o.input)));
   const poked: string[] = [];
   const actions = needsActions({ exec, config, poke: (n) => poked.push(n.kind) });
   const list = async () => (await actions.list({})) as { needs: Need[]; goesTo: Record<string, string[]>; running: number };
@@ -147,6 +147,39 @@ test('needs you: another machine gets a key only when you ticked it', async () =
   assert.doesNotMatch(await steps(), /studio/);
   await t.actions.save({ id, value: GOOD, machines: ['studio', 'nowhere'] });
   assert.match(await steps(), /studio/);
+});
+
+test('needs you: a key goes only to the machine your team has, not to another one its address leads to now', async () => {
+  const sent: string[] = [];
+  let own = 'AAAAother';
+  const t = await project((args, input) => {
+    const action = /machines here \W*(\w+)/.exec(args.at(-1)!)?.[1];
+    if (args[0] === '-G') return { stdout: 'user me\nhostname studio.example\nport 22\n' };
+    if (!action) return {};
+    sent.push(action);
+    assert.ok(action === 'takeKeys' || !input.includes(GOOD));
+    return { stdout: `gridbuild-here ${JSON.stringify({ v: 2, ok: true, value: action === 'keys' ? { own: { type: 'ssh-ed25519', key: own }, host: [], user: 'me' } : action === 'build' ? [] : true })}\n` };
+  });
+  const team = (id?: string) => writeFleet({ machines: [{ name: 'mini' }, { name: 'studio', ssh: 'me@studio.example', id }], thisMachine: 'mini', inCharge: 'mini', repos: ['octo/pocket-budget'], models: {}, limits: {} });
+  const { id } = (await t.list()).needs[0];
+  const step = async () => {
+    await t.actions.save({ id, value: GOOD, machines: ['studio'] });
+    for (let i = 0; i < 200; i++) {
+      const s = ((await t.actions.job({ id })) as { steps: { state: string; text: string; note?: string }[] }).steps.find((x) => / on studio/.test(x.text))!;
+      if (s.state !== 'wait') return `${s.text}: ${s.note}`;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return 'nothing';
+  };
+  await team('AAAAstudio');
+  assert.match(await step(), /Not saved on studio: its address leads to another machine/);
+  await team();
+  assert.match(await step(), /Not saved on studio: this machine can't tell/);
+  assert.ok(!sent.includes('takeKeys'));
+  own = 'AAAAstudio';
+  await team(own);
+  assert.match(await step(), /Saved on studio/);
+  assert.ok(sent.includes('takeKeys'));
 });
 
 test('needs you: going on without a key, and approving a plan, are left for the process that does the work', async () => {

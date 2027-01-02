@@ -176,6 +176,31 @@ test('machines: a new machine is refused until its code was read there, then the
   });
 });
 
+test('machines: an address that leads to another machine now is noticed before any key is deleted there', async () => {
+  const net = await network(['studio', 'tower']);
+  await inHome(net, async () => {
+    const repoDir = await fixtureRepo({ 'a.txt': 'a' });
+    const asked: string[] = [];
+    const o = options(net);
+    const exec: Exec = (cmd, args, x) => { asked.push(args.at(-1) ?? ''); return o.exec(cmd, args, x); };
+    const add = (machines: string[]) => addMachines({ ...o, exec, repoDir, machines, answers: readMachineAnswers({ trust: [net.codes.studio, net.codes.tower], 'no-try-build': true }) });
+    await add(['me@studio', 'me@tower']);
+    const ids = (await fleetOf(net, 'laptop')).machines.map((m) => m.id);
+    assert.equal(new Set(ids.filter(Boolean)).size, 3);
+    net.state.moved = 'studio';
+    said.length = 0;
+    await add([]);
+    assert.match(said.join('\n'), /studio is left out: me@studio leads to another machine or account/);
+    assert.deepEqual((await fleetOf(net, 'laptop')).machines.find((m) => m.name === 'studio')?.id, ids[1]);
+    asked.length = 0;
+    await removeMachine({ ...o, exec }, 'studio');
+    assert.match(said.join('\n'), /keys Gridbuild saved on studio are still there: its address leads to another machine/);
+    assert.ok(!asked.some((a) => a.includes('dropKeys')));
+    await removeMachine({ ...o, exec }, 'tower');
+    assert.ok(asked.some((a) => a.includes('dropKeys')));
+  });
+});
+
 test('machines: one SSH knows skips the code, and a changed key stops everything', async () => {
   const net = await network(['studio']);
   await inHome(net, async () => {
@@ -235,9 +260,18 @@ test('machines: Gridbuild is installed where it is missing, and the app is tried
     const sent: string[] = [];
     const o = options(net);
     await addMachines({ ...o, exec: (cmd, args, x) => { sent.push(args.join(' '), x?.input ?? ''); return o.exec(cmd, args, x); }, repoDir, machines: ['me@studio'], answers: readMachineAnswers({ trust: [net.codes.studio], 'try-build': true }) });
-    assert.match(said.join('\n'), /couldn't tell which keys your app's builds miss there: gridbuild\.json has one of the app's keys in it/);
     assert.match(said.join('\n'), /studio: the app wasn't tried: gridbuild\.json has one/);
     assert.doesNotMatch([...sent, ...said].join('\n'), /made-up-key-in/);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify(config));
+
+    // Also when only the file named as an option says that it is one.
+    const other = 'made-up-key-only-in-the-file';
+    writeFileSync(join(repoDir, 'keys.env'), `EXPO_PUBLIC_MAP=${other}\n`);
+    writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify({ proof: { android: { run: `EXPO_PUBLIC_MAP=${other} true` } } }));
+    sent.length = 0;
+    await addMachines({ ...o, exec: (cmd, args, x) => { sent.push(args.join(' '), x?.input ?? ''); return o.exec(cmd, args, x); }, repoDir, machines: ['me@studio'], answers: readMachineAnswers({ trust: [net.codes.studio], 'try-build': true, 'keys-file': join(repoDir, 'keys.env') }) });
+    assert.ok(sent.some((x) => x.includes('"run":"build EXPO_PUBLIC_MAP="')), 'the name is enough to tell what is missing');
+    assert.doesNotMatch([...sent, ...said].join('\n'), /only-in-the-file/);
     writeFileSync(join(repoDir, 'gridbuild.json'), JSON.stringify(config));
 
     // One that can't tell which keys its builds miss is never taken for one that misses none.
