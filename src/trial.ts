@@ -3,7 +3,7 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileActivity } from './activity.ts';
-import { hideAllKeys, isReady, keyInCommand, keysRepo, keyTimes, notTried, readiness, readKeys, startedTrying, tried as triedWith, UNREADABLE, type JobKeys } from './app-keys.ts';
+import { hideAllKeys, isReady, keyInCommand, keysRepo, keyTimes, notTried, readiness, readKeys, savedKeys, startedTrying, tried as triedWith, UNREADABLE, type JobKeys } from './app-keys.ts';
 import type { Config } from './config.ts';
 import { missingAppSettings } from './doctor.ts';
 import { firstLine, usefulEnd, type Exec } from './exec.ts';
@@ -176,6 +176,16 @@ export async function readyKeys(d: Parameters<typeof makeReady>[0], get: () => P
     // Told to go on without the one it needs: that is as ready as it gets.
     if (!isReady(keys.repo)) return keys;
   }
+}
+
+/** The trial build a person asks for: with the app's keys when this machine has any. */
+export async function tryApp(o: { config: Config; exec: Exec; devices: DeviceProvider[]; write: (line: string) => void; signal?: AbortSignal }): Promise<Tried[]> {
+  const repo = await keysRepo(o.exec, o.config.repoDir);
+  if (!repo || !savedKeys(repo).length) return tryBuilds(o);
+  const { tried, why } = await openWithKeys({ ...o, repo, now: true }).catch((err: Error): { tried?: Tried[]; why?: string } => ({ why: hideKeys(firstLine(err.message)) }));
+  if (tried) return tried;
+  o.write(`\nThe build was not tried: ${why}`);
+  return o.devices.filter((d) => o.config.proof[d.platform]).map((d) => ({ platform: d.platform, result: 'not tried', detail: why! }));
 }
 
 /** The same, telling how each device went. `start` takes this machine, only when there is something to build. */

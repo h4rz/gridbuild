@@ -16,6 +16,7 @@ import { JobCantStart } from '../src/job.ts';
 import { fileLessons } from '../src/lessons.ts';
 import { requestSkip } from '../src/needs/jobs.ts';
 import { keyedCheckout, keyedEnv, keyItNames, NeedsKey, refuseKeyInCommits } from '../src/proof/keyed.ts';
+import { defaultAsk, setup as initialize } from '../src/setup.ts';
 import { writeState } from '../src/state-file.ts';
 import { dryRunHost } from '../src/pr/dryrun.ts';
 import { cut, hideKeysInState, hideValues } from '../src/redact.ts';
@@ -358,6 +359,20 @@ test('keys: a job told to go on without a saved key doesn\'t build with it', asy
   assert.deepEqual([keys?.values, keys?.names], [{}, [KEY]]);
 });
 
+test('keys: the trial build of init opens the app with the keys it has', async () => {
+  const t = await setup(() => undefined);
+  writeFiles(t.repo, { 'gridbuild.json': JSON.stringify({ stateDir: t.state, proof: { ios: { run: `test "$${KEY}" = ${IN_PARTS}` } } }) });
+  const said: string[] = [];
+  const init = () => initialize({ repoDir: t.repo, exec: t.deps.exec, terminal: async () => 0, ask: defaultAsk, interactive: false, write: (l) => said.push(l), platform: 'darwin', env: {}, devices: t.deps.devices, answers: { tryBuild: true, install: [] } });
+  await init();
+  assert.match(said.join('\n'), /the build does not work yet/);
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  said.length = 0;
+  await init();
+  assert.match(said.join('\n'), /iOS Simulator: works/);
+  assert.equal(isReady(REPO), true);
+});
+
 test('keys: a video of a key that didn\'t work is never kept', async () => {
   const answer: Record<string, unknown> = { shown: false, note: 'refused', missingKey: { name: KEY, seen: 'Invalid API key' } };
   const t = await setup((_job, step) => (step === 'film' ? answer : undefined));
@@ -376,7 +391,7 @@ test('keys: a video of a key that didn\'t work is never kept', async () => {
 
   // Whatever else it answers, a key it names was on screen.
   const given = { ...answer };
-  for (const other of [{ missingKey: { name: 'the shop key', seen: 'Invalid API key' } }, { shown: true }, { shown: true, reproduced: true }]) {
+  for (const other of [{ missingKey: { name: 'the shop key', seen: 'Invalid API key' } }, { shown: true }, { shown: true, missingKey: { name: '', seen: 'Invalid API key' } }, { shown: true, reproduced: true }]) {
     Object.assign(answer, other);
     assert.deepEqual([(await film([])).videos, videos()], [[], []], JSON.stringify(other));
   }

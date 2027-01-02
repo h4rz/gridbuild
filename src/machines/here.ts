@@ -14,7 +14,7 @@ import { NAME, parseFleet, readFleet, REPO, writeFleet, type Fleet } from '../fl
 import { IOS_NEEDS_MAC, isMac } from '../platform.ts';
 import { hideKeys, hideKeysInState, hideValues } from '../redact.ts';
 import { look } from '../setup.ts';
-import { missingFromJobs, openWithKeys, tryBuilds, type Tried } from '../trial.ts';
+import { missingFromJobs, tryApp, type Tried } from '../trial.ts';
 import type { DeviceProvider } from '../types.ts';
 import { KEY_NAME, keyProblem } from './app-keys.ts';
 import { inLoginSession } from './session.ts';
@@ -365,13 +365,8 @@ async function build(d: HereDeps, o: App): Promise<Tried[]> {
   const devices = d.devices ?? [
     iosSimulator({ exec: d.exec, platform: d.platform, device: config.proof.ios?.device }), androidEmulator({ exec: d.exec, platform: d.platform, avd: config.proof.android?.device }),
   ];
-  const options = { config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {}, signal: d.signal };
-  const repo = await keysRepo(d.exec, config.repoDir);
-  let tried: Tried[];
-  if (repo && savedKeys(repo).length) {
-    const r = await openWithKeys({ ...options, repo, now: true });
-    tried = r.tried ?? options.devices.map((x) => ({ platform: x.platform, result: 'not tried', detail: r.why! }));
-  } else tried = await tryBuilds(options);
+  const tried = await tryApp({ config, exec: d.exec, devices: devices.filter((x) => !x.unsupported), write: () => {}, signal: d.signal });
+  if (!tried.length) throw new ConfigError(`${CONFIG_FILE} names no device that works on this machine.`);
   return tried.map((t) => ({ ...t, detail: firstLine(t.detail) }));
 }
 

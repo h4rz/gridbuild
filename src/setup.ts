@@ -14,7 +14,7 @@ import type { Exec, Interactive } from './exec.ts';
 import { appFinder, type AppFinder, type Found } from './find-app.ts';
 import { IOS_NEEDS_MAC, isMac } from './platform.ts';
 import { saveAnswer, telemetryEnabled } from './telemetry.ts';
-import { tryBuilds } from './trial.ts';
+import { tryApp } from './trial.ts';
 import type { DeviceProvider } from './types.ts';
 
 export type Provider = 'claude' | 'codex';
@@ -490,7 +490,7 @@ export async function setup(o: SetupOptions): Promise<boolean> {
     const question = `\nBuild the app now, to see that it opens? It starts ${toTry.map((d) => `the ${d.name}`).join(' and ')} and can take many minutes.`;
     if (a.tryBuild ?? (!existing && await ask.confirm(question, true))) {
       ask.pause?.();
-      const tried = await tryBuilds({ config, exec, devices: toTry, write, signal: o.signal });
+      const tried = await tryApp({ config, exec, devices: toTry, write, signal: o.signal });
       proven = tried.every((t) => t.result === 'opened');
       if (tried.some((t) => t.result === 'failed')) {
         write(existing
