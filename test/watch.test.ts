@@ -15,7 +15,8 @@ import { fileQueue } from '../src/queue.ts';
 import { JobCantStart } from '../src/job.ts';
 import type { RunnerDeps } from '../src/runner.ts';
 import type { Source, Task } from '../src/types.ts';
-import { BLOCKED, connect, FAILED, watch, watchStep, WORKING } from '../src/watch.ts';
+import { BLOCKED, connect, FAILED, WORKING } from '../src/backlog.ts';
+import { watch, watchStep } from '../src/watch.ts';
 import { fakeAgent, fakeDevice, fixtureRepo, gitAndFakes, tempDir, writeFiles } from './fakes.ts';
 
 test('busy: builds, CI jobs and named processes count; Gridbuild\'s own builds and idle daemons don\'t', () => {
@@ -37,7 +38,7 @@ test('busy: builds, CI jobs and named processes count; Gridbuild\'s own builds a
 interface Issue { number: number; title: string; createdAt: string; labels?: { name: string }[] }
 
 /** A pretend GitHub: issues, claim branches, labels, pull requests and comments. */
-function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number[]; prs?: unknown[]; inline?: unknown[]; writers?: string[]; busy?: boolean; listFails?: boolean } = {}) {
+function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number[]; prs?: unknown[]; inline?: unknown[]; writers?: string[]; labelledBy?: string; busy?: boolean; listFails?: boolean } = {}) {
   // gh lists the newest first, up to --limit.
   const newest = (list: unknown[], args: string[]) => JSON.stringify((list as { number: number }[]).toSorted((a, b) => b.number - a.number).slice(0, Number(args[args.indexOf('--limit') + 1])));
   /** Issues whose claim branch exists: made by a claim, gone when it is given back. */
@@ -83,6 +84,7 @@ function fakeGitHub(o: { issues?: Issue[]; taken?: number[]; openPrsFor?: number
       const login = /collaborators\/([^/]+)\//.exec(b)![1];
       return (o.writers ?? []).includes(login) ? { stdout: 'write\n' } : { code: 1, stderr: 'HTTP 404' };
     }
+    if (a === 'api' && /issues\/\d+\/events$/.test(b)) return { stdout: `someone\n${o.labelledBy ?? 'maya'}\n` };
     if (a === 'api' && /pulls\/\d+\/comments/.test(b)) return { stdout: JSON.stringify(o.inline ?? []) };
     if (a === 'api' && b.includes('/compare/')) return gh.ahead ? { stdout: `${gh.ahead}\n` } : { code: 1, stderr: 'HTTP 502' };
     return undefined;
@@ -298,13 +300,21 @@ test('watch: the busy, spending and open pull request checks still stop it betwe
   two.deps.config.limits.perMonthUsd = 1.5;
   assert.deepEqual(await watchFor(two.deps, 1), [['Issue 2']]);
 
-  const three = await setup(fakeGitHub({ issues }));
+  const three = await setup(fakeGitHub({ issues, writers: ['maya'] }));
   let opened = 0;
   const openPr = three.host.open;
   three.host.open = async (req) => { opened++; return openPr(req); };
   three.host.openPrs = async () => opened;
-  three.deps.config.publicRepo = { maxOpenPrs: 1, taskMinutes: 60 };
+  three.deps.config.publicRepo = { draft: false, maxOpenPrs: 1, taskMinutes: 60 };
   assert.deepEqual(await watchFor(three.deps, 1), [['Issue 2']]);
+});
+
+test('watch: in a public repo, a label from someone who can\'t write to it starts nothing', async () => {
+  const gh = fakeGitHub({ issues: [issues[2]], writers: ['maya'], labelledBy: 'stranger' });
+  const { deps, github } = await setup(gh);
+  deps.config.publicRepo = { draft: true, taskMinutes: 60 };
+  assert.equal(await watchStep(deps, github), 'idle');
+  assert.deepEqual(gh.claimed, []);
 });
 
 test('watch: failing tasks wait every time, even two taking turns while their labels can\'t be changed', async () => {

@@ -1,0 +1,165 @@
+// What the machine in charge does besides its own jobs, while `gridbuild watch` runs: puts labelled issues in
+// the list, opens the pull requests of finished jobs, and keeps the labels on GitHub right.
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { BLOCKED, FAILED, labels, watchedIssues, WORKING, type GitHub } from '../backlog.ts';
+import { monthCap } from '../limits.ts';
+import { capMessage } from '../public-repo.ts';
+import type { RunnerDeps } from '../runner.ts';
+import { branchFor, git } from '../worktree.ts';
+import { teamSpend, thisMonth, type JobList, type JobState, type Tended } from './jobs.ts';
+import { platformsOf } from './work.ts';
+import type { Team } from './team.ts';
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/** How long it tries to open a pull request before it gives up: GitHub may be down. */
+const PUBLISH_MS = 60 * 60_000;
+
+const LABEL_FOR: Partial<Record<JobState, string>> = { working: WORKING, publishing: WORKING, failed: FAILED, blocked: BLOCKED };
+
+/** The list on this machine, looked after until `stop`. `ready` settles after the first look. */
+export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: GitHub, o: { only?: string } = {}): { ready: Promise<void>; stop(): Promise<void> } {
+  const { jobs } = t;
+  const { repo } = github;
+  const every = t.pace?.tend ?? 30_000;
+  const first = new Map<string, number>();
+  let lastLook = 0;
+  let pulls: Tended = {};
+  let logged = '';
+  let stopped = false;
+  let wake = () => {};
+
+  /** Each step on its own, so GitHub failing at one doesn't hold up the rest. Trouble is logged once. */
+  const attempt = async (what: string, step: () => Promise<void>) => {
+    try {
+      await step();
+    } catch (err) {
+      const line = `${what}: ${message(err)}`;
+      if (line !== logged) await d.activity.log('charge.problem', { what, error: message(err) });
+      logged = line;
+    }
+  };
+
+  const tend = () => {
+    jobs.tend(repo, { ...pulls, hold: monthCap(d.config, teamSpend(jobs.status().machines, thisMonth())) ?? pulls.hold, only: o.only });
+  };
+
+  const look = async () => {
+    const max = d.config.publicRepo?.maxOpenPrs;
+    if (max !== undefined && d.host.openPrs) {
+      // Until GitHub says otherwise, nothing new starts.
+      pulls = { hold: 'Gridbuild could not count its open pull requests (publicRepo.maxOpenPrs)' };
+      const open = await d.host.openPrs();
+      pulls = open >= max ? { hold: capMessage(open, max) } : { room: max - open };
+    }
+    if (o.only) return;
+    const known = jobs.status().jobs.filter((j) => j.repo.toLowerCase() === repo.toLowerCase());
+    const { issues, free } = await watchedIssues(d, github);
+    for (const job of known) {
+      const issue = issues.find((i) => String(i.number) === job.task.ref);
+      if (!issue) { if (job.labelled && job.state === 'waiting') jobs.drop(job.id); continue; }
+      // A person took Gridbuild's label off, to let it try again.
+      if ((job.state === 'failed' || job.state === 'blocked') && job.label && !issue.labels?.some((l) => l.name === job.label)) {
+        jobs.unassign(job.id);
+        jobs.setLabel(job.id, undefined);
+        await d.activity.log('job.again', { task: job.task.id });
+      }
+    }
+    for (const issue of issues) {
+      if (known.some((j) => j.task.ref === String(issue.number))) continue;
+      const task = await free(issue);
+      if (task && jobs.add({ repo, task, platforms: platformsOf(d), agent: d.config.agent.provider, labelled: true })) await d.activity.log('job.added', { task: task.id });
+    }
+  };
+
+  const publish = async () => {
+    for (const job of jobs.unpublished(repo)) {
+      const id = job.task.id;
+      if (!first.has(job.id)) first.set(job.id, Date.now());
+      try {
+        const pr = await openPr(d, job);
+        // It counts toward the limit from now on, and no longer as a job.
+        if (pulls.room !== undefined) pulls.room--;
+        tend();
+        jobs.published(job.id, job.attempt, { pr });
+        await d.activity.log('pr.opened', { task: id, url: pr });
+      } catch (err) {
+        // Stopping: the next start does it.
+        if (d.signal?.aborted) return;
+        const given = err instanceof Refused || Date.now() - first.get(job.id)! > PUBLISH_MS;
+        await d.activity.log('publish.failed', { task: id, error: message(err), again: !given });
+        if (!given) continue;
+        jobs.published(job.id, job.attempt, { error: message(err) });
+      }
+      first.delete(job.id);
+    }
+  };
+
+  const label = async () => {
+    for (const job of jobs.status().jobs) {
+      const want = LABEL_FOR[job.state];
+      if (job.repo.toLowerCase() !== repo.toLowerCase() || job.label === want) continue;
+      if (await labels(github, job.task, want ? [want] : [], job.label ? [job.label] : [])) jobs.setLabel(job.id, want);
+    }
+  };
+
+  const round = async () => {
+    await attempt('list', async () => tend());
+    if (Date.now() - lastLook >= d.config.watch.minutes * 60_000) {
+      lastLook = Date.now();
+      await attempt('issues', look);
+      await attempt('list', async () => tend());
+    }
+    await attempt('pull requests', publish);
+    await attempt('labels', label);
+  };
+  let began = () => {};
+  const ready = new Promise<void>((done) => { began = done; });
+  const running = (async () => {
+    while (!stopped && !d.signal?.aborted) {
+      await round();
+      began();
+      if (stopped) break;
+      await new Promise<void>((done) => { const timer = setTimeout(done, every); wake = () => { clearTimeout(timer); done(); }; });
+    }
+    began();
+    // What ended just now gets its label.
+    if (!d.signal?.aborted) await attempt('labels', label);
+  })();
+  return { ready, async stop() { stopped = true; wake(); await running; } };
+}
+
+/** Trying again would not help. */
+class Refused extends Error {}
+
+/** Pushes the exact commit that was tested and filmed, and opens its pull request, or finds the one a run before a restart opened. */
+async function openPr(d: RunnerDeps, job: ReturnType<JobList['unpublished']>[number]): Promise<string> {
+  const { exec, config } = d;
+  const { task, fix } = job;
+  const branch = branchFor(task.id);
+  const others = (await d.sources.find((s) => s.name === task.source)?.openPullRequests?.(task)) ?? [];
+  if (others.length) throw new Refused(`There is another open pull request for it already: ${others.join(', ')}`);
+  const dir = join(config.stateDir, 'publish', task.id);
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, 'fix.bundle');
+  await writeFile(file, Buffer.from(fix.bundle, 'base64'));
+  // Into refs of its own: a job on this machine may be fetching too.
+  const fetch = (from: string, head: string, to: string) => git(exec, config.repoDir, ['fetch', '--no-write-fetch-head', '--no-tags', '--refmap=', from, `+refs/heads/${head}:${to}`], 300_000);
+  const ref = `refs/gridbuild/${task.id}`;
+  await fetch('origin', config.baseBranch, 'refs/gridbuild/base');
+  await fetch(file, branch, ref);
+  if ((await git(exec, config.repoDir, ['rev-parse', ref])) !== fix.commit) throw new Refused('What arrived is not the commit that was tested and filmed');
+  // Without the repo's own hooks: they would look at the code in this folder, which is not what is pushed.
+  const push = await exec('git', ['push', '--no-verify', 'origin', `${fix.commit}:refs/heads/${branch}`], { cwd: config.repoDir, timeoutMs: 300_000 });
+  if (push.code !== 0) {
+    const why = push.stderr.split('\n').map((l) => l.trim()).find((l) => /^(error:|fatal:|! \[)/.test(l)) ?? push.stderr.trim();
+    throw new (/\[rejected\]/.test(push.stderr) ? Refused : Error)(`git push failed: ${why}`);
+  }
+  const at = { branch, worktree: config.repoDir };
+  if (d.host.head && (await d.host.head(at)) !== fix.commit) throw new Refused(`${branch} on GitHub is no longer at the commit that was tested and filmed`);
+  const pr = await d.host.open({ task, ...at, ...job.pr, runDir: dir });
+  await git(exec, config.repoDir, ['update-ref', '-d', ref]);
+  await rm(dir, { recursive: true, force: true });
+  return pr.url;
+}
+

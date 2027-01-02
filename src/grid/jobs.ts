@@ -7,11 +7,10 @@
 //
 // Each message arrives in its own process, so the list is in SQLite (part of Node): one change at a
 // time across processes, and a crash leaves the list as it was before the change.
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { AgentProvider } from '../config.ts';
-import { monthOf, usd, type Spend } from '../limits.ts';
+import { addSpend, monthOf, NO_SPEND, type Spend } from '../limits.ts';
 import type { DeviceProvider, Task } from '../types.ts';
 
 export type Platform = DeviceProvider['platform'];
@@ -22,23 +21,32 @@ export interface Machine {
   platforms: Platform[];
   /** The coding agents it is signed in to. */
   agents: AgentProvider[];
-  /** The repos set up on it, as "owner/name". */
+  /** The repos it takes jobs from, as "owner/name". */
   repos: string[];
-  freeMemoryGb: number;
-  freeDiskGb: number;
+  /** Undefined: it can't tell. */
+  freeMemoryGb?: number;
+  freeDiskGb?: number;
+  /** All it spent on AI this month, in every project, jobs from this list or not. `month` is like "2026-11". */
+  month: string;
+  spent: Spend;
 }
 
 /** A committed fix. Whoever takes the job over starts from it, and films and tests it again. */
 export interface Fix {
   base: string;
   commit: string;
+  /** What the AI engineer said about it. */
+  summary?: object;
 }
+/** With the commits themselves, as a git bundle in base64. */
+export type PackedFix = Fix & { bundle: string };
 
-export interface Attempt {
-  machine: string;
-  startedAt: number;
-  /** All the AI spend of this attempt so far. */
-  spent: Spend;
+/** The pull request a machine wrote, for the machine in charge to open. */
+export interface PrText {
+  title: string;
+  body: string;
+  draft: boolean;
+  labels: string[];
 }
 
 /**
@@ -47,16 +55,24 @@ export interface Attempt {
  */
 export type JobState = 'waiting' | 'working' | 'publishing' | 'done' | 'failed' | 'blocked' | 'stopped';
 
-export interface Job {
-  /** "owner/name#42". */
-  id: string;
+export interface NewJob {
+  /** "owner/name". */
   repo: string;
   task: Task;
   platforms: Platform[];
   agent: AgentProvider;
+}
+
+export interface Job extends NewJob {
+  /** "owner/name#42". */
+  id: string;
+  /** In the list because of its label on GitHub, so it goes when the label does. */
+  labelled?: boolean;
   state: JobState;
   /** The attempt number is the position in this list, from 1. The last one is the only one that counts. */
-  attempts: Attempt[];
+  attempts: { machine: string; startedAt: number }[];
+  /** All each machine has spent on this job. */
+  spent: (Spend & { machine: string })[];
   /** While `working`: when the claim runs out. */
   leaseUntil?: number;
   /** The claim got extra time because the list was out of reach. Once, until its machine renews it. */
@@ -69,17 +85,18 @@ export interface Job {
   /** Why it failed, or what it needs from a person. */
   reason?: string;
   pr?: string;
+  /** Gridbuild's label on the issue now. */
+  label?: string;
 }
 
 /** A job handed to a machine. */
 export interface Work {
   job: string;
   attempt: number;
-  repo: string;
   task: Task;
-  fix?: Fix;
-  /** What every attempt so far has spent, this one included. */
-  spent: Spend;
+  fix?: PackedFix;
+  /** What other machines have spent on it. */
+  spentElsewhere: Spend;
 }
 
 /** Which attempt is speaking. */
@@ -92,48 +109,50 @@ export interface Claim {
 export interface GridStatus {
   machines: (Machine & { seenAt: number })[];
   jobs: Job[];
-  /** This month's AI spend on every job in the list, from all repos. */
-  month: Spend;
 }
 
 export type Outcome = { state: 'waiting' | 'failed' | 'blocked'; reason?: string };
 
+/** There is nothing to do, and nothing holds jobs back. */
+export const NO_JOB = 'no job for this machine';
+
 /** Refused, with a reason for the person who asked. */
 export class GridError extends Error {}
 
-export interface JobListOptions {
-  now?: () => number;
-  /** How long a claim lasts without being renewed. */
-  leaseMs?: number;
-  /** Less free memory or disk than this, and a machine gets no new job. */
-  minMemoryGb?: number;
-  minDiskGb?: number;
-  /** Most AI spend in a calendar month. Once reached, no job is handed out. */
-  perMonthUsd?: number;
+/** What the machine in charge says about a repo each time it looks after it. */
+export interface Tended {
+  /** Why no new job may start. */
+  hold?: string;
+  /** How many more pull requests the repo takes. */
+  room?: number;
+  /** Only this job may start: `gridbuild once` is running there, not `watch`. */
+  only?: string;
 }
 
 export type JobList = ReturnType<typeof jobList>;
 
 /** After a machine stopped answering this many times on one job, the job is the likely reason. */
 const MAX_LOST = 3;
+/** Nobody looked after a repo for this long: `gridbuild watch` isn't running on the machine in charge. */
+const TENDED_MS = 3 * 60_000;
 
 interface State {
   machines: GridStatus['machines'];
-  jobs: Job[];
-  months: Record<string, Spend>;
+  jobs: (Job & { request?: PrText })[];
+  repos: (Tended & { repo: string; at: number })[];
   /** The last change, to notice that the list was out of reach. */
   changedAt: number;
 }
 
-const none = (): Spend => ({ usd: 0, runs: 0, unknown: 0 });
-const plus = (a: Spend, b: Spend): Spend => ({ usd: a.usd + b.usd, runs: a.runs + b.runs, unknown: a.unknown + b.unknown });
-export const jobSpend = (job: Job): Spend => job.attempts.reduce((sum, a) => plus(sum, a.spent), none());
-
 const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** What every machine together spent on AI in `month`. */
+export const teamSpend = (machines: Machine[], month: string): Spend =>
+  machines.filter((m) => m.month === month).reduce((sum, m) => addSpend(sum, m.spent), NO_SPEND);
 
 /** Why this machine can't run this job, or undefined when it can. */
 function mismatch(job: Job, m: Machine): string | undefined {
-  if (!m.repos.some((r) => sameRepo(r, job.repo))) return `${job.repo} isn't set up on ${m.name}`;
+  if (!m.repos.some((r) => sameRepo(r, job.repo))) return `\`gridbuild watch\` hasn't run for ${job.repo} on ${m.name}`;
   const missing = job.platforms.filter((p) => !m.platforms.includes(p));
   if (missing.length) return `${m.name} can't run ${missing.map((p) => (p === 'ios' ? 'iOS' : 'Android')).join(' or ')}`;
   if (!m.agents.includes(job.agent)) return `${m.name} isn't signed in to ${job.agent === 'claude' ? 'Claude Code' : 'Codex'}`;
@@ -141,7 +160,7 @@ function mismatch(job: Job, m: Machine): string | undefined {
 }
 
 /** The job a person means by "42", "#42" or "owner/name#42". */
-function find(s: State, ref: string): Job {
+function find(s: State, ref: string): State['jobs'][number] {
   const text = ref.replace(/^#/, '');
   const found = s.jobs.filter((j) => j.id.toLowerCase() === text.toLowerCase() || j.task.ref === text);
   if (found.length > 1) throw new GridError(`More than one repo has a job ${text}. Say which: ${found.map((j) => j.id).join(', ')}`);
@@ -149,16 +168,20 @@ function find(s: State, ref: string): Job {
   return found[0];
 }
 
-export function jobList(file: string, o: JobListOptions = {}) {
+export function jobList(file: string, o: { now?: () => number; leaseMs?: number } = {}) {
   const now = o.now ?? Date.now;
-  const { leaseMs = 10 * 60_000, minMemoryGb = 4, minDiskGb = 10 } = o;
+  const { leaseMs = 10 * 60_000 } = o;
   mkdirSync(dirname(file), { recursive: true });
+  // Loaded here, and not at the top: some versions of Node print a warning when it is.
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const db = new DatabaseSync(file, { timeout: 10_000 });
-  db.exec('CREATE TABLE IF NOT EXISTS grid (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL)');
+  chmodSync(file, 0o600);
+  db.exec(`CREATE TABLE IF NOT EXISTS grid (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS bundles (job TEXT PRIMARY KEY, data TEXT NOT NULL)`);
 
   function load(): State {
     const row = db.prepare('SELECT state FROM grid WHERE id = 1').get();
-    return row ? (JSON.parse(row.state as string) as State) : { machines: [], jobs: [], months: {}, changedAt: now() };
+    return row ? (JSON.parse(row.state as string) as State) : { machines: [], jobs: [], repos: [], changedAt: now() };
   }
 
   /** One change, alone: other processes wait for it. Nothing is saved when `fn` throws. */
@@ -184,30 +207,49 @@ export function jobList(file: string, o: JobListOptions = {}) {
 
   const lapsed = (j: Job) => j.state === 'working' && j.leaseUntil! < now();
   const holder = (j: Job) => (j.state === 'working' ? j.attempts.at(-1)!.machine : undefined);
-  const renewed = (j: Job) => Object.assign(j, { leaseUntil: now() + leaseMs, graced: undefined });
-  const settle = (j: Job, state: JobState, reason?: string) => Object.assign(j, { state, reason, leaseUntil: undefined, graced: undefined });
+  const renewed = <J extends Job>(j: J) => Object.assign(j, { leaseUntil: now() + leaseMs, graced: undefined });
+  const settle = <J extends Job>(j: J, state: JobState, reason?: string) => Object.assign(j, { state, reason, leaseUntil: undefined, graced: undefined });
+  const bundleOf = (j: Job) => db.prepare('SELECT data FROM bundles WHERE job = ?').get(j.id)?.data as string;
+
+  function setFix(j: Job, { bundle, ...fix }: PackedFix): void {
+    j.fix = fix;
+    db.prepare('INSERT INTO bundles (job, data) VALUES (?, ?) ON CONFLICT (job) DO UPDATE SET data = excluded.data').run(j.id, bundle);
+  }
 
   function handOver(j: Job): Work {
-    return { job: j.id, attempt: j.attempts.length, repo: j.repo, task: j.task, fix: j.fix, spent: jobSpend(j) };
+    const me = j.attempts.at(-1)!.machine;
+    return {
+      job: j.id, attempt: j.attempts.length, task: j.task, fix: j.fix && { ...j.fix, bundle: bundleOf(j) },
+      spentElsewhere: j.spent.filter((x) => x.machine !== me).reduce(addSpend, NO_SPEND),
+    };
+  }
+
+  /** Why no job of this repo may start. */
+  function closed(s: State, job: Job): string | undefined {
+    const r = s.repos.find((x) => sameRepo(x.repo, job.repo));
+    if (!r || now() - r.at > TENDED_MS || (r.only && r.only !== job.id)) return `\`gridbuild watch\` isn't running for ${job.repo} on the machine in charge`;
+    if (r.hold) return r.hold;
+    const coming = s.jobs.filter((j) => j !== job && sameRepo(j.repo, job.repo) && (j.state === 'publishing' || (j.state === 'working' && !lapsed(j)))).length;
+    return r.room !== undefined && coming >= r.room ? 'enough pull requests are open or on their way (publicRepo.maxOpenPrs)' : undefined;
   }
 
   /**
-   * Counts what an attempt has spent, then returns its job if that attempt still counts. An old
-   * attempt's money was spent all the same, so it is counted first. `spent` is the attempt's total
-   * and never goes down, so a message sent twice, or late, counts once.
+   * Counts what a machine has spent on a job, then returns the job if that attempt still counts. An old
+   * attempt's money was spent all the same, so it is counted first. `spent` is the machine's total for the
+   * job and never goes down, so a message sent twice, or late, counts once.
    */
-  function heard(s: State, c: Claim, spent: Spend, states: JobState[]): Job | undefined {
+  function heard(s: State, c: Claim, spent: Spend, states: JobState[]): State['jobs'][number] | undefined {
     const j = s.jobs.find((x) => x.id === c.job);
-    const attempt = j?.attempts[c.attempt - 1];
-    if (!j || !attempt || attempt.machine !== c.machine) return undefined;
+    if (!j || j.attempts[c.attempt - 1]?.machine !== c.machine) return undefined;
     const machine = s.machines.find((m) => m.name === c.machine);
-    if (machine) machine.seenAt = now();
-    const before = attempt.spent;
-    const total = { usd: Math.max(before.usd, spent.usd), runs: Math.max(before.runs, spent.runs), unknown: Math.max(before.unknown, spent.unknown) };
-    const more = { usd: total.usd - before.usd, runs: total.runs - before.runs, unknown: total.unknown - before.unknown };
-    attempt.spent = total;
-    const month = monthOf(new Date(now()));
-    s.months[month] = plus(s.months[month] ?? none(), more);
+    const before = j.spent.find((x) => x.machine === c.machine) ?? NO_SPEND;
+    const total = { machine: c.machine, usd: Math.max(before.usd, spent.usd), runs: Math.max(before.runs, spent.runs), unknown: Math.max(before.unknown, spent.unknown) };
+    j.spent = [...j.spent.filter((x) => x.machine !== c.machine), total];
+    if (machine) {
+      machine.seenAt = now();
+      // Until it says what its whole month is, the next time it asks for work.
+      if (machine.month === monthOf(new Date(now()))) machine.spent = addSpend(machine.spent, { usd: total.usd - before.usd, runs: total.runs - before.runs, unknown: total.unknown - before.unknown });
+    }
     return c.attempt === j.attempts.length && states.includes(j.state) ? j : undefined;
   }
 
@@ -220,39 +262,57 @@ export function jobList(file: string, o: JobListOptions = {}) {
 
   return {
     /** Returns false when the job is in the list already, whatever its state. */
-    add(job: { repo: string; task: Task; platforms: Platform[]; agent: AgentProvider }): boolean {
+    add(job: NewJob & { labelled?: boolean }): boolean {
       return change((s) => {
         const id = `${job.repo}#${job.task.ref}`;
         if (s.jobs.some((j) => j.id.toLowerCase() === id.toLowerCase())) return false;
-        s.jobs.push({ ...job, id, state: 'waiting', attempts: [], lost: 0 });
+        s.jobs.push({ ...job, id, state: 'waiting', attempts: [], spent: [], lost: 0 });
         return true;
       });
     },
 
-    /** A free machine asks for work. A machine that has a job already gets the same one again. */
-    ask(machine: Machine): Work | { wait: string } {
+    /**
+     * A free machine asks for work. A machine that has a job already gets the same one again. `look` only
+     * asks whether there is any. `job` asks for that one, as a person did, and is refused with the reason.
+     */
+    ask(machine: Machine, o: { look?: boolean; job?: string } = {}): Work | { wait: string } | { ready: true } {
       return change((s) => {
-        s.machines = [...s.machines.filter((m) => m.name !== machine.name), { ...machine, seenAt: now() }];
-        const held = s.jobs.find((j) => holder(j) === machine.name);
-        if (held) return handOver(renewed(held));
-        if (machine.freeMemoryGb < minMemoryGb) return { wait: `less than ${minMemoryGb} GB of memory is free` };
-        if (machine.freeDiskGb < minDiskGb) return { wait: `less than ${minDiskGb} GB of disk is free` };
-        const month = s.months[monthOf(new Date(now()))] ?? none();
-        if (o.perMonthUsd !== undefined && month.usd >= o.perMonthUsd) return { wait: `the monthly limit of ${usd(o.perMonthUsd)} is reached` };
+        const before = s.machines.find((m) => m.name === machine.name);
+        const has = (repo: string) => machine.repos.some((r) => sameRepo(r, repo));
+        // Each repo has its own `gridbuild watch`, and each of them names only its own.
+        const repos = [...machine.repos, ...(before?.repos ?? []).filter((r) => !has(r))];
+        s.machines = [...s.machines.filter((m) => m !== before), { ...machine, repos, seenAt: now() }];
 
-        for (const j of s.jobs.filter(lapsed)) {
-          if (j.lost + 1 >= MAX_LOST) settle(j, 'failed', `${MAX_LOST} times, the machine working on it stopped answering`);
+        const held = s.jobs.find((j) => holder(j) === machine.name);
+        if (held && !has(held.repo) && !lapsed(held)) return { wait: `${machine.name} has ${held.id}` };
+        const mine = held && has(held.repo) ? held : undefined;
+        let job: Job | undefined;
+        if (o.job) {
+          job = find(s, o.job);
+          const busy = holder(job);
+          const why = mismatch(job, machine) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined : closed(s, job));
+          if (why) throw new GridError(`Can't start ${job.id}: ${why}`);
+          if (job !== mine) {
+            if (mine) settle(mine, 'waiting');
+            putBack(job);
+          }
+        } else if (!mine) {
+          for (const j of s.jobs.filter(lapsed)) {
+            if (j.lost + 1 >= MAX_LOST) settle(j, 'failed', `${MAX_LOST} times, the machine working on it stopped answering`);
+          }
+          const fits = s.jobs.filter((j) => !mismatch(j, machine) && (lapsed(j) || (j.state === 'waiting' && (!j.only || j.only === machine.name))));
+          const open = fits.filter((j) => !closed(s, j));
+          // A job given to this machine, then a fix that only needs its proof, then the oldest.
+          job = open.find((j) => j.only === machine.name) ?? open.find((j) => j.fix) ?? open[0];
+          if (!job) return { wait: fits[0] ? closed(s, fits[0])! : NO_JOB };
         }
-        const open = s.jobs.filter((j) => !mismatch(j, machine) && (lapsed(j) || (j.state === 'waiting' && (!j.only || j.only === machine.name))));
-        // A job given to this machine, then a fix that only needs its proof, then the oldest.
-        const job = open.find((j) => j.only === machine.name) ?? open.find((j) => j.fix) ?? open[0];
-        if (!job) return { wait: 'no job for this machine' };
+        if (o.look) return { ready: true };
+        if (mine && (!job || job === mine)) return handOver(renewed(mine));
+
         // Its machine stopped, so the job is anyone's now, even if it was given to that machine.
-        const lost = job.state === 'working' ? job.lost + 1 : job.lost;
-        if (job.state === 'working') job.only = undefined;
-        job.attempts.push({ machine: machine.name, startedAt: now(), spent: none() });
-        Object.assign(job, { state: 'working', reason: undefined, leaseUntil: now() + leaseMs, graced: undefined, lost });
-        return handOver(job);
+        if (job!.state === 'working') Object.assign(job!, { lost: job!.lost + 1, only: undefined });
+        job!.attempts.push({ machine: machine.name, startedAt: now() });
+        return handOver(renewed(settle(job!, 'working')));
       });
     },
 
@@ -260,24 +320,27 @@ export function jobList(file: string, o: JobListOptions = {}) {
      * Keeps a claim, and saves its fix once that is committed. False when the job is no longer this
      * attempt's: stop working on it. A claim that ran out is still good until another machine takes it.
      */
-    renew(c: Claim, spent: Spend, fix?: Fix): boolean {
+    renew(c: Claim, spent: Spend, fix?: PackedFix): boolean {
       return change((s) => {
-        const j = heard(s, c, spent, ['working']);
-        if (!j) return false;
-        renewed(j);
-        if (fix) j.fix = fix;
-        return true;
+        const j = heard(s, c, spent, ['working', 'publishing', 'done']);
+        if (j?.state === 'working') {
+          renewed(j);
+          if (fix) setFix(j, fix);
+        }
+        return !!j;
       });
     },
 
     /** The work is done: exactly `fix` was tested and filmed. From here on only the machine in charge has it. */
-    ready(c: Claim, spent: Spend, fix: Fix): boolean {
+    ready(c: Claim, spent: Spend, fix: PackedFix, pr: PrText): boolean {
       return change((s) => {
-        const j = heard(s, c, spent, ['working', 'publishing']);
-        if (!j) return false;
+        const j = heard(s, c, spent, ['working', 'publishing', 'done']);
         // Sent again after a lost reply: what is being published doesn't change.
-        if (j.state === 'working') settle(j, 'publishing').fix = fix;
-        return true;
+        if (j?.state === 'working') {
+          setFix(j, fix);
+          settle(j, 'publishing').request = pr;
+        }
+        return !!j;
       });
     },
 
@@ -285,19 +348,16 @@ export function jobList(file: string, o: JobListOptions = {}) {
     end(c: Claim, spent: Spend, outcome: Outcome): boolean {
       return change((s) => {
         const j = heard(s, c, spent, ['working']);
-        if (!j) return false;
-        settle(j, outcome.state, outcome.reason);
-        return true;
+        if (j) settle(j, outcome.state, outcome.reason);
+        return !!j;
       });
     },
 
-    /** For the machine in charge: the pull request is open, or couldn't be. */
-    published(id: string, attempt: number, result: { pr: string } | { error: string }): void {
-      change((s) => {
-        const j = find(s, id);
-        if (j.state !== 'publishing' || j.attempts.length !== attempt) throw new GridError(`Attempt ${attempt} of ${j.id} isn't waiting for its pull request`);
-        if ('pr' in result) Object.assign(settle(j, 'done'), { pr: result.pr });
-        else settle(j, 'failed', result.error);
+    /** A person gave the machine what it was waiting for, such as a yes to its plan, or told it to try again, so the same attempt goes on. */
+    resume(c: Claim, spent: Spend): Work | { wait: string } {
+      return change((s) => {
+        const j = heard(s, c, spent, ['blocked', 'failed']);
+        return j ? handOver(renewed(settle(j, 'working'))) : { wait: 'the job is no longer with this machine' };
       });
     },
 
@@ -336,9 +396,49 @@ export function jobList(file: string, o: JobListOptions = {}) {
     /** Only reads. */
     status(): GridStatus {
       const s = load();
-      return { machines: s.machines, jobs: s.jobs, month: s.months[monthOf(new Date(now()))] ?? none() };
+      return { machines: s.machines, jobs: s.jobs.map(({ request, ...j }) => j) };
+    },
+
+    // The rest is for the machine in charge only. No message reaches it.
+
+    /** It is looking after this repo now. Until it is again, jobs may start within `t`. */
+    tend(repo: string, t: Tended): void {
+      change((s) => { s.repos = [...s.repos.filter((r) => !sameRepo(r.repo, repo)), { ...t, repo, at: now() }]; });
+    },
+
+    /** The finished jobs of a repo whose pull requests it has to open. */
+    unpublished(repo: string): { id: string; attempt: number; task: Task; fix: PackedFix; pr: PrText }[] {
+      return load().jobs.filter((j) => j.state === 'publishing' && sameRepo(j.repo, repo))
+        .map((j) => ({ id: j.id, attempt: j.attempts.length, task: j.task, fix: { ...j.fix!, bundle: bundleOf(j) }, pr: j.request! }));
+    },
+
+    /** The pull request is open, or couldn't be. */
+    published(id: string, attempt: number, result: { pr: string } | { error: string }): void {
+      change((s) => {
+        const j = find(s, id);
+        if (j.state !== 'publishing' || j.attempts.length !== attempt) throw new GridError(`Attempt ${attempt} of ${j.id} isn't waiting for its pull request`);
+        delete j.request;
+        if ('error' in result) return settle(j, 'failed', result.error);
+        db.prepare('DELETE FROM bundles WHERE job = ?').run(j.id);
+        return Object.assign(settle(j, 'done'), { pr: result.pr });
+      });
+    },
+
+    /** What the issue's label says now. */
+    setLabel(id: string, label: string | undefined): void {
+      change((s) => { find(s, id).label = label; });
+    },
+
+    /** Its label on GitHub is gone, so nobody should start it. */
+    drop(id: string): void {
+      change((s) => {
+        s.jobs = s.jobs.filter((j) => j.id !== id || j.state !== 'waiting' || !j.labelled);
+        if (!s.jobs.some((j) => j.id === id)) db.prepare('DELETE FROM bundles WHERE job = ?').run(id);
+      });
     },
 
     close: () => db.close(),
   };
 }
+
+export const thisMonth = () => monthOf(new Date());

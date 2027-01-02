@@ -2,13 +2,15 @@
 // The message goes in on stdin and one line comes back on stdout. The machine in charge never
 // connects out, and nothing listens on a port except the SSH server that was there already.
 //
-// What a working machine sends (ask, renew, ready, end) can be sent again after a lost reply: asking
+// What a working machine sends (ask, renew, ready, end, resume) can be sent again after a lost reply: asking
 // twice gives the same job, and spending is sent as a total. A person's assign, unassign and stop act
 // on the job as it is when they arrive, so they are never sent again on their own.
+import type { AgentProvider } from '../config.ts';
 import type { Exec } from '../exec.ts';
 import { firstLine } from '../exec.ts';
+import { REPO } from '../fleet.ts';
 import type { Spend } from '../limits.ts';
-import { GridError, type Claim, type Fix, type GridStatus, type Job, type JobList, type Machine, type Outcome, type Work } from './jobs.ts';
+import { GridError, type Claim, type GridStatus, type Job, type JobList, type Machine, type NewJob, type Outcome, type PackedFix, type Platform, type PrText, type Work } from './jobs.ts';
 
 /** Raised when a message changes shape, so an older Gridbuild is told to update instead of guessing. */
 const VERSION = 1;
@@ -19,10 +21,12 @@ type ClaimRef = Omit<Claim, 'machine'>;
 
 /** Every message, and what it gets back. */
 interface Messages {
-  ask: [Omit<Machine, 'name'>, Work | { wait: string }];
-  renew: [ClaimRef & { spent: Spend; fix?: Fix }, boolean];
-  ready: [ClaimRef & { spent: Spend; fix: Fix }, boolean];
+  ask: [Omit<Machine, 'name'> & { look?: boolean; job?: string }, Work | { wait: string } | { ready: true }];
+  renew: [ClaimRef & { spent: Spend; fix?: PackedFix }, boolean];
+  ready: [ClaimRef & { spent: Spend; fix: PackedFix; pr: PrText }, boolean];
   end: [ClaimRef & { spent: Spend; outcome: Outcome }, boolean];
+  resume: [ClaimRef & { spent: Spend }, Work | { wait: string }];
+  add: [Omit<NewJob, 'task'> & { issue: string; title: string }, boolean];
   assign: [{ job: string; to: string }, Job];
   unassign: [{ job: string }, Job];
   stop: [{ job: string }, Job];
@@ -48,9 +52,17 @@ const commit = (v: unknown, what: string): string => (typeof v === 'string' && C
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], what: string): T => (allowed.includes(v as T) ? (v as T) : bad(what));
 const list = <T>(v: unknown, each: (x: unknown) => T, what: string): T[] => (Array.isArray(v) ? v.map(each) : bad(what));
 
-const fixOf = (v: unknown): Fix => {
+const flag = (v: unknown, what: string): boolean => (typeof v === 'boolean' ? v : bad(what));
+const match = (v: unknown, re: RegExp, what: string): string => (typeof v === 'string' && re.test(v) ? v : bad(what));
+const maybe = <T>(v: unknown, read: (x: unknown, what: string) => T, what: string): T | undefined => (v === undefined ? undefined : read(v, what));
+const platforms = (v: unknown) => list(v, (p): Platform => oneOf(p, ['ios', 'android'], 'platforms'), 'platforms');
+
+const fixOf = (v: unknown): PackedFix => {
   const f = object(v, 'fix');
-  return { base: commit(f.base, 'fix.base'), commit: commit(f.commit, 'fix.commit') };
+  return {
+    base: commit(f.base, 'fix.base'), commit: commit(f.commit, 'fix.commit'),
+    summary: maybe(f.summary, object, 'fix.summary'), bundle: match(f.bundle, /^[A-Za-z0-9+/]+=*$/, 'fix.bundle'),
+  };
 };
 
 const spend = (v: unknown): Spend => {
@@ -64,21 +76,36 @@ function apply(jobs: JobList, from: string, type: unknown, b: Fields): unknown {
     case 'ask':
       return jobs.ask({
         name: from,
-        platforms: list(b.platforms, (p) => oneOf(p, ['ios', 'android'], 'platforms'), 'platforms'),
-        agents: list(b.agents, (a) => oneOf(a, ['claude', 'codex'], 'agents'), 'agents'),
+        platforms: platforms(b.platforms),
+        agents: list(b.agents, (a): AgentProvider => oneOf(a, ['claude', 'codex'], 'agents'), 'agents'),
         repos: list(b.repos, (r) => text(r, 'repos'), 'repos'),
-        freeMemoryGb: amount(b.freeMemoryGb, 'freeMemoryGb'),
-        freeDiskGb: amount(b.freeDiskGb, 'freeDiskGb'),
-      });
+        freeMemoryGb: maybe(b.freeMemoryGb, amount, 'freeMemoryGb'),
+        freeDiskGb: maybe(b.freeDiskGb, amount, 'freeDiskGb'),
+        month: match(b.month, /^\d{4}-\d{2}$/, 'month'),
+        spent: spend(b.spent),
+      }, { look: maybe(b.look, flag, 'look'), job: maybe(b.job, text, 'job') });
     case 'renew':
       return jobs.renew(claim(), spend(b.spent), b.fix === undefined ? undefined : fixOf(b.fix));
-    case 'ready':
-      return jobs.ready(claim(), spend(b.spent), fixOf(b.fix));
+    case 'ready': {
+      const pr = object(b.pr, 'pr');
+      return jobs.ready(claim(), spend(b.spent), fixOf(b.fix), {
+        title: text(pr.title, 'pr.title'), body: text(pr.body, 'pr.body'), draft: flag(pr.draft, 'pr.draft'),
+        labels: list(pr.labels, (l) => text(l, 'pr.labels'), 'pr.labels'),
+      });
+    }
     case 'end': {
       const o = object(b.outcome, 'outcome');
       return jobs.end(claim(), spend(b.spent), {
         state: oneOf(o.state, ['waiting', 'failed', 'blocked'], 'outcome.state'),
         reason: o.reason === undefined ? undefined : text(o.reason, 'outcome.reason'),
+      });
+    }
+    case 'resume': return jobs.resume(claim(), spend(b.spent));
+    case 'add': {
+      const issue = match(b.issue, /^\d+$/, 'issue');
+      return jobs.add({
+        repo: match(b.repo, REPO, 'repo'), platforms: platforms(b.platforms), agent: oneOf(b.agent, ['claude', 'codex'], 'agent'),
+        task: { id: `github-${issue}`, source: 'github', ref: issue, title: text(b.title, 'title'), body: '' },
       });
     }
     case 'assign': return jobs.assign(text(b.job, 'job'), text(b.to, 'to'));
@@ -135,7 +162,7 @@ export function localGrid(jobs: JobList, name: string): Grid {
 export function sshGrid(exec: Exec, to: { host: string; args: string[] }): Grid {
   const args = [...to.args, '--', to.host, 'grid'];
   return (async (type: Type, body: unknown) => {
-    const r = await exec('ssh', args, { input: pack(type, body), timeoutMs: 30_000 });
+    const r = await exec('ssh', args, { input: pack(type, body), timeoutMs: 120_000 });
     const why = r.timedOut ? 'it took too long to answer' : firstLine(r.stderr) || (r.code ? `ssh stopped with code ${r.code}` : 'it sent no reply');
     return unpack(r.stdout, `Can't reach the machine in charge (${to.host}): ${why}`);
   }) as Grid;

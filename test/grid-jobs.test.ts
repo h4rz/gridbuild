@@ -3,31 +3,34 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { GridError, jobList, type Claim, type JobListOptions, type Machine, type Work } from '../src/grid/jobs.ts';
+import { GridError, jobList, teamSpend, type Claim, type JobList, type Machine, type Work } from '../src/grid/jobs.ts';
 import type { Task } from '../src/types.ts';
 import { tempDir } from './fakes.ts';
 
 const MIN = 60_000;
 const free = { usd: 0, runs: 0, unknown: 0 };
 const cost = (usd: number, runs = 1) => ({ usd, runs, unknown: 0 });
-const fix = { base: 'a'.repeat(40), commit: 'b'.repeat(40) };
+const fix = { base: 'a'.repeat(40), commit: 'b'.repeat(40), bundle: 'Zml4' };
+const pr = { title: 'Fix it', body: 'Fixed.', draft: false, labels: [] };
 const task = (n: number): Task => ({ id: `github-${n}`, source: 'github', ref: String(n), title: `Bug ${n}`, body: '' });
 const machine = (name: string, more: Partial<Machine> = {}): Machine =>
-  ({ name, platforms: ['ios', 'android'], agents: ['claude', 'codex'], repos: ['acme/app'], freeMemoryGb: 16, freeDiskGb: 100, ...more });
+  ({ name, platforms: ['ios', 'android'], agents: ['claude', 'codex'], repos: ['acme/app'], freeMemoryGb: 16, freeDiskGb: 100, month: '2026-06', spent: free, ...more });
 
-function setup(o: JobListOptions = {}) {
+function setup() {
   const clock = { now: new Date(2026, 5, 10).getTime() };
   const file = join(tempDir(), 'grid.db');
-  const open = () => jobList(file, { now: () => clock.now, ...o });
+  const open = () => jobList(file, { now: () => clock.now });
   const jobs = open();
+  const tend = (list: JobList = jobs) => { for (const repo of ['acme/app', 'acme/web']) list.tend(repo, {}); };
+  tend();
   return {
-    jobs, open,
+    jobs, open, tend,
     add: (n: number, more: Partial<Parameters<typeof jobs.add>[0]> = {}) => jobs.add({ repo: 'acme/app', task: task(n), platforms: ['ios'], agent: 'claude', ...more }),
     /** Time passes with the machine in charge on: it looks at its list every minute. */
     pass(minutes: number, each: () => void = () => {}) {
       for (let i = 0; i < minutes; i++) {
         clock.now += MIN;
-        jobs.ask(machine('in-charge', { repos: [] }));
+        tend();
         each();
       }
     },
@@ -37,7 +40,7 @@ function setup(o: JobListOptions = {}) {
   };
 }
 
-function got(r: Work | { wait: string }): Work {
+function got(r: ReturnType<JobList['ask']>): Work {
   assert.ok('job' in r, `got no job: ${JSON.stringify(r)}`);
   return r;
 }
@@ -59,8 +62,6 @@ test('picks only a job the machine can run', () => {
   const g = setup();
   g.add(1);
   g.add(2, { platforms: ['android'], agent: 'codex' });
-  assert.deepEqual(g.jobs.ask(machine('low', { freeMemoryGb: 1 })), { wait: 'less than 4 GB of memory is free' });
-  assert.deepEqual(g.jobs.ask(machine('full', { freeDiskGb: 1 })), { wait: 'less than 10 GB of disk is free' });
   assert.ok('wait' in g.jobs.ask(machine('other', { repos: ['acme/web'] })));
   assert.ok('wait' in g.jobs.ask(machine('linux', { platforms: ['android'], agents: ['claude'] })));
   assert.equal(got(g.jobs.ask(machine('linux', { platforms: ['android'] }))).job, 'acme/app#2');
@@ -86,13 +87,13 @@ test('an old machine that wakes up can change nothing, but its spending counts',
   g.jobs.renew(a, cost(2));
   g.pass(11);
   const b = got(g.jobs.ask(machine('b')));
-  assert.equal(b.spent.usd, 2, 'what the job has spent travels with it');
+  assert.equal(b.spentElsewhere.usd, 2, 'what the job has spent travels with it');
   assert.equal(g.jobs.renew(a, cost(3, 2), { ...fix, commit: 'c'.repeat(40) }), false);
-  assert.equal(g.jobs.ready(a, cost(3, 2), fix), false);
+  assert.equal(g.jobs.ready(a, cost(3, 2), fix, pr), false);
   assert.equal(g.jobs.end(a, cost(3, 2), { state: 'failed' }), false);
   assert.equal(g.job(1).fix, undefined);
   assert.equal(g.job(1).state, 'working');
-  assert.equal(g.jobs.status().month.usd, 3);
+  assert.equal(g.job(1).spent.find((x) => x.machine === 'a')!.usd, 3);
   // Nor can another machine use the current number.
   assert.equal(g.jobs.renew({ ...claim('b', b), machine: 'a' }, free), false);
 });
@@ -118,10 +119,10 @@ test('a saved fix moves to the next machine, and exactly the commit that was pro
   const c = got(g.jobs.ask(machine('c')));
   assert.deepEqual([c.job, c.fix], ['acme/app#2', fix], 'a job with a fix goes before an older one without');
   const proved = { ...fix, commit: 'd'.repeat(40) };
-  assert.equal(g.jobs.ready(claim('c', c), free, proved), true);
-  assert.equal(g.jobs.ready(claim('c', c), free, proved), true, 'sent again after a lost reply');
-  assert.equal(g.jobs.ready(other, free, fix), false);
-  assert.deepEqual(g.job(2).fix, proved);
+  assert.equal(g.jobs.ready(claim('c', c), free, proved, pr), true);
+  assert.equal(g.jobs.ready(claim('c', c), free, proved, pr), true, 'sent again after a lost reply');
+  assert.equal(g.jobs.ready(other, free, fix, pr), false);
+  assert.deepEqual(g.jobs.unpublished('acme/app').map((x) => [x.attempt, x.fix, x.pr]), [[2, proved, pr]]);
   assert.equal(got(g.jobs.ask(machine('c'))).job, 'acme/app#1', 'the machine is free for the next job');
   assert.throws(() => g.jobs.published(c.job, 1, { error: 'late' }), GridError, 'an older attempt');
   g.jobs.published(c.job, 2, { pr: 'https://example.com/pull/1' });
@@ -137,13 +138,17 @@ test('the list survives a restart, and a restart takes no work away', () => {
   g.jobs.close();
   g.off(120);
   const again = g.open();
+  assert.match((again.ask(machine('b')) as { wait: string }).wait, /isn't running for acme\/app on the machine in charge/);
+  g.tend(again);
   // Another machine asks before the first one had a chance to renew.
   assert.equal(got(again.ask(machine('b'))).job, 'acme/app#2');
   assert.equal(again.renew(a, free), true);
   // That extra time comes once, so a machine that is really gone still loses its job.
   g.off(120);
+  g.tend(again);
   assert.ok('wait' in again.ask(machine('c')));
   g.off(120);
+  g.tend(again);
   assert.equal(got(again.ask(machine('c'))).attempt, 2);
 });
 
@@ -166,7 +171,7 @@ test('assign moves a job, and it waits for that machine until it stops', () => {
   const g = setup();
   g.add(41);
   g.add(42);
-  g.jobs.ask(machine('b', { freeDiskGb: 0 }));
+  g.jobs.ask(machine('b'), { look: true });
   g.jobs.assign('#42', 'B');
   const a = got(g.jobs.ask(machine('a')));
   assert.equal(a.job, 'acme/app#41');
@@ -189,7 +194,7 @@ test('assign moves a job, and it waits for that machine until it stops', () => {
 test('unassign gives a job to any free machine; stop ends it', () => {
   const g = setup();
   g.add(1);
-  g.jobs.ask(machine('b', { freeDiskGb: 0 }));
+  g.jobs.ask(machine('b'), { look: true });
   g.jobs.assign('1', 'b');
   g.jobs.unassign('1');
   const a = claim('a', got(g.jobs.ask(machine('a'))));
@@ -203,31 +208,75 @@ test('unassign gives a job to any free machine; stop ends it', () => {
   assert.throws(() => g.jobs.stop('1'), /Say which: acme\/app#1, acme\/web#1/);
   g.jobs.unassign('acme/app#1');
   const b = claim('b', got(g.jobs.ask(machine('b'))));
-  g.jobs.ready(b, free, fix);
+  g.jobs.ready(b, free, fix, pr);
   assert.throws(() => g.jobs.stop('acme/app#1'), /pull request is being opened/);
 });
 
-test('the monthly limit counts every repo, and a resent total counts once', () => {
-  const g = setup({ perMonthUsd: 5 });
+test('what a machine spent is counted once: in the job, and in its month until it says itself', () => {
+  const g = setup();
   g.add(1);
-  g.add(2, { repo: 'acme/web' });
-  g.add(3);
-  const both = { repos: ['acme/app', 'acme/web'] };
-  const a = claim('a', got(g.jobs.ask(machine('a', both))));
-  const b = claim('b', got(g.jobs.ask(machine('b', both))));
-  g.jobs.renew(a, cost(3));
-  g.jobs.renew(a, cost(3));
-  g.jobs.renew(a, cost(1));
-  assert.equal(g.jobs.status().month.usd, 3);
-  g.jobs.end(b, cost(2), { state: 'blocked', reason: 'needs a person' });
-  assert.deepEqual(g.jobs.ask(machine('b', both)), { wait: 'the monthly limit of $5.00 is reached' });
-  g.clock.now = new Date(2026, 6, 2).getTime();
-  assert.equal(got(g.jobs.ask(machine('b', both))).job, 'acme/app#3');
+  const a = claim('a', got(g.jobs.ask(machine('a', { spent: cost(10) }))));
+  for (const usd of [3, 3, 1]) g.jobs.renew(a, cost(usd));
+  assert.equal(g.job(1).spent[0].usd, 3);
+  g.jobs.ask(machine('b', { spent: cost(4) }));
+  assert.equal(teamSpend(g.jobs.status().machines, '2026-06').usd, 17);
+  g.jobs.ask(machine('a', { spent: cost(13) }));
+  assert.equal(teamSpend(g.jobs.status().machines, '2026-06').usd, 17);
+  assert.equal(teamSpend(g.jobs.status().machines, '2026-07').usd, 0);
+});
+
+test('no job starts while the repo is on hold, has enough pull requests coming, or nobody looks after it', () => {
+  const g = setup();
+  g.add(1);
+  g.add(2);
+  g.jobs.tend('acme/app', { hold: 'the month is spent' });
+  assert.deepEqual(g.jobs.ask(machine('a')), { wait: 'the month is spent' });
+  g.jobs.tend('acme/app', { room: 1 });
+  const a = claim('a', got(g.jobs.ask(machine('a'))));
+  assert.match((g.jobs.ask(machine('b')) as { wait: string }).wait, /maxOpenPrs/);
+  g.jobs.tend('acme/app', { only: 'acme/app#9' });
+  assert.match((g.jobs.ask(machine('b')) as { wait: string }).wait, /isn't running/);
+  assert.equal(g.jobs.renew(a, free), true, 'work that started goes on');
+  g.jobs.tend('acme/app', {});
+  g.off(4);
+  assert.throws(() => g.jobs.ask(machine('b'), { job: 'acme/app#2' }), /isn't running for acme\/app/);
+});
+
+test('a look takes nothing, and asking for one job gets that one or the reason', () => {
+  const g = setup();
+  g.add(1);
+  g.add(2);
+  assert.deepEqual(g.jobs.ask(machine('a'), { look: true }), { ready: true });
+  assert.equal(g.job(1).state, 'waiting');
+  assert.equal(got(g.jobs.ask(machine('a'), { job: 'acme/app#2' })).job, 'acme/app#2');
+  assert.throws(() => g.jobs.ask(machine('b'), { job: 'acme/app#2' }), /a is working on it/);
+  assert.throws(() => g.jobs.ask(machine('linux', { platforms: [] }), { job: 'acme/app#1' }), /can't run iOS/);
+});
+
+test('a job that waits for a person goes on as the same attempt, unless it moved meanwhile', () => {
+  const g = setup();
+  g.add(1);
+  const a = claim('a', got(g.jobs.ask(machine('a'))));
+  g.jobs.end(a, free, { state: 'blocked', reason: 'plan' });
+  assert.equal(got(g.jobs.resume(a, free)).attempt, 1);
+  g.jobs.end(a, free, { state: 'blocked', reason: 'plan' });
+  g.jobs.unassign('1');
+  assert.ok('wait' in g.jobs.resume(a, free));
+});
+
+test('a job goes when its label does, but only while nobody works on it', () => {
+  const g = setup();
+  g.add(1, { labelled: true });
+  g.add(2);
+  g.jobs.drop('acme/app#1');
+  g.jobs.drop('acme/app#2');
+  assert.deepEqual(g.jobs.status().jobs.map((j) => j.id), ['acme/app#2'], 'one a person asked for stays');
 });
 
 test('many processes asking at once never get the same job', async () => {
   const file = join(tempDir(), 'grid.db');
   const shared = jobList(file);
+  shared.tend('acme/app', {});
   for (let n = 1; n <= 8; n++) shared.add({ repo: 'acme/app', task: task(n), platforms: ['ios'], agent: 'claude' });
   const script = `import { jobList } from ${JSON.stringify(join(import.meta.dirname, '../src/grid/jobs.ts'))};
     process.stdout.write(jobList(process.argv[1]).ask(JSON.parse(process.argv[2])).job);`;
