@@ -1,15 +1,19 @@
 // The trial build of `gridbuild init`: what it proves, and what happens to gridbuild.json when it fails.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { run } from '../src/exec.ts';
+import { run, shutdown } from '../src/exec.ts';
 import { defaultAsk, setup, type Answers } from '../src/setup.ts';
+import { lockMachine } from '../src/job.ts';
 import { defaultStateDir, repoIdentity } from '../src/config.ts';
 import { fakeDevice, fixtureRepo, gitAndFakes, tempDir } from './fakes.ts';
 
+// A job stopped by Ctrl-C leaves this to the process's own exit.
+after(() => shutdown());
+
 /** Runs init on an app built with `androidRun`, with a trial build unless `answers` says otherwise. */
-async function init(androidRun: string, o: { opens?: string; problems?: string[]; answers?: Answers; existing?: boolean } = {}) {
+async function init(androidRun: string, o: { opens?: string; problems?: string[]; answers?: Answers; existing?: boolean; busy?: boolean; stop?: boolean } = {}) {
   const repoDir = await fixtureRepo({ 'a.txt': 'committed', '.gitignore': 'secrets.properties\n' });
   writeFileSync(join(repoDir, 'a.txt'), 'not committed');
   writeFileSync(join(repoDir, 'secrets.properties'), 'x');
@@ -21,13 +25,17 @@ async function init(androidRun: string, o: { opens?: string; problems?: string[]
     if (o.existing) writeFileSync(file, JSON.stringify({ proof: { android: { run: androidRun } } }));
     const lines: string[] = [];
     let released = 0;
-    const device = { ...fakeDevice('android', o.problems), release: async () => { released++; }, ...(o.opens ? { frontApp: async () => o.opens } : {}) };
+    const stop = new AbortController();
+    const device = { ...fakeDevice('android', o.problems), release: async () => { released = 1; if (o.stop) stop.abort(); }, ...(o.opens ? { frontApp: async () => o.opens } : {}) };
+    const other = o.busy ? await lockMachine('`gridbuild once 42` in /code/other-app') : undefined;
     const ready = await setup({
-      repoDir, exec: gitAndFakes(() => ({ stdout: '1.0.0' })), terminal: async () => 0, ask: defaultAsk, interactive: false, write: (l) => lines.push(l), platform: 'linux', env: {}, devices: [device],
+      repoDir, exec: gitAndFakes(() => ({ stdout: '1.0.0' })), terminal: async () => 0, ask: defaultAsk, interactive: false, write: (l) => lines.push(l), platform: 'linux', env: {}, devices: [device], signal: stop.signal,
       answers: o.existing ? { tryBuild: true, install: [] } : { provider: 'claude', platforms: ['android'], androidRun, install: [], tryBuild: true, ...o.answers },
     });
+    other?.release();
+    const held = existsSync(join(process.env.HOME, '.gridbuild/running')) ? readdirSync(join(process.env.HOME, '.gridbuild/running')).length : 0;
     const worktrees = (await run('git', ['worktree', 'list'], { cwd: repoDir })).stdout.trim().split('\n').length;
-    return { ready, said: lines.join('\n'), config: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined, released, worktrees, locked: existsSync(join(stateDir, 'gridbuild.lock')) };
+    return { ready, held, said: lines.join('\n'), config: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined, released, worktrees, locked: existsSync(join(stateDir, 'gridbuild.lock')) };
   } finally {
     process.env.HOME = home;
   }
@@ -68,6 +76,18 @@ test('trial: another app open on the device does not pass for the one that was b
     assert.match(r.said, /com\.android\.settings is open, not com\.shop/);
   }
   assert.equal((await init(command, { opens: 'com.shop' })).ready, true);
+});
+
+test('trial: it does not build while another job has the machine', async () => {
+  const r = await init('true', { opens: 'com.shop', busy: true });
+  assert.equal(r.ready, false);
+  assert.match(r.said, /The build was not tried: This machine is already running a Gridbuild job: `gridbuild once 42` in \/code\/other-app/);
+  assert.deepEqual([r.released, r.worktrees, r.locked], [0, 1, false]);
+});
+
+test('trial: on Ctrl-C the machine stays taken until this process is gone, and is given back otherwise', async () => {
+  assert.equal((await init('true', { opens: 'com.shop', stop: true })).held, 1);
+  assert.equal((await init('true', { opens: 'com.shop' })).held, 0);
 });
 
 test('trial: with no device the settings are written, but nothing is called working', async () => {

@@ -7,7 +7,7 @@ import { run, type Exec, type RunOptions, type RunResult } from '../src/exec.ts'
 import { DRIVE_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
 import type { Agent, AgentJob, AgentResult, DeviceProvider } from '../src/types.ts';
 
-/** Gridbuild keeps its lessons and state in the home folder, so tests, and the commands they run, get an empty one. */
+/** Gridbuild keeps its lessons, its state and this machine's lock in the home folder, so tests, and the commands they run, get an empty one. */
 process.env.HOME = mkdtempSync(join(tmpdir(), 'gridbuild-home-'));
 
 export interface Call {

@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { access, constants } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { firstLine, run, start, type Exec, type Start } from '../exec.ts';
+import { firstLine, oneRun, run, start, type Exec, type Proc, type Start } from '../exec.ts';
 import { isLinux } from '../platform.ts';
 import type { DeviceProvider } from '../types.ts';
 
@@ -64,7 +64,7 @@ const LARGE_FONT_SCALE = '1.3';
 export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
   const exec = opts.exec ?? run;
   /** What to put back in `release`. */
-  let changed: { serial: string; started: boolean; night?: string; fontScale?: string } | undefined;
+  const changed = new Map<string, { started?: Proc; night?: string; fontScale?: string }>();
   const startProc = opts.start ?? start;
   const sdk = opts.sdkDir ?? androidSdkDir(opts.platform);
   const linux = isLinux(opts.platform);
@@ -104,19 +104,21 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
   }
 
   /** Starts the emulator and waits until it has booted. One that hangs is stopped and started once more, without its saved state. */
-  async function boot(): Promise<string> {
+  async function boot(): Promise<{ serial: string; started?: Proc }> {
     const avd = opts.avd ?? (await avds())[0];
     if (!avd) throw new Error('No Android virtual device to start');
     const wait = opts.bootWaitMs ?? 5 * 60_000;
-    const serial = (await bootOnce(avd, wait)) ?? (await bootOnce(avd, wait * 2, ['-no-snapshot-load']));
-    if (!serial) throw new Error(`The Android emulator "${avd}" did not finish booting within ${Math.round((wait * 3) / 60_000)} minutes, even after a restart`);
-    return serial;
+    const booted = (await bootOnce(avd, wait)) ?? (await bootOnce(avd, wait * 2, ['-no-snapshot-load']));
+    if (!booted) throw new Error(`The Android emulator "${avd}" did not finish booting within ${Math.round((wait * 3) / 60_000)} minutes, even after a restart`);
+    return booted;
   }
 
-  async function bootOnce(avd: string, waitMs: number, extra: string[] = []): Promise<string | undefined> {
-    // Left running for the next task; killed with Gridbuild.
+  async function bootOnce(avd: string, waitMs: number, extra: string[] = []): Promise<{ serial: string; started?: Proc } | undefined> {
+    // Runs until `release`, or until Gridbuild ends.
     const args = ['-avd', avd, '-no-snapshot-save', '-no-boot-anim', ...extra, ...(headless ? ['-no-window', '-no-audio', '-gpu', 'swiftshader_indirect'] : [])];
     const proc = startProc(emulator, args, { timeoutMs: 24 * 3600_000 });
+    let ended = false;
+    void proc.done.then(() => { ended = true; });
     const poll = opts.bootPollMs ?? 5000;
     const until = Date.now() + waitMs;
     while (Date.now() < until) {
@@ -127,7 +129,10 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       const booted = await exec(adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], { timeoutMs: 15_000 });
       if (booted.stdout.trim() !== '1') continue;
       // Storage mounts a little after boot; recordings and test files go to /sdcard.
-      if ((await exec(adb, ['-s', serial, 'shell', 'ls', '/sdcard/'], { timeoutMs: 15_000 })).code === 0) return serial;
+      if ((await exec(adb, ['-s', serial, 'shell', 'ls', '/sdcard/'], { timeoutMs: 15_000 })).code === 0) {
+        // Ours quit, so this is one that was already open and slow to answer: not ours to stop.
+        return ended ? { serial } : { serial, started: proc };
+      }
     }
     // Left hanging, it would keep the next one from starting: a virtual device runs only once.
     await proc.stop();
@@ -166,8 +171,15 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
 
     async prepare() {
       const found = await running(opts.avd);
-      const serial = found ?? (await boot());
-      changed = { serial, started: !found };
+      const { serial, started } = found ? { serial: found } : await boot();
+      // Every step prepares one again. Without a name in gridbuild.json that can be another one than before.
+      const mine = changed.get(serial) ?? {};
+      changed.set(serial, mine);
+      if (started) {
+        mine.started = started;
+        // Once it is gone, another emulator can get its serial, and that one isn't ours to stop or change.
+        void started.done.then(() => { if (changed.get(serial) === mine) changed.delete(serial); });
+      }
       // An app someone left open must not pass for the one `run` opens.
       await adbRun(['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_HOME']);
       if (opts.appearance) {
@@ -176,7 +188,7 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
         const want = opts.appearance === 'dark' ? 'yes' : 'no';
         if (was !== want) {
           await adbRun(['-s', serial, 'shell', 'cmd', 'uimode', 'night', want]);
-          changed.night = was ?? 'no';
+          mine.night = was ?? 'no';
         }
       }
       if (opts.textSize) {
@@ -185,21 +197,24 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
         const want = opts.textSize === 'large' ? LARGE_FONT_SCALE : '1.0';
         if (Number(was) !== Number(want)) {
           await adbRun(['-s', serial, 'shell', 'settings', 'put', 'system', 'font_scale', want]);
-          changed.fontScale = was;
+          mine.fontScale = was;
         }
       }
       return serial;
     },
 
-    async release() {
-      const c = changed;
-      changed = undefined;
-      if (!c) return;
-      if (c.night) await exec(adb, ['-s', c.serial, 'shell', 'cmd', 'uimode', 'night', c.night], { timeoutMs: 30_000 });
-      if (c.fontScale) await exec(adb, ['-s', c.serial, 'shell', 'settings', 'put', 'system', 'font_scale', c.fontScale], { timeoutMs: 30_000 });
-      // An emulator started only for this check is stopped again.
-      if (c.started && opts.avd) await exec(adb, ['-s', c.serial, 'emu', 'kill'], { timeoutMs: 30_000 });
-    },
+    // Ctrl-C and the end of a job can both ask: neither may go on before the device is gone.
+    release: oneRun(async () => {
+      const all = [...changed];
+      changed.clear();
+      for (const [serial, c] of all) {
+        if (c.night) await exec(adb, ['-s', serial, 'shell', 'cmd', 'uimode', 'night', c.night], { timeoutMs: 30_000, whileStopping: true });
+        if (c.fontScale) await exec(adb, ['-s', serial, 'shell', 'settings', 'put', 'system', 'font_scale', c.fontScale], { timeoutMs: 30_000, whileStopping: true });
+        // An emulator Gridbuild started is stopped again, and is gone when this returns: the next job could be another project's, and must not pick it.
+        // By its process, not its serial: another emulator may have that by now.
+        await c.started?.stop();
+      }
+    }),
 
     /**
      * React Native compiles its native code for four CPU types unless told otherwise, and the emulator runs one.

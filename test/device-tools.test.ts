@@ -1,4 +1,5 @@
 // agent-device and Argent: found at start, each given its job in the filming prompt.
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,7 +8,8 @@ import { fileActivity } from '../src/activity.ts';
 import { drivePrompt, fixPrompt } from '../src/agent/prompt.ts';
 import { parseConfig } from '../src/config.ts';
 import { doctor } from '../src/doctor.ts';
-import { describeDeviceTools, devicesEnv, endDeviceSession, endLeftoverDeviceSessions, endOpenDeviceSessions, findDeviceTools, startDeviceSession } from '../src/devices/tools.ts';
+import { run } from '../src/exec.ts';
+import { describeDeviceTools, devicesEnv, endDeviceDaemons, endDeviceSession, endLeftoverDeviceSessions, endOpenDeviceSessions, findDeviceTools, startDeviceSession } from '../src/devices/tools.ts';
 import { recordPhase } from '../src/proof/proof.ts';
 import { fakeAgent, fakeDevice, fakeExec, fakeFfmpeg, fixtureRepo, gitAndFakes, tempDir, writeFiles } from './fakes.ts';
 
@@ -117,6 +119,41 @@ test('device tools: Ctrl-C while a session is ending still closes it', async () 
   const { session } = await startDeviceSession(exec, tools, { stateDir: tempDir(), name: 'a', platform: 'android', deviceId: 'emulator-5554' });
   await endDeviceSession(exec, tools, session, { activity: fileActivity(tempDir()), task: 't', step: 's' });
   assert.deepEqual(stopped.calls.map((c) => c.args), [['close']]);
+});
+
+test('device tools: Ctrl-C ends agent-device\'s background process for this repo, and never another program with its old PID', async () => {
+  for (const ours of [true, false]) {
+    const stateDir = tempDir();
+    await startDeviceSession(fakeExec(() => ({})), { agentDevice: true, argent: false }, { stateDir, name: 'a', platform: 'ios', deviceId: 'AAA' });
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ours ? 'agent-device' : 'other']);
+    const gone = new Promise((r) => child.once('exit', r));
+    try {
+      writeFiles(stateDir, { 'agent-device/daemon.json': JSON.stringify({ pid: child.pid }) });
+      await endDeviceDaemons(run);
+      if (ours) await gone;
+      assert.equal(child.signalCode, ours ? 'SIGTERM' : null);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }
+});
+
+test('device tools: Ctrl-C also ends a test runner that outlives the agent-device process that started it', async () => {
+  const stateDir = tempDir();
+  await startDeviceSession(fakeExec(() => ({})), { agentDevice: true, argent: false }, { stateDir, name: 'a', platform: 'ios', deviceId: 'AAA' });
+  // Like agent-device, it starts the runner in a process group of its own, and doesn't end it.
+  const daemon = spawn(process.execPath, ['-e', `const r = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'runner'], { detached: true, stdio: 'ignore' }); console.log(r.pid); setInterval(() => {}, 1000)`, 'agent-device']);
+  const runner = Number(await new Promise<Buffer>((r) => daemon.stdout.once('data', r)));
+  const alive = () => { try { process.kill(runner, 0); return true; } catch { return false; } };
+  try {
+    writeFiles(stateDir, { 'agent-device/daemon.json': JSON.stringify({ pid: daemon.pid }) });
+    assert.ok(alive());
+    await endDeviceDaemons(run);
+    assert.ok(!alive());
+  } finally {
+    daemon.kill('SIGKILL');
+    if (alive()) process.kill(runner, 'SIGKILL');
+  }
 });
 
 test('device tools: with two devices at once, a command that names neither is refused', async () => {
