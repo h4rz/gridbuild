@@ -2,7 +2,7 @@
 // the list, opens the pull requests of finished jobs, and keeps the labels on GitHub right.
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { hideAllKeys, keyStamp, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
+import { hideAllKeys, keyStamp, knowAllKeys, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
 import { BLOCKED, FAILED, labels, watchedIssues, WORKING, type GitHub } from '../backlog.ts';
 import { AI_DISCLOSURE } from '../pr/body.ts';
 import { KeyInCommit, refuseKeyInCommits } from '../proof/keyed.ts';
@@ -54,7 +54,7 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
   /** Someone may have pasted a key of this machine into an issue or a fix. */
   const keysKnown = async () => {
     const stamp = keyStamp();
-    if (!await hideAllKeys(d.exec)) throw new Error(UNREADABLE);
+    await knowAllKeys(d.exec);
     jobs.hide(hideKeys, stamp);
     return stamp;
   };
@@ -119,7 +119,8 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
         const given = err instanceof Refused || Date.now() - first.get(job.id)! > PUBLISH_MS;
         await d.activity.log('publish.failed', { task: id, error: message(err), again: !given });
         if (!given) continue;
-        jobs.published(job.id, job.attempt, { error: message(err) });
+        // The other machines read it.
+        jobs.published(job.id, job.attempt, { error: await hideAllKeys(d.exec) ? withoutKeyNames(redact(message(err))) : UNREADABLE });
       }
       first.delete(job.id);
     }

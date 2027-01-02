@@ -282,6 +282,41 @@ test('a saved fix goes to another machine only once it was searched for a key sa
   }
 });
 
+test('a key that another Gridbuild saves while the AI engineer works is found before its fix is sent', async (c) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  c.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
+  process.env.HOME = tempDir('gridbuild-home-');
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const late = 'made-up-key-saved-meanwhile';
+  const mac = pretendMac();
+  const saved = (day: string) => writeFiles(join(process.env.HOME!, '.gridbuild/keys'), { 'apps.json': JSON.stringify({ 'acme/app': { keys: { [KEY]: day }, openedAt: day } }) });
+  const w = await team();
+  const laptop = await w.machine('laptop', (job) => {
+    if (job.schema !== FIX_SCHEMA) return {};
+    writeFiles(job.cwd, { 'b.txt': late });
+    for (const [name] of mac.items) if (name.includes(KEY)) mac.items.set(name, Buffer.from(late).toString('base64'));
+    saved('2027-01-02');
+    return {};
+  });
+  await keyedApp(laptop, () => ['maya']);
+  laptop.d.config.proof.android!.run = 'true';
+  const { exec } = laptop.d;
+  laptop.d.exec = (async (cmd, args, o) => {
+    const r = mac.handle(cmd, args, o?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : exec(cmd, args, o);
+  }) as typeof exec;
+  // The machine in charge runs in this process too, and would read the key for both: its Keychain doesn't answer here.
+  w.jobs.add({ repo: 'acme/app', task: w.issue, platforms: ['android'], agent: 'claude' });
+  await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-from-before' });
+  saved('2027-01-01');
+  const sent: string[] = [];
+  const { grid } = laptop.t;
+  laptop.t.grid = (async (type: 'renew', body: { fix?: object }) => { if (body.fix) sent.push(type); return grid(type, body as never); }) as typeof grid;
+  await w.inCharge(laptop.step);
+  assert.deepEqual(sent, []);
+  assert.match((await laptop.d.queue.list())[0].error!, /has one of the app's keys in it/);
+});
+
 test('a failed job waits for a person to remove its label, then starts over', async () => {
   const w = await team();
   let fails = true;

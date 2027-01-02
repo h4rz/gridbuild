@@ -17,7 +17,7 @@ import type { Team } from './grid/team.ts';
 import { lookForJob, ownTasks, takeJob, type Own } from './grid/work.ts';
 import { JobCantStart, type Job } from './job.ts';
 import { steeringCheck } from './github.ts';
-import { hideSavedKeys, jobKeys, mayUseKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys, knowAllKeys, mayUseKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
 import { endedSignIn, resumeJobs, type Need } from './needs/jobs.ts';
 import { watchNeeds } from './needs/needs.ts';
@@ -367,6 +367,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
       ...(stillBroken(v) ? ['The problem still happens in this one:'] : v.attempt ? ['Only an attempt, it doesn\'t show the change:'] : []),
       videoLink(basename(v.file), links[basename(v.file)]),
     ]);
+    await knowAllKeys(exec);
     const comment = redact([
       `Updated after the review from @${r.by}.`,
       changed,

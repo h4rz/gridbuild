@@ -19,7 +19,7 @@ import { toClip, videoLink } from './proof/clip.ts';
 import { deviceSession, devicesEnv, endDeviceSession, endLeftoverDeviceSessions, NO_DEVICE_TOOLS, startDeviceSession, type DeviceTools } from './devices/tools.ts';
 import { agentEvent, deviceEnv, recordPhase, runTests, type TestResult, type Video } from './proof/proof.ts';
 import { installPackages } from './packages.ts';
-import { hideSavedKeys, jobKeys, jobWaits, mayUseKeys, type JobKeys } from './app-keys.ts';
+import { hideSavedKeys, jobKeys, jobWaits, knowAllKeys, mayUseKeys, type JobKeys } from './app-keys.ts';
 import { missingAppSettings } from './doctor.ts';
 import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
@@ -424,6 +424,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   const report = async (text: string) => {
     const source = d.sources.find((s) => s.name === task.source);
     try {
+      await knowAllKeys(exec);
       if (d.dryRun || config.github.fork) {
         const file = join(runDir, 'issue-note.md');
         await writeFile(file, redact(text) + '\n');
@@ -740,7 +741,8 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       };
       const written = await writePullRequest(d, wt.path, input);
       await stillPublished(d, wt, p.fix);
-      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: written?.title ?? prTitle(task), body: written?.body ?? redact(prBody(input)), draft: !!config.publicRepo?.draft || failed, labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
+      await knowAllKeys(exec);
+      const pr = await d.host.open({ task, branch: wt.branch, worktree: wt.path, title: redact(written?.title ?? prTitle(task)), body: redact(written?.body ?? prBody(input)), draft: !!config.publicRepo?.draft || failed, labels: config.publicRepo ? [AI_LABEL] : undefined, runDir });
       await save('pr-opened', { pr });
       await activity.log('pr.opened', { task: task.id, url: pr.url, dryRun: d.dryRun || undefined });
     }

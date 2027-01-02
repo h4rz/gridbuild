@@ -30,8 +30,8 @@ export interface Machine {
   /** All it spent on AI this month, in every project, jobs from this list or not. `month` is like "2026-11". */
   month: string;
   spent: Spend;
-  /** The jobs that stopped for a key it has, and when the app opened there with its keys. */
-  keysFor?: { jobs: string[]; opened: string };
+  /** The stops for a key it has (the salt of each `KeyMark`), and when the app opened there with its keys. */
+  keysFor?: { stops: string[]; opened: string };
 }
 
 /** A committed fix. Whoever takes the job over starts from it, and films and tests it again. */
@@ -255,11 +255,15 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
     };
   }
 
+  /** Why its saved fix can't go to a machine yet, not even to the one that made it. */
+  const unread = (j: State['jobs'][number]) => (j.fix && (unsearched(j.fixFor) || unsearched(j.textFor)) ? 'the machine in charge first searches its saved fix for your keys. Try again in a minute' : undefined);
+
   /** Why no job of this repo may start. */
   function closed(s: State, job: State['jobs'][number]): string | undefined {
     const r = s.repos.find((x) => sameRepo(x.repo, job.repo));
     if (!r || now() - r.at > TENDED_MS || (r.only && r.only !== job.id)) return `\`gridbuild watch\` isn't running for ${job.repo} on the machine in charge`;
-    if (job.fix && (unsearched(job.fixFor) || unsearched(job.textFor))) return 'the machine in charge first searches its saved fix for your keys. Try again in a minute';
+    const searching = unread(job);
+    if (searching) return searching;
     const over = monthCap(r.perMonthUsd, teamSpend(s.machines, monthOf(new Date(now()))));
     if (over ?? r.hold) return over ?? r.hold;
     const coming = s.jobs.filter((j) => j !== job && sameRepo(j.repo, job.repo) && (j.state === 'publishing' || (j.state === 'working' && !lapsed(j)))).length;
@@ -287,7 +291,10 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
   }
 
   /** Stopped for a key this machine has, and the app opened there with it since it last stopped there. */
-  const keyIsHere = (j: Job, { name, keysFor }: Machine) => !!(j.needsKey ?? j.neededKey) && !!keysFor?.jobs.includes(j.id) && j.keyStops?.[name] !== keysFor.opened;
+  const keyIsHere = (j: Job, { name, keysFor }: Machine) => {
+    const mark = j.needsKey ?? j.neededKey;
+    return !!mark && !!keysFor?.stops.includes(mark.salt) && j.keyStops?.[name] !== keysFor.opened;
+  };
 
   /** The key it needed stays noted. */
   const begin = <J extends Job>(j: J) => {
@@ -344,17 +351,20 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
         const held = s.jobs.find((j) => holder(j) === machine.name);
         if (held && !has(held.repo) && !lapsed(held)) return { wait: `${machine.name} has ${held.id}` };
         const mine = held && has(held.repo) ? held : undefined;
-        let job: Job | undefined;
+        let job: State['jobs'][number] | undefined;
         if (o.job) {
           put(s, o.job);
           job = find(s, `${o.job.repo}#${o.job.task.ref}`);
           const busy = holder(job);
           const moved = job.state === 'stopped' && !job.unlabelled ? 'a person stopped it' : job.only && job.only !== machine.name ? `it was given to ${job.only}` : undefined;
-          const why = mismatch(job, machine) ?? (moved && `${moved}. Run \`gridbuild assign ${job.task.ref} ${machine.name}\` first`) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined : closed(s, job));
+          const keyed = job.needsKey ?? job.neededKey;
+          const why = mismatch(job, machine) ?? (moved && `${moved}. Run \`gridbuild assign ${job.task.ref} ${machine.name}\` first`) ?? (busy && busy !== machine.name && !lapsed(job) ? `${busy} is working on it` : job === mine ? undefined
+            : keyed && !keyIsHere(job, machine) ? `it needs a key, and the app hasn't opened with that key on ${machine.name}. To try it there anyway, run \`gridbuild assign ${job.task.ref} ${machine.name}\` first` : closed(s, job));
           if (why) throw new GridError(`Can't start ${job.id}: ${why}`);
           if (job !== mine) {
             if (mine) giveBack(mine);
             putBack(job);
+            job.neededKey = keyed;
           }
         } else if (!mine) {
           for (const j of s.jobs.filter(lapsed)) {
@@ -367,7 +377,11 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
           if (!job) return { wait: fits[0] ? closed(s, fits[0])! : NO_JOB };
         }
         if (o.look) return { ready: true };
-        if (mine && (!job || job === mine)) return handOver(renewed(mine));
+        if (mine && (!job || job === mine)) {
+          renewed(mine);
+          const searching = unread(mine);
+          return searching ? { wait: searching } : handOver(mine);
+        }
 
         // Its machine stopped, so the job is anyone's now, even if it was given to that machine.
         if (job!.state === 'working') Object.assign(job!, { lost: job!.lost + 1, only: undefined });
@@ -519,6 +533,7 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
         const j = find(s, id);
         if (j.state !== 'publishing' || j.attempts.length !== attempt) throw new GridError(`Attempt ${attempt} of ${j.id} isn't waiting for its pull request`);
         delete j.request;
+        delete j.textFor;
         if ('error' in result) return settle(j, 'failed', result.error);
         db.prepare('DELETE FROM bundles WHERE job = ?').run(j.id);
         return Object.assign(settle(j, 'done'), { pr: result.pr });

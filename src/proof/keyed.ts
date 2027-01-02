@@ -7,7 +7,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { keyedDir } from '../agent/fence.ts';
-import { savedKeys, type JobKeys } from '../app-keys.ts';
+import { knowAllKeys, savedKeys, type JobKeys } from '../app-keys.ts';
 import type { Config } from '../config.ts';
 import { atStop, CUT, type Exec } from '../exec.ts';
 import { installPackages } from '../packages.ts';
@@ -227,6 +227,7 @@ export class KeyInCommit extends Error {}
 /** A key in a commit would be published with it. */
 export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; head?: string; runDir: string }): Promise<void> {
   const { worktree, base } = o;
+  await knowAllKeys(exec);
   // Remembered: once the key was changed or removed here, nothing could tell that the old one is in there.
   const file = join(o.runDir, 'commits-with-keys.json');
   const known = ((await readState(file)) as string[] | undefined) ?? [];

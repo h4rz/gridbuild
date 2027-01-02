@@ -330,7 +330,7 @@ test('a job that stopped for a key goes to a machine that has it, and the others
   for (const n of [1, 2, 3, 4]) g.add(n);
   const mark = keyMark('EXPO_PUBLIC_MAPS_KEY');
   const needsKey = (w: Work) => g.jobs.end(claim('a', w), free, { state: 'blocked', reason: 'needs a key', needsKey: mark });
-  const withKey = (name: string, opened = 'monday') => machine(name, { keysFor: { jobs: [1, 2, 3, 4].map((n) => `acme/app#${n}`), opened } });
+  const withKey = (name: string, opened = 'monday') => machine(name, { keysFor: { stops: [mark.salt], opened } });
   const nothing = { wait: 'no job for this machine' };
   needsKey(got(g.jobs.ask(machine('a'))));
   const second = got(g.jobs.ask(machine('a')));
@@ -364,7 +364,7 @@ test('a machine that took a job for its key and stopped answering is replaced on
   const g = setup();
   g.add(1);
   g.jobs.end(claim('a', got(g.jobs.ask(machine('a')))), free, { state: 'blocked', reason: 'needs a key', needsKey: keyMark('EXPO_PUBLIC_MAPS_KEY') });
-  const keysFor = { jobs: ['acme/app#1'], opened: 'monday' };
+  const keysFor = { stops: [g.job(1).needsKey!.salt], opened: 'monday' };
   got(g.jobs.ask(machine('b', { keysFor })));
   g.pass(25);
   assert.deepEqual(g.jobs.ask(machine('c')), { wait: 'no job for this machine' });
@@ -409,19 +409,64 @@ test('a machine that leaves a job it has the key for, to do another one, leaves 
   const needsKey = keyMark('EXPO_PUBLIC_MAPS_KEY');
   g.jobs.end(claim('a', got(g.jobs.ask(machine('a')))), free, { state: 'blocked', reason: 'needs a key', needsKey });
   g.jobs.assign('8', 'a');
-  const withKey = machine('b', { keysFor: { jobs: ['acme/app#7'], opened: 'monday' } });
+  const withKey = machine('b', { keysFor: { stops: [needsKey.salt], opened: 'monday' } });
   assert.equal(got(g.jobs.ask(withKey)).job, 'acme/app#7');
   assert.equal(got(g.jobs.ask(withKey, { job: want(9) })).job, 'acme/app#9');
   assert.deepEqual([g.job(7).state, g.job(7).reason, g.job(7).needsKey], ['blocked', 'needs a key', needsKey]);
+});
+
+test('a machine that comes back gets its saved fix only once it was searched for the keys saved since, and keeps its claim', () => {
+  let stamp = '';
+  const list = jobList(join(tempDir(), 'grid.db'), { keyStamp: () => stamp });
+  list.add(want(1));
+  list.tend('acme/app', {});
+  const a = claim('a', got(list.ask(machine('a'))));
+  list.renew(a, free, fix);
+  stamp = 'a key was saved';
+  for (const o of [{}, { job: want(1) }]) assert.match((list.ask(machine('a'), o) as { wait: string }).wait, /first searches/);
+  assert.equal(list.status().jobs[0].state, 'working');
+  list.hide((t) => t, stamp);
+  list.searchedFix(a.job, fix.commit, stamp, false);
+  const w = got(list.ask(machine('a')));
+  assert.deepEqual([w.attempt, w.fix?.bundle], [1, fix.bundle]);
+
+  // Why its pull request couldn't be opened is searched too.
+  list.ready(a, free, fix, pr);
+  list.hide((t) => t, stamp);
+  list.published(a.job, 1, { error: 'made-up-late-key was refused' });
+  assert.ok(!JSON.stringify(list.status()).includes('made-up'));
+  list.close();
+});
+
+test('asked for by number, a job that needs a key goes only to a machine that has the key of its last stop, or that a person chose', () => {
+  const g = setup();
+  g.add(7);
+  const needs = (w: Work, name: string) => {
+    const needsKey = keyMark(name);
+    g.jobs.end(claim(w === first ? 'a' : 'b', w), free, { state: 'blocked', reason: 'needs a key', needsKey });
+    return machine('b', { keysFor: { stops: [needsKey.salt], opened: 'monday' } });
+  };
+  const first = got(g.jobs.ask(machine('a')));
+  const withKey = needs(first, 'EXPO_PUBLIC_MAPS_KEY');
+  assert.throws(() => g.jobs.ask(machine('c'), { job: want(7) }), /needs a key, .*gridbuild assign 7 c/);
+  assert.ok(g.job(7).needsKey, 'a refusal changes nothing');
+  const second = got(g.jobs.ask(withKey, { job: want(7) }));
+  assert.ok(g.job(7).neededKey, 'it still needs the key');
+  needs(second, 'EXPO_PUBLIC_SHOP_KEY');
+  assert.deepEqual(g.jobs.ask({ ...withKey, name: 'd' }), { wait: 'no job for this machine' }, 'a late answer about the key before');
+  g.jobs.ask(machine('c'));
+  g.jobs.assign('7', 'c');
+  assert.equal(got(g.jobs.ask(machine('c'), { job: want(7) })).attempt, 3);
 });
 
 test('a job that stopped for a key doesn\'t go on once its issue lost the label', () => {
   const g = setup();
   g.add(1, { labelled: true });
   g.jobs.end(claim('a', got(g.jobs.ask(machine('a')))), free, { state: 'blocked', reason: 'needs a key', needsKey: keyMark('EXPO_PUBLIC_MAPS_KEY') });
+  const { salt } = g.job(1).needsKey!;
   g.jobs.seen(g.job(1), undefined);
   assert.equal(g.job(1).state, 'stopped');
-  assert.deepEqual(g.jobs.ask(machine('b', { keysFor: { jobs: ['acme/app#1'], opened: 'monday' } })), { wait: 'no job for this machine' });
+  assert.deepEqual(g.jobs.ask(machine('b', { keysFor: { stops: [salt], opened: 'monday' } })), { wait: 'no job for this machine' });
   assert.equal(g.jobs.seen(g.job(1), ['gridbuild']), true);
   assert.equal(g.job(1).state, 'waiting');
 });

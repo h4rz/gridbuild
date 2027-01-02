@@ -3,7 +3,7 @@
 // and that machine opens the pull request.
 import { appendFileSync, existsSync } from 'node:fs';
 import { hasLogin } from '../agent/account.ts';
-import { hasMarked, jobGoesOn, keyMark, keysRepo, openedAt, withoutKeyNames } from '../app-keys.ts';
+import { hasMarked, hideAllKeys, jobGoesOn, keyMark, keysRepo, knowAllKeys, openedAt, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
 import { waitingMessage } from '../approval.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -12,7 +12,7 @@ import { freeRoom } from '../job.ts';
 import { everyProject, monthOf, monthSpend, taskSpend } from '../limits.ts';
 import type { PrHost } from '../pr/host.ts';
 import { workTask, type Progress, type RunnerDeps } from '../runner.ts';
-import { dropKeyed } from '../proof/keyed.ts';
+import { dropKeyed, refuseKeyInCommits } from '../proof/keyed.ts';
 import { hideKeys, hideKeysInState, redact } from '../redact.ts';
 import { UNKNOWN } from '../queue.ts';
 import { readState, writeState } from '../state-file.ts';
@@ -56,7 +56,8 @@ async function keysFor(d: RunnerDeps, t: Team, repo: string) {
   const opened = app && openedAt(app);
   if (!opened) return undefined;
   const { jobs } = await t.grid('status', {});
-  return { opened, jobs: jobs.filter((j) => (j.needsKey ?? j.neededKey) && j.repo.toLowerCase() === repo.toLowerCase() && hasMarked(app, (j.needsKey ?? j.neededKey)!)).map((j) => j.id) };
+  const marks = jobs.filter((j) => j.repo.toLowerCase() === repo.toLowerCase()).flatMap((j) => j.needsKey ?? j.neededKey ?? []);
+  return { opened, stops: marks.filter((m) => hasMarked(app, m)).map((m) => m.salt) };
 }
 
 /** What this machine tells the one in charge about itself. */
@@ -143,6 +144,7 @@ export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; look: A
     if (o.issue) return work;
   }
   if ('wait' in o.look && !o.issue) return o.look;
+  if (o.issue) await knowAllKeys(d.exec);
   const ask = { ...(await describeMachine(d, t, o.repo)), job: o.issue && { repo: o.repo, platforms: platformsOf(d), agent: d.config.agent.provider, issue: o.issue.ref, title: withoutKeyNames(redact(o.issue.title)) || o.issue.ref } };
   await o.start();
   const work = await t.grid('ask', ask);
@@ -176,12 +178,18 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     throw new Error(LOST);
   };
   const end = async (state: Outcome['state'], reason = '', needsKey?: Outcome['needsKey']) => {
-    await sure(async () => t.grid('end', { ...claim, spent: await spent(), outcome: { state, reason: withoutKeyNames(redact(reason)) || undefined, needsKey } }));
+    await sure(async () => {
+      const said = await hideAllKeys(d.exec) ? withoutKeyNames(redact(reason)) : UNREADABLE;
+      await t.grid('end', { ...claim, spent: await spent(), outcome: { state, reason: said || undefined, needsKey } });
+    });
   };
 
-  /** Everything about the fix that another machine needs to go on from it. */
+  /** Everything about the fix that another machine needs to go on from it. Made again for each try: a key may be saved while it waits. */
   const pack = async (): Promise<PackedFix> => {
     const p = (await readState(progressFile(d, id))) as Progress;
+    const branch = await git(d.exec, d.config.repoDir, ['rev-parse', `refs/heads/${branchFor(id)}`]);
+    if (branch !== p.fix) throw new Error(`${branchFor(id)} has a commit that isn't part of the fix Gridbuild made, so it wasn't sent.`);
+    await refuseKeyInCommits(d.exec, { worktree: d.config.repoDir, base: p.base, head: p.fix, runDir: runDir(d, id) });
     const file = join(runDir(d, id), 'fix.bundle');
     await git(d.exec, d.config.repoDir, ['bundle', 'create', file, `refs/heads/${branchFor(id)}`, `^${p.base}`], 120_000);
     const data = await readFile(file);
@@ -195,10 +203,11 @@ async function workJob(d: RunnerDeps, t: Team, work: Work, again = false): Promi
     // The machine in charge pushes the branch and opens the pull request together.
     async push() {},
     async open(req): Promise<PullRequest> {
-      const fix = await pack();
-      const pr = { title: redact(req.title), body: redact(req.body), draft: req.draft, labels: req.labels ?? [] };
-      held(await sure(async () => t.grid('ready', { ...claim, spent: await spent(), fix, pr })));
-      await d.activity.log('job.ready', { task: id, commit: fix.commit, to: t.inCharge });
+      held(await sure(async () => {
+        const fix = await pack();
+        return t.grid('ready', { ...claim, spent: await spent(), fix, pr: { title: redact(req.title), body: redact(req.body), draft: req.draft, labels: req.labels ?? [] } });
+      }));
+      await d.activity.log('job.ready', { task: id, commit: ((await readState(progressFile(d, id))) as Progress).fix, to: t.inCharge });
       for (;;) {
         const job = (await sure(() => t.grid('status', {}))).jobs.find((j) => j.id === work.job);
         if (job?.state === 'done') return { url: job.pr!, number: prNumber(job.pr!), branch: req.branch, worktree: req.worktree };

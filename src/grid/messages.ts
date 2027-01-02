@@ -77,7 +77,7 @@ const keyMark = (v: unknown) => {
 
 const keysFor = (v: unknown) => {
   const k = object(v, 'keysFor');
-  return { jobs: list(k.jobs, (j) => text(j, 'keysFor.jobs'), 'keysFor.jobs'), opened: text(k.opened, 'keysFor.opened') };
+  return { stops: list(k.stops, (j) => text(j, 'keysFor.stops'), 'keysFor.stops'), opened: text(k.opened, 'keysFor.opened') };
 };
 
 const newJob = (v: unknown): NewJob => {

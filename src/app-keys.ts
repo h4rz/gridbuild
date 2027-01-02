@@ -207,6 +207,8 @@ export async function hideAllKeys(exec: Exec, again = false): Promise<boolean> {
     return all;
   } catch { return false; }
 }
+/** Right before something leaves this machine: a job takes long, and a key may have been saved since it began. */
+export async function knowAllKeys(exec: Exec): Promise<void> { if (!await hideAllKeys(exec)) throw new ConfigError(UNREADABLE); }
 export const NOT_SHOWN = '(not shown: the saved keys can\'t be read now, and one may be in it)';
 
 /** A project's settings, for another machine. Someone may have put a key in a command there, and no one said yes to sending it. */
