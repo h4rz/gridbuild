@@ -450,9 +450,11 @@ export async function tryKeyOf(need: Need): Promise<void> {
 /** `gridbuild needs-you`: opens the page, and stays until Ctrl-C. */
 async function needsYou(repoDir: string): Promise<number> {
   const config = existsSync(join(repoDir, CONFIG_FILE)) ? await jobConfig(repoDir) : undefined;
+  // One after the other: two apps would use the same simulator, and a second key for an app is tried after the first.
+  let last = Promise.resolve();
   const page = await serveNeeds(needsActions({
     exec: run, config,
-    poke: (need) => { void tryKeyOf(need); },
+    poke: (need) => (last = last.then(() => tryKeyOf(need))),
   }));
   const link = page.link();
   out(await openLink(run, link) ? 'The page is open in your browser. Keep this running while you use it. Ctrl-C stops it.' : `Open this on this machine. It works once, for ten minutes:\n${link}\nCtrl-C stops it.`);

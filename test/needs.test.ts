@@ -96,10 +96,11 @@ async function project(ssh: (args: string[], input: string) => object = () => ({
   const mac = pretendMac();
   const exec = fakeExec((cmd, args, o) => (cmd === 'ssh' ? ssh(args, o.input ?? '') : mac.handle(cmd, args, o.input)));
   const poked: string[] = [];
-  const actions = needsActions({ exec, config, poke: (n) => poked.push(n.kind) });
+  const tries: (() => void)[] = [];
+  const actions = needsActions({ exec, config, poke: (n) => { poked.push(n.kind); return new Promise<void>((done) => { tries.push(done); }); } });
   const list = async () => (await actions.list({})) as { needs: Need[]; goesTo: Record<string, string[]>; running: number };
   const d = { queue, activity: fileActivity(stateDir), config };
-  return { stateDir, queue, exec, actions, list, poked, d, config, mac };
+  return { stateDir, queue, exec, actions, list, poked, tries, d, config, mac };
 }
 
 test('needs you: paste, save, a live check, and a clear word when the key is wrong', async () => {
@@ -309,6 +310,29 @@ test('needs you: a key saved in the terminal, with nothing running, says what to
   const r = (await t.actions.job({ id })) as { steps: { note?: string }[]; next: string; stuck: boolean };
   assert.deepEqual([r.steps[1].note, r.stuck], ['When you start its job again', true]);
   assert.match(r.next, /gridbuild watch/);
+});
+
+test('needs you: a saved key that couldn\'t be tried, because another job ran, doesn\'t wait forever', async () => {
+  const t = await project();
+  const { id } = (await t.list()).needs[0];
+  const job = async () => { const r = (await t.actions.job({ id })) as { steps: { note?: string }[]; stuck: boolean }; return [r.steps[1].note, r.stuck]; };
+  await new Promise((r) => setTimeout(r, 5));
+  await t.actions.save({ id, value: GOOD });
+  assert.deepEqual(await job(), ['Starts soon', false]);
+  t.tries[0]();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(await job(), ['When you start its job again', true]);
+});
+
+test('needs you: the commands on the page say which project\'s folder they are for', async () => {
+  const t = await project();
+  rememberProject(t.config);
+  const page = needsActions({ exec: t.exec, poke: () => {} });
+  const { needs } = (await page.list({})) as { needs: Need[] };
+  for (const [kind, act] of [['key', page.skip], ['plan', page.approve]] as const) {
+    const { next } = (await act({ id: needs.find((n) => n.kind === kind)!.id })) as { next: string };
+    assert.ok(next.endsWith(` Run it in ${t.config.repoDir}.`), next);
+  }
 });
 
 test('needs you: one alert, one reminder the next day, and never the key\'s name', async () => {

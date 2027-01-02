@@ -25,8 +25,8 @@ export interface NeedsOptions {
   exec: Exec;
   /** The project this was started for. */
   config?: Config;
-  /** A key was saved, a plan approved or a job told to go on: look for work now. */
-  poke: (need: Need) => void;
+  /** A key was saved, a plan approved or a job told to go on: look for work now. Settles once a saved key was tried, or can't be. */
+  poke: (need: Need) => Promise<void> | void;
 }
 
 const minutes = (since: string) => { const m = Math.floor((Date.now() - Date.parse(since)) / 60_000); return m < 1 ? 'just started' : `${m} min so far`; };
@@ -36,7 +36,7 @@ const text = (err: unknown) => hideKeys(plain(err instanceof Error ? err.message
 
 export function needsActions(o: NeedsOptions): Actions {
   /** Keys saved on this page, so it can show how each goes after the job has left the list. */
-  const saved = new Map<string, { need: Need; others: Map<string, Step[]> }>();
+  const saved = new Map<string, { need: Need; others: Map<string, Step[]>; trying: boolean }>();
   let signIns: { at: number; needs: Promise<Need[]> } | undefined;
 
   const all = async (): Promise<Need[]> => {
@@ -83,16 +83,18 @@ export function needsActions(o: NeedsOptions): Actions {
   };
   /** What you have to run for its job to go on. Nothing when a running Gridbuild sees to it, or it is done. */
   const startAgain = async (need: Need): Promise<string | undefined> => {
-    const { stateDir, task } = need.at!;
+    const { stateDir, task, folder } = need.at!;
     const item = (await fileQueue(stateDir).list()).find((i) => i.task.id === task);
     if (!item || item.state === 'done' || item.state === 'claimed') return undefined;
+    // The page shows every project's jobs, and these commands work on the one they are run in.
+    const there = folder ? ` Run it in ${folder}.` : '';
     const again = `gridbuild once ${item.task.source === 'github' ? item.task.ref : task}`;
-    if (item.dryRun) return `It was a dry run, so go on with \`${again} --dry-run\`.`;
+    if (item.dryRun) return `It was a dry run, so go on with \`${again} --dry-run\`.${there}`;
     // `watch` goes on with issues only.
     const issue = item.task.source === 'github';
     if (issue && watched(stateDir)) return undefined;
-    if (busy(stateDir)) return `Go on with \`${again}\`, once the Gridbuild that runs now has stopped.`;
-    return issue ? `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.` : `Go on with \`${again}\`.`;
+    if (busy(stateDir)) return `Go on with \`${again}\`, once the Gridbuild that runs now has stopped.${there}`;
+    return issue ? `Gridbuild isn't running for this app. Start it with \`gridbuild watch\`, or \`${again}\`.${there}` : `Go on with \`${again}\`.${there}`;
   };
   const soon = <T>(p: Promise<T>, otherwise: T) => Promise.race([p, new Promise<T>((done) => { setTimeout(() => done(otherwise), 1500).unref(); })]);
 
@@ -122,7 +124,8 @@ export function needsActions(o: NeedsOptions): Actions {
       if (problem) throw new Say(problem);
       try { await keepKeys(o.exec, k.repo, { [k.name]: key }); } catch (err) { throw new Say(text(err)); }
       const steps = new Map<string, Step[]>();
-      saved.set(need.id, { need, others: steps });
+      const now = { need, others: steps, trying: true };
+      saved.set(need.id, now);
       const picked = Array.isArray(machines) ? machines : [];
       for (const m of (await others(k.repo)).machines.filter((x) => picked.includes(x.name))) {
         steps.set(m.name, [{ state: 'wait', text: `Saving on ${m.name}` }]);
@@ -150,7 +153,7 @@ export function needsActions(o: NeedsOptions): Actions {
           } catch (err) { show({ state: 'no', text: done.length ? `App wasn't tried on ${m.name}` : `Not saved on ${m.name}`, note: text(err) }); }
         })();
       }
-      o.poke(need);
+      void Promise.resolve(o.poke(need)).catch(() => {}).finally(() => { now.trying = false; });
       return {};
     },
 
@@ -177,13 +180,13 @@ export function needsActions(o: NeedsOptions): Actions {
           : app.state === 'failed' && !waits ? { state: 'no', text: `App didn't open on ${self}`, note: app.why }
           : app.state === 'trying' ? { state: 'wait', text: `Opening app on ${self}`, note: minutes(app.since) }
           : app.state === 'not tried' && (app.why || !waits) ? { state: 'no', text: `App wasn't opened on ${self}`, note: app.why }
-          : { state: 'wait', text: `Opening app on ${self}`, note: watched(stateDir) ? 'After the job that runs now' : known && !busy(stateDir) ? 'Starts soon' : 'When you start its job again' },
+          : { state: 'wait', text: `Opening app on ${self}`, note: watched(stateDir) ? 'After the job that runs now' : known?.trying ? 'Starts soon' : 'When you start its job again' },
         ...[...(known?.others.values() ?? [])].flat(),
       ];
-      const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`.`;
+      const job = !item || item.state === 'done' ? `${need.job} is done.` : waits ? `${need.job} goes on after that.` : item.state === 'claimed' ? `${need.job} is running again on ${self}.` : item.state === 'queued' ? `${need.job} is next on ${self}.` : `${need.job} stopped. See \`gridbuild status\`${need.at!.folder ? ` in ${need.at!.folder}` : ''}.`;
       const next = (await startAgain(need)) ?? 'You can close this page.';
       // Nothing moves until a person does something, so the job may also go on without.
-      return { steps, job, next, stuck: waits && app.state === 'not tried' && (!!app.why || (!known && !watched(stateDir))) };
+      return { steps, job, next, stuck: waits && app.state === 'not tried' && (!!app.why || (!known?.trying && !watched(stateDir))) };
     },
 
     async skip({ id }) {

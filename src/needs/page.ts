@@ -106,7 +106,7 @@ ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}li{display:grid;grid
   const skip = (n, goesTo) => {
     show(n.job + ' will go on without it', h('p', {}, 'Gridbuild will finish the job, and the pull request will say:'),
       h('p', { class: 'box' }, h('b', {}, 'Video '), 'NOT CHECKED', h('br'), h('span', { class: 'dim' }, 'A key for this screen was missing.')),
-      h('p', { class: 'dim' }, 'A key you already saved stays on this Mac. To delete it: ', h('code', {}, 'gridbuild secret remove ' + n.key.name)),
+      h('p', { class: 'dim' }, 'A key you already saved stays on this Mac. To delete it: ', h('code', {}, 'gridbuild secret remove ' + n.key.name), ' in ' + n.key.repoDir),
       end(go('Continue without it', (e) => { e.target.disabled = true; quiet(ask('skip', { id: n.id }).then((r) => settled(n, r))); }), go('Add the key instead', () => key(n, goesTo), 'side'))).focus();
   };
   const plan = (n) => {

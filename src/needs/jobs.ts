@@ -6,7 +6,7 @@ import { isReady, jobGoesOn, jobWaits, readiness, savedAt, type Readiness } from
 import { isWaiting } from '../approval.ts';
 import type { Config } from '../config.ts';
 import type { Exec } from '../exec.ts';
-import { projectFolders } from '../limits.ts';
+import { projectFolder, projectFolders } from '../limits.ts';
 import { fileQueue, watched } from '../queue.ts';
 import { hideKeys } from '../redact.ts';
 import type { RunnerDeps } from '../runner.ts';
@@ -27,7 +27,7 @@ export interface Need {
   plan?: { lines: number; text: string };
   signIn?: { name: string; command: string };
   /** Where its task is kept. */
-  at?: { stateDir: string; task: string; since: string };
+  at?: { stateDir: string; task: string; since: string; /** The project's folder, where its commands are run. */ folder?: string };
 }
 
 /** "Job 42" for an issue, and the file's name for a task file. Never a title: it may say what the app is about. */
@@ -47,7 +47,7 @@ export async function stateFolders(own?: string): Promise<string[]> {
 export async function jobNeeds(stateDir: string): Promise<Need[]> {
   const needs: Need[] = [];
   for (const item of await fileQueue(stateDir).list()) {
-    const at = { stateDir, task: item.task.id, since: item.waitingSince ?? '' };
+    const at = { stateDir, task: item.task.id, since: item.waitingSince ?? '', folder: item.needsKey?.repoDir ?? projectFolder(stateDir) };
     const id = `${basename(stateDir)}/${item.task.id}/${at.since}`;
     const job = jobName(item);
     if (item.state === 'needs-key' && item.needsKey) {

@@ -51,9 +51,9 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; team?: Team; sle
   if (!o.once) noteWatch(d.config.stateDir);
   let poked = false;
   let wakeUp = () => {};
-  const others: Need[] = [];
+  const others: { need: Need; done: () => void }[] = [];
   // Settled on the page: look again now, not in a few minutes.
-  const needs = watchNeeds({ exec: d.exec, config: d.config, log: (type, data) => d.activity.log(type, data), poke: (need) => { if (need.at && need.at.stateDir !== d.config.stateDir) others.push(need); poked = true; wakeUp(); } });
+  const needs = watchNeeds({ exec: d.exec, config: d.config, log: (type, data) => d.activity.log(type, data), poke: (need) => new Promise<void>((done) => { if (need.at && need.at.stateDir !== d.config.stateDir) others.push({ need, done }); else done(); poked = true; wakeUp(); }) });
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((done) => {
     if (poked) return done();
     const wake = () => { clearTimeout(timer); d.signal?.removeEventListener('abort', wake); done(); };
@@ -77,7 +77,7 @@ export async function watch(d: RunnerDeps, o: { once?: boolean; team?: Team; sle
       let finished = false;
       poked = false;
       // Never during a job: both would use the same simulator.
-      for (const need of others.splice(0)) await o.elsewhere?.(need);
+      for (const { need, done } of others.splice(0)) { try { await o.elsewhere?.(need); } finally { done(); } }
       try {
         did = await watchStep(d, github, o.team);
         const id = /^(?:worked|reviewed) (\S+)$/.exec(did)?.[1];
