@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
@@ -202,9 +202,19 @@ test('exact proof: a file hidden by a .gitignore change nobody committed is neve
   assert.match((await t.item()).error ?? '', /changes a \.gitignore is left alone/);
   assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'KEY=1\n');
   assert.equal(readFileSync(join(t.wt, '.gitignore'), 'utf8'), '.env\n');
+  // The same inside a new folder.
+  rmSync(join(t.wt, '.gitignore'));
+  rmSync(join(t.wt, '.env'));
+  writeFiles(t.wt, { 'local/.gitignore': '.env\n', 'local/.env': 'KEY=2\n' });
+  assert.equal(await t.once(), undefined);
+  assert.equal(readFileSync(join(t.wt, 'local/.env'), 'utf8'), 'KEY=2\n');
+  rmSync(join(t.wt, 'local'), { recursive: true });
   // Once it is committed, the task goes on.
+  writeFiles(t.wt, { '.gitignore': '.env\n', '.env': 'KEY=1\n' });
   await gitIn(t.wt, 'add', '.gitignore');
   await gitIn(t.wt, 'commit', '-qm', 'Ignore .env');
+  // A native project that a build cut short left behind doesn't stop it.
+  writeFiles(t.wt, { 'apps/shop/android/.gitignore': 'build/\n', 'apps/shop/android/build/out.txt': 'x' });
   assert.ok(await t.once(), (await t.item()).error);
   assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'KEY=1\n');
 });
