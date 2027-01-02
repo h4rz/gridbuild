@@ -3,15 +3,20 @@
 // Mac's process list, and the AI engineer starts only when there is work and the Mac is free.
 //
 // Several Macs can watch one repo. An issue is claimed by creating its branch, gridbuild/github-<n>,
-// on GitHub: creating a branch that exists fails, so only one Mac gets each issue.
+// on GitHub: creating a branch that exists fails, so only one Mac gets each issue. Macs set up as a
+// team with `gridbuild machines` share one list of jobs instead (see grid/).
 import { join } from 'node:path';
 import { FIX_SCHEMA, fixPrompt, readRepoRules, readRepoSkills } from './agent/prompt.ts';
 import { checkApprovals } from './approval.ts';
+import { BLOCKED, connect, createLabels, FAILED, labels, watchedIssues, WORKING, type GitHub } from './backlog.ts';
 import { checkBusy } from './busy.ts';
-import { firstLine, type RunResult } from './exec.ts';
+import { firstLine } from './exec.ts';
+import { takeCharge } from './grid/charge.ts';
+import { NO_JOB } from './grid/jobs.ts';
+import type { Team } from './grid/team.ts';
+import { lookForJob, ownTasks, takeJob, type Own } from './grid/work.ts';
 import { JobCantStart, type Job } from './job.ts';
-import { mentionedIssues, resolveRepo, steeringCheck, type OpenPr } from './github.ts';
-import { monthCapMessage, taskBudget, taskSpend } from './limits.ts';
+import { everyProject, monthCapMessage, taskBudget, taskSpend } from './limits.ts';
 import { installPackages } from './packages.ts';
 import { prTitle, taskTrailer } from './pr/body.ts';
 import { videoLink } from './proof/clip.ts';
@@ -23,85 +28,61 @@ import { readState, writeState } from './state-file.ts';
 import type { QueueItem, Task } from './types.ts';
 import { baseCommit, branchFor, commitCode, createWorktree, discardChanges, git, hasChanges, head, isAt } from './worktree.ts';
 
-export const WORKING = 'gridbuild-working';
-export const FAILED = 'gridbuild-failed';
-export const BLOCKED = 'gridbuild-blocked';
-
-const LABELS: [string, string, string][] = [
-  [WORKING, '0e8a16', 'Gridbuild is working on this'],
-  [FAILED, 'b60205', 'Gridbuild tried and stopped. Remove this label to let it try again'],
-  [BLOCKED, 'fbca04', 'Gridbuild needs a person: read its note, then remove this label to let it try again'],
-];
-
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export interface GitHub {
-  repo: string;
-  gh(args: string[]): Promise<RunResult>;
-  /** Like `gh`, but throws when the command fails. */
-  must(args: string[]): Promise<string>;
-  canSteer(login: string): Promise<boolean>;
-}
-
-export async function connect(d: RunnerDeps): Promise<GitHub> {
-  const repo = await resolveRepo(d.exec, d.config.repoDir, d.config.github.repo);
-  if (!repo) throw new Error('Cannot tell which GitHub repo to watch: `origin` is not a GitHub remote. Set "github.repo" in gridbuild.json.');
-  const gh = (args: string[]) => d.exec('gh', args, { cwd: d.config.repoDir, timeoutMs: 60_000 });
-  return {
-    repo,
-    gh,
-    async must(args) {
-      const r = await gh(args);
-      if (r.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(' ')} failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr || r.stdout)}`);
-      return r.stdout;
-    },
-    canSteer: steeringCheck(d.exec, async () => repo, d.config.approval.allowedUsers),
-  };
-}
-
-/** Runs until Ctrl-C, or one step with `once`. */
-export async function watch(d: RunnerDeps, o: { once?: boolean; sleep?: (ms: number) => Promise<void> } = {}): Promise<void> {
+/** Runs until Ctrl-C, or one step with `once`. With a `team`, the jobs come from its shared list. */
+export async function watch(d: RunnerDeps, o: { once?: boolean; team?: Team; sleep?: (ms: number) => Promise<void> } = {}): Promise<void> {
   if (d.config.github.fork) throw new Error('`gridbuild watch` works issues in a repo you can push to. From a fork, run `gridbuild once <issue>` for each issue.');
   if (d.dryRun) throw new Error('`gridbuild watch` claims issues on GitHub, so it has no dry run. Try `gridbuild once <issue> --dry-run`.');
   const github = await connect(d);
-  for (const [name, color, description] of LABELS) {
-    await github.must(['label', 'create', name, '--repo', github.repo, '--color', color, '--description', description, '--force']);
-  }
-  const { label, minutes } = d.config.watch;
+  await createLabels(github);
+  const { label } = d.config.watch;
+  // In a team a look costs GitHub next to nothing: the machine in charge keeps the list.
+  const minutes = o.team ? 1 : d.config.watch.minutes;
   await d.activity.log('watch.started', { repo: github.repo, label, minutes });
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((done) => {
     const wake = () => { clearTimeout(timer); d.signal?.removeEventListener('abort', wake); done(); };
     const timer = setTimeout(wake, ms);
     d.signal?.addEventListener('abort', wake, { once: true });
   }));
-  let last = '';
-  while (!d.signal?.aborted) {
-    let did: string;
-    let finished = false;
-    try {
-      did = await watchStep(d, github);
-      const id = /^(?:worked|reviewed) (\S+)$/.exec(did)?.[1];
-      finished = !!id && (await d.queue.list()).some((i) => i.task.id === id && i.state === 'done');
-    } catch (err) {
-      did = `error: ${message(err)}`;
+  const charge = o.team?.jobs && takeCharge(d, { ...o.team, jobs: o.team.jobs }, github);
+  await charge?.ready;
+  try {
+    await look();
+  } finally {
+    await charge?.stop();
+  }
+
+  async function look(): Promise<void> {
+    let last = '';
+    while (!d.signal?.aborted) {
+      let did: string;
+      let finished = false;
+      try {
+        did = await watchStep(d, github, o.team);
+        const id = /^(?:worked|reviewed) (\S+)$/.exec(did)?.[1];
+        finished = !!id && (await d.queue.list()).some((i) => i.task.id === id && i.state === 'done');
+      } catch (err) {
+        did = `error: ${message(err)}`;
+      }
+      // Waiting is logged once, not every few minutes.
+      if (did !== last) await d.activity.log('watch.step', { did });
+      last = did;
+      if (o.once || d.signal?.aborted) return;
+      // More may be waiting, so look again now. Only after finished work: a done task isn't picked up
+      // again and a review is handled once. Anything that failed waits, so it can't spend in a tight loop.
+      if (finished) continue;
+      await sleep(minutes * 60_000);
     }
-    // Waiting is logged once, not every few minutes.
-    if (did !== last) await d.activity.log('watch.step', { did });
-    last = did;
-    if (o.once || d.signal?.aborted) return;
-    // More may be waiting, so look again now. Only after finished work: a done task isn't picked up
-    // again and a review is handled once. Anything that failed waits, so it can't spend in a tight loop.
-    if (finished) continue;
-    await sleep(minutes * 60_000);
   }
 }
 
 /** One look for work, and that work done. Returns what it did, such as "idle" or "worked github-5". */
-export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> {
+export async function watchStep(d: RunnerDeps, github: GitHub, team?: Team): Promise<string> {
   let job: Job | undefined;
   try {
     // Taken only once there is work, so looking never keeps another project's job from starting.
-    return await step(d, github, async () => { job ??= await d.startJob?.(); });
+    return await step(d, github, async () => { job ??= await d.startJob?.(); }, team);
   } catch (err) {
     if (err instanceof JobCantStart) return `waiting: ${err.message}`;
     throw err;
@@ -111,16 +92,19 @@ export async function watchStep(d: RunnerDeps, github: GitHub): Promise<string> 
 }
 
 /** `start` takes the machine. It comes before anything is claimed or changed. */
-async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>): Promise<string> {
+async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>, team?: Team): Promise<string> {
+  const look = team && await lookForJob(d, team, github.repo);
   await checkApprovals(d);
-  const capped = monthCapMessage(d.config, await d.activity.read());
+  const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) return `waiting: ${capped}`;
   const busy = await checkBusy(d.exec, d.config.watch.busy);
   if (busy) return `waiting: ${busy}`;
 
   // This Mac's own unfinished tasks first: one stopped by Ctrl-C or a crash, or a plan just approved.
-  const items = await d.queue.list();
-  const unfinished = items.find((i) => i.task.source === 'github' && (i.state === 'queued' || i.state === 'claimed'));
+  // In a team the shared list decides about them, except what was started before there was a team.
+  const own: Own[] = team ? await ownTasks(d, team, github.repo) : (await d.queue.list()).map((item) => ({ item }));
+  const items = own.map((o) => o.item);
+  const unfinished = own.filter((o) => !o.job).map((o) => o.item).find((i) => i.task.source === 'github' && (i.state === 'queued' || i.state === 'claimed'));
   if (unfinished) {
     await start();
     return `worked ${await work(d, github, unfinished.task)}`;
@@ -132,51 +116,26 @@ async function step(d: RunnerDeps, github: GitHub, start: () => Promise<void>): 
     return `reviewed ${await rework(d, github, review)}`;
   }
 
+  if (team && look) {
+    const did = await takeJob(d, team, { repo: github.repo, look, own, start });
+    return 'task' in did ? `worked ${did.task}` : did.wait === NO_JOB ? 'idle' : `waiting: ${did.wait}`;
+  }
+
   const prCap = await openPrCap(d);
   if (prCap) return `waiting: ${prCap}`;
   const task = await claimNext(d, github, items, start);
   return task ? `worked ${await work(d, github, task)}` : 'idle';
 }
 
-/**
- * The tasks that already have an open pull request, from one list. Only for skipping issues cheaply: it holds
- * the newest 1000 pull requests, and none when GitHub can't list them, so an issue missing here still needs its own check.
- */
-async function tasksWithPrs(github: GitHub): Promise<Set<string>> {
-  const r = await github.gh(['pr', 'list', '--repo', github.repo, '--state', 'open', '--json', 'url,title,body,headRefName,isCrossRepository', '--limit', '1000']);
-  let prs: OpenPr[] = [];
-  try {
-    if (r.code === 0) prs = JSON.parse(r.stdout) as OpenPr[];
-  } catch {
-    // Cut short: too long for one command's output.
-  }
-  const found = new Set<string>();
-  for (const pr of prs) {
-    for (const ref of mentionedIssues(pr)) found.add(`github-${ref}`);
-    // Gridbuild's own, from any machine. A fork's branch of the same name claims nothing.
-    if (pr.isCrossRepository === false && pr.headRefName?.startsWith(branchFor(''))) found.add(pr.headRefName.slice(branchFor('').length));
-  }
-  return found;
-}
-
 /** Claims the oldest open issue with the watch label that no one is working on. */
 async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[], start: () => Promise<void>): Promise<Task | undefined> {
-  const issues = JSON.parse(await github.must(['issue', 'list', '--repo', github.repo, '--label', d.config.watch.label, '--state', 'open', '--json', 'number,title,labels,createdAt', '--limit', '1000'])) as
-    { number: number; title: string; labels?: { name: string }[]; createdAt: string }[];
-  issues.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const source = d.sources.find((s) => s.name === 'github');
-  let withPrs: Set<string> | undefined;
+  const { issues, free } = await watchedIssues(d, github);
   let base: string | undefined;
   for (const issue of issues) {
-    // Labelled by Gridbuild: worked on somewhere, or waiting for a person to remove the label.
-    if (issue.labels?.some((l) => [WORKING, FAILED, BLOCKED].includes(l.name))) continue;
-    const task: Task = { id: `github-${issue.number}`, source: 'github', ref: String(issue.number), title: issue.title, body: '' };
-    const known = items.find((i) => i.task.id === task.id);
+    const known = items.find((i) => i.task.id === `github-${issue.number}`);
     if (known?.state === 'done' || known?.state === 'plan-proposed') continue;
-    withPrs ??= await tasksWithPrs(github);
-    if (withPrs.has(task.id)) continue;
-    // About to claim it, so ask about this one issue: the list may be incomplete or minutes old.
-    if ((await source?.openPullRequests?.(task))?.length) continue;
+    const task = await free(issue);
+    if (!task) continue;
     base ??= await baseCommit(d.exec, d.config.repoDir, d.config.baseBranch, true);
     await start();
     const claim = await github.gh(['api', '-X', 'POST', `repos/${github.repo}/git/refs`, '-f', `ref=refs/heads/${branchFor(task.id)}`, '-f', `sha=${base}`]);
@@ -190,13 +149,6 @@ async function claimNext(d: RunnerDeps, github: GitHub, items: QueueItem[], star
     return task;
   }
   return undefined;
-}
-
-async function labels(github: GitHub, task: Task, add: string[], remove: string[]): Promise<void> {
-  const args = ['issue', 'edit', task.ref, '--repo', github.repo];
-  for (const l of add) args.push('--add-label', l);
-  for (const l of remove) args.push('--remove-label', l);
-  await github.gh(args);
 }
 
 /** Works one claimed issue with `once`, then labels it by how that went. */

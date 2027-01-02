@@ -14,6 +14,10 @@ export interface RunOptions {
   stopSignal?: NodeJS.Signals;
   /** Runs even while Gridbuild is stopping: only for what puts things back, such as `atStop` and shutting down devices. */
   whileStopping?: boolean;
+  /** Stops this command when aborted, as its timeout would, or keeps it from starting. */
+  signal?: AbortSignal;
+  /** Gets the process group the command runs in, before it can do much: to find it again if this process is killed. */
+  onStart?: (group: number) => void;
   /** Never starts while Gridbuild is stopping, but once it runs, `shutdown` lets it finish: for what would be left half done, such as booting a simulator. */
   letFinish?: boolean;
 }
@@ -94,8 +98,8 @@ function collect() {
 }
 
 function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number | undefined) {
-  if (closing && !opts.whileStopping) {
-    const result = { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false };
+  if ((closing || opts.signal?.aborted) && !opts.whileStopping) {
+    const result = { code: 130, stdout: '', stderr: closing ? 'Gridbuild is stopping' : 'This job was stopped', timedOut: false };
     return { child: undefined, done: Promise.resolve(result), output: () => '' };
   }
   const stdout = collect();
@@ -114,6 +118,7 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     const result = { code: 1, stdout: '', stderr: `${cmd}: ${(err as Error).message}`, timedOut: false };
     return { child: undefined, done: Promise.resolve(result), output: () => result.stderr };
   }
+  if (child.pid) opts.onStart?.(child.pid);
   const stopSignal = opts.stopSignal ?? 'SIGTERM';
   if (!opts.whileStopping && !opts.letFinish) live.set(child, stopSignal);
   const done = new Promise<RunResult>((resolve) => {
@@ -123,8 +128,14 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', end);
       live.delete(child);
       resolve({ code, stdout: stdout.text(), stderr: stderr.text(), timedOut });
+    };
+    const end = () => {
+      killGroup(child, stopSignal);
+      setTimeout(() => killGroup(child, 'SIGKILL'), 3000).unref();
+      setTimeout(() => finish(124), 6000).unref();
     };
     // Decoded as a stream, so a character split between two chunks stays whole.
     child.stdout?.setEncoding('utf8').on('data', stdout.add);
@@ -136,14 +147,8 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     child.on('close', (code) => finish(code ?? 1));
     // If an orphaned grandchild keeps the pipes open, 'close' never fires; don't wait for it.
     child.on('exit', (code) => { setTimeout(() => finish(code ?? 1), 1000).unref(); });
-    if (timeoutMs) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        killGroup(child, stopSignal);
-        setTimeout(() => killGroup(child, 'SIGKILL'), 3000).unref();
-        setTimeout(() => finish(124), 6000).unref();
-      }, timeoutMs);
-    }
+    if (timeoutMs) timer = setTimeout(() => { timedOut = true; end(); }, timeoutMs);
+    if (!opts.whileStopping) opts.signal?.addEventListener('abort', end, { once: true });
   });
   child.stdin?.on('error', () => {});
   child.stdin?.end(opts.input ?? '');

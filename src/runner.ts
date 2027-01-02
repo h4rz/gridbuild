@@ -10,7 +10,7 @@ import { checkApprovals, waitingMessage } from './approval.ts';
 import type { Config } from './config.ts';
 import { atStop, firstLine, type Exec } from './exec.ts';
 import type { Job } from './job.ts';
-import { monthCapMessage, SpendingCapHit, taskBudget, taskSpend, type TaskBudget } from './limits.ts';
+import { addSpend, everyProject, monthCapMessage, NO_SPEND, SpendingCapHit, taskBudget, taskSpend, type Spend, type TaskBudget } from './limits.ts';
 import { DEFAULT_PR_TEMPLATE, fillPrBody, prBody, prFacts, prTitle, taskTrailer, type BodyInput } from './pr/body.ts';
 import type { PrHost } from './pr/host.ts';
 import { AI_LABEL, openPrCap, TaskTimeLimit, taskClock } from './public-repo.ts';
@@ -42,6 +42,10 @@ export interface RunnerDeps {
   dryRun: boolean;
   /** Takes this machine for one job. Throws JobCantStart when it is taken or has no room. `once` and `check` run inside one; `watch` takes one for each piece of work. */
   startJob?: () => Promise<Job>;
+  /** What other machines have spent on the task. */
+  spentElsewhere?: Spend;
+  /** Called each time a fix is committed and saved in the task's progress. */
+  fixCommitted?: () => Promise<void>;
   /** Aborted on Ctrl-C. Work stops without failing the task, and resumes on the next start. */
   signal?: AbortSignal;
 }
@@ -361,7 +365,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
   const progressFile = join(runDir, 'progress.json');
   await mkdir(runDir, { recursive: true });
   // Every AI engineer run in this task counts against `limits.perTaskUsd`.
-  const budget: TaskBudget = taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: taskSpend(await activity.read(), task.id) });
+  const budget: TaskBudget = taskBudget({ config, agent: d.agent, activity, taskId: task.id, spent: addSpend(taskSpend(await activity.read(), task.id), d.spentElsewhere ?? NO_SPEND) });
   d = { ...d, agent: budget.agent };
   // On a public repo, one run of a task has a time limit too, checked between steps.
   const clock = taskClock(config);
@@ -528,6 +532,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       await persist();
       await save('fixed');
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix });
+      await d.fixCommitted?.();
     } else {
       if (p.fix && (await exec('git', ['merge-base', '--is-ancestor', p.fix, 'HEAD'], { cwd: wt.path, timeoutMs: 30_000 })).code !== 0) {
         throw new Error(`The fix commit ${p.fix.slice(0, 12)} is no longer on ${wt.branch}. To start this task over, delete ${progressFile}.`);
@@ -614,6 +619,7 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
       newFix(p, await head(exec, wt.path), asFixSummary(result.data, result.text));
       await persist();
       await activity.log('fix.committed', { task: task.id, branch: wt.branch, commit: p.fix, retry: p.retries });
+      await d.fixCommitted?.();
       await test();
       await filmAfter();
     }
@@ -747,7 +753,7 @@ export async function runOnce(d: RunnerDeps, ref: string): Promise<PullRequest |
   if (existing?.state === 'plan-proposed') throw new Error(waitingMessage(existing));
   if (!existing) await refuseDuplicate(d, task);
   if (await d.queue.add(task)) await d.activity.log('task.queued', { task: task.id, source: task.source, title: task.title });
-  const capped = monthCapMessage(d.config, await d.activity.read());
+  const capped = monthCapMessage(d.config, await everyProject(d.config, await d.activity.read()));
   if (capped) throw new Error(capped);
   const prCap = await openPrCap(d);
   if (prCap) throw new Error(prCap);

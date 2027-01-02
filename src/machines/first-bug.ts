@@ -2,7 +2,7 @@
 // fix now and whether to keep watching. It only reads from GitHub, and starts nothing without a clear yes.
 import type { Exec } from '../exec.ts';
 import { steeringCheck } from '../github.ts';
-import { BLOCKED, FAILED, WORKING } from '../watch.ts';
+import { BLOCKED, FAILED, WORKING } from '../backlog.ts';
 import { bold, yellow, type Screen } from './screen.ts';
 import { plain } from './ssh.ts';
 

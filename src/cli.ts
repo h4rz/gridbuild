@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `gridbuild` command: init, doctor, once <task>, check <change>, watch, approve <task>, status.
+// The `gridbuild` command: init, doctor, once <task>, check <change>, watch, approve <task>, status, and assign, unassign and stop for a team.
 import { existsSync, readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,16 +20,20 @@ import { doctor, doctorJson, formatDoctor } from './doctor.ts';
 import { run, runInTerminal, shutdown, startNothingNew } from './exec.ts';
 import { devicesInUse, JobCantStart, shutDown, startJob } from './job.ts';
 import { adoptProjectLessons, fileLessons } from './lessons.ts';
-import { monthLine } from './limits.ts';
+import { formatTeam } from './grid/show.ts';
+import { answer } from './grid/messages.ts';
+import { onceInTeam } from './grid/once.ts';
+import { findTeam, openJobs, type Team } from './grid/team.ts';
+import { everyProject, monthLine, rememberProject } from './limits.ts';
 import { dryRunHost } from './pr/dryrun.ts';
 import { githubHost } from './pr/host.ts';
 import { redact } from './redact.ts';
 import { openPrLine, withPublicRepoDefaults } from './public-repo.ts';
 import { fileQueue, LockError, lockStateDir } from './queue.ts';
 import { checkRepo, githubSource, resolveRepo } from './github.ts';
-import { runOnce, type RunnerDeps } from './runner.ts';
+import { resolveTask, runOnce, type RunnerDeps } from './runner.ts';
 import { watch } from './watch.ts';
-import { readFleet, withFleetModels } from './fleet.ts';
+import { readFleet, withFleetSettings } from './fleet.ts';
 import { answerHelper, answerHere, thisMachine } from './machines/here.ts';
 import { firstBug } from './machines/first-bug.ts';
 import { quietScreen, terminalScreen } from './machines/screen.ts';
@@ -62,9 +66,14 @@ Commands:
                  (--json: for programs)
   watch          Keep working the repo's issues labelled "gridbuild", oldest first, while
                  this machine is free, and update its pull requests when a review asks
-                 for changes. Several machines can watch one repo (--once: look one time and stop)
+                 for changes. In a team, run it on each machine: they share one list of jobs,
+                 and if one stops, another takes over its job (--once: look one time and stop)
+  assign <n> <machine>  Give an issue's job to one machine in your team, taking it from another
+  unassign <n>   Put it back in the list, for any free machine
+  stop <n>       Stop it. Nobody picks it up again until you assign or unassign it
   approve <id>   Let a bigger task's plan go ahead
-  status         Show tasks, pull requests, AI spend and recent activity
+  status         Show your machines and their jobs, tasks, pull requests, AI spend
+                 and recent activity
 
 Options:
   --repo <dir>   The app's repo (default: the current folder)
@@ -164,6 +173,7 @@ async function work<T>(config: Config, dryRun: boolean, command: string, fn: (de
   const lock = lockStateDir(config.stateDir);
   try {
     if (!dryRun && !config.publicRepo) config = await withPublicRepoDefaults(config, run, await resolveRepo(run, config.repoDir, config.github.repo));
+    rememberProject(config);
     const deps = buildDeps(config, dryRun);
     deps.startJob = () => startJob({ job: `\`gridbuild ${command}\` in ${config.repoDir}`, config, devices: deps.devices, signal: stop.signal });
     try {
@@ -275,23 +285,39 @@ Nothing was changed.`);
       out(await answerHere(here, args[0] ?? '', input));
       return 0;
     }
-    case 'answer':
-      out(await answerHelper(args[0] ?? ''));
+    case 'answer': {
+      const name = args[0] ?? '';
+      const hello = await answerHelper(name);
+      let input = '';
+      for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
+      // Waits until all of it is out: a fix is megabytes long, and the process ends right after.
+      const reply = input.trim() ? answer(openJobs(), name, input) : `${hello}\n`;
+      await new Promise<void>((done) => { process.stdout.write(reply, () => done()); });
       return 0;
+    }
     default:
       err(`Unknown machines command "${action}". Use \`gridbuild machines\`, \`gridbuild machines add\` or \`gridbuild machines remove <name>\`.`);
       return 2;
   }
 }
 
-/** The repo's settings for `once`, `check` and `watch`, with the model picked for all machines when it names none. */
-const jobConfig = async (repoDir: string) => withFleetModels(await loadConfig(repoDir), await readFleet());
+/** The repo's settings for `once`, `check` and `watch`, with the model and limits set for all machines where it names none. */
+const jobConfig = async (repoDir: string) => withFleetSettings(await loadConfig(repoDir), await readFleet());
+
+/** The team, when this repo's jobs go through its shared list. */
+const teamFor = async (d: RunnerDeps): Promise<Team | undefined> => {
+  const repo = d.dryRun || d.config.github.fork ? undefined : await resolveRepo(run, d.config.repoDir, d.config.github.repo);
+  return repo ? findTeam(run, await readFleet(), repo) : undefined;
+};
 
 /** `gridbuild once <task>`. */
 async function fixOne(repoDir: string, dryRun: boolean, task: string, usage: Usage): Promise<number> {
   return await work(await jobConfig(repoDir), dryRun, `once ${task}`, async (deps) => {
     usage.provider = deps.config.agent.provider;
-    const pr = await runOnce(deps, task);
+    const team = await teamFor(deps);
+    const found = team && await resolveTask(deps, task);
+    // A task file is only on this machine, so it stays here.
+    const pr = team && found?.source === 'github' ? await onceInTeam(deps, team, found) : await runOnce(deps, task);
     usage.pr = !!pr;
     if (stop.signal.aborted) return 130;
     if (!pr) {
@@ -308,9 +334,36 @@ async function keepWatching(repoDir: string, dryRun: boolean, usage: Usage, once
   return await work(await jobConfig(repoDir), dryRun, 'watch', async (deps) => {
     usage.provider = deps.config.agent.provider;
     out(`Watching for issues labelled "${deps.config.watch.label}". Ctrl-C stops; the task in progress resumes on the next start.`);
-    await watch(deps, { once });
+    const team = await teamFor(deps);
+    if (team) out(`Sharing the jobs with your team: ${team.jobs ? 'this machine keeps the list' : `${team.inCharge} keeps the list`}.`);
+    await watch(deps, { once, team });
     return stop.signal.aborted ? 130 : 0;
   });
+}
+
+/** `gridbuild assign`, `unassign` and `stop`. */
+async function moveJob(repoDir: string, command: 'assign' | 'unassign' | 'stop', [ref, to, ...more]: string[]): Promise<number> {
+  if (!ref || more.length || (command === 'assign') !== !!to) {
+    err(`Which ${command === 'assign' ? 'job, and which machine' : 'job'}? For example: gridbuild ${command} 42${command === 'assign' ? ' studio' : ''}`);
+    return 2;
+  }
+  const fleet = await readFleet();
+  const team = findTeam(run, fleet);
+  if (!team) {
+    err(`\`gridbuild ${command}\` is for a team of machines. Run \`gridbuild machines add\` to set one up.`);
+    return 1;
+  }
+  const here = await resolveRepo(run, repoDir, existsSync(join(repoDir, CONFIG_FILE)) ? (await loadConfig(repoDir)).github.repo : undefined);
+  const mine = fleet.repos.some((r) => r.toLowerCase() === here?.toLowerCase());
+  const job = /^#?\d+$/.test(ref) && mine ? `${here}#${ref.replace('#', '')}` : ref;
+  if (command === 'assign') {
+    const j = await team.grid('assign', { job, to });
+    out(j.state === 'working' ? `${j.only} is working on ${j.id} already.` : `${j.id} goes to ${j.only} when it is free next. Until then it waits.`);
+  } else {
+    const j = await team.grid(command, { job });
+    out(command === 'stop' ? `Stopped ${j.id}. Nobody picks it up until you assign or unassign it. A machine working on it stops within about a minute.` : `${j.id} is back in the list for any free machine.`);
+  }
+  return 0;
 }
 
 /** `gridbuild approve <task id>`: applied now, or by the next `gridbuild once` if one is running. */
@@ -371,6 +424,17 @@ export function spendByModel(runs: ActivityEvent[]): string[] {
 async function status(config: Config): Promise<number> {
   const items = await fileQueue(config.stateDir).list();
   const events = await fileActivity(config.stateDir).read();
+  const fleet = await readFleet();
+  const repo = await resolveRepo(run, config.repoDir, config.github.repo);
+  const team = repo ? findTeam(run, fleet, repo) : undefined;
+  if (team) {
+    try {
+      out(formatTeam(await team.grid('status', {}), { machines: fleet.machines.map((m) => m.name), inCharge: team.inCharge }));
+    } catch (e) {
+      out(`Couldn't read the job list on ${team.inCharge}: ${(e as Error).message}`);
+    }
+    out('\nOn this machine:');
+  }
   const count = (state: string) => items.filter((i) => i.state === state).length;
   out(`Tasks (${join(config.stateDir, 'queue.json')}): ${count('queued')} queued, ${count('claimed')} working, ${count('done')} done, ${count('failed')} failed, ${count('needs-attention')} need attention, ${count('not-reproduced')} not reproduced, ${count('plan-proposed')} waiting for approval`);
   const waiting = items.filter(isWaiting);
@@ -387,7 +451,7 @@ async function status(config: Config): Promise<number> {
   const spend = runs.reduce((sum, e) => sum + (typeof e.costUsd === 'number' ? e.costUsd : 0), 0);
   out(`\nAI spend: $${spend.toFixed(2)} over ${runs.length} AI engineer runs`);
   for (const line of spendByModel(runs)) out(`  ${line}`);
-  out(monthLine(config, events));
+  out(monthLine(config, await everyProject(config, events)));
   const cap = await openPrLine(config, githubHost({ repoDir: config.repoDir, baseBranch: config.baseBranch, stateDir: config.stateDir, repo: config.github.repo }));
   if (cap) out(cap);
   out(`\nRecent activity (${join(config.stateDir, 'activity.jsonl')}):`);
@@ -402,7 +466,7 @@ const CHECK_OPTIONS = {
   'allow-fork': { type: 'boolean' },
 } as const;
 
-const COMMANDS = ['init', 'machines', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'help'];
+const COMMANDS = ['init', 'machines', 'doctor', 'once', 'check', 'watch', 'approve', 'status', 'assign', 'unassign', 'stop', 'help'];
 
 /** What this run reports to anonymous usage counts; `main` fills it in. */
 export type Usage = Partial<UsageEvent> & { off?: boolean };
@@ -465,7 +529,11 @@ export async function main(argv: string[], usage: Usage = {}): Promise<number> {
         return results.some((r) => r.status === 'problem') ? 1 : 0;
       }
       case 'status':
-        return await status(await loadConfig(repoDir));
+        return await status(await jobConfig(repoDir));
+      case 'assign':
+      case 'unassign':
+      case 'stop':
+        return await moveJob(repoDir, command, rest);
       case 'approve':
         if (!rest[0]) {
           err('Which task? For example: gridbuild approve github-42');

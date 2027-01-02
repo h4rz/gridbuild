@@ -83,6 +83,12 @@ export async function writeFleet(fleet: Fleet, file = fleetFile()): Promise<void
   await writeState(file, parseFleet(fleet, file));
 }
 
+/** The limits and models set for all machines, where the repo's gridbuild.json sets none. */
+export function withFleetSettings(config: Config, fleet: Fleet): Config {
+  const { perTaskUsd = fleet.limits.perTaskUsd, perMonthUsd = fleet.limits.perMonthUsd } = config.limits;
+  return withFleetModels({ ...config, limits: { perTaskUsd, perMonthUsd } }, fleet);
+}
+
 /** The models picked for all machines, for a repo whose gridbuild.json names none and uses the same coding agent. */
 export function withFleetModels(config: Config, fleet: Fleet): Config {
   const { agent } = config;
