@@ -61,7 +61,7 @@ async function setup(o: { build?: string; android?: string; fix?: Record<string,
 /** Real git until Ctrl-C, then nothing starts any more, like `shutdown` in exec.ts. */
 function untilStopped(stop: AbortController): RunnerDeps['exec'] {
   const exec = gitAndFakes();
-  return async (cmd, args, opts) => (stop.signal.aborted ? { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false } : exec(cmd, args, opts));
+  return async (cmd, args, opts) => (stop.signal.aborted && !opts?.whileStopping ? { code: 130, stdout: '', stderr: 'Gridbuild is stopping', timedOut: false } : exec(cmd, args, opts));
 }
 
 test('in place: before is filmed in the task\'s worktree, and the after build reuses it', async () => {
@@ -263,15 +263,15 @@ test('in place: a problem that could not be reproduced leaves no build on disk',
   assert.ok(existsSync(t.wt) && !existsSync(join(t.wt, 'out')));
 });
 
-for (const env of [false, true]) test(`in place: Ctrl-C while filming, then a resume, starts from a clean checkout and keeps a copy of any changes${env ? ', and an added .env' : ''}`, async () => {
+for (const env of [false, true]) test(`in place: Ctrl-C while filming, then a resume, starts from a clean checkout${env ? ', and an added .env' : ''}`, async () => {
   const stop = new AbortController();
   const t = await setup({
     build: 'echo changed > app.json',
-    drive: (job) => { if (!stop.signal.aborted) { stop.abort(); writeFiles(job.cwd, { 'out/half': '', 'notes.txt': 'mine\n' }); } return undefined; },
+    drive: (job) => { if (!stop.signal.aborted) { stop.abort(); writeFiles(job.cwd, { 'out/half': '', 'notes.txt': 'from the build\n' }); } return undefined; },
   });
   assert.equal(await t.once({ exec: untilStopped(stop), signal: stop.signal }), undefined);
   assert.equal((await t.item()).state, 'claimed');
-  assert.ok(existsSync(join(t.wt, 'out/half')), 'left as it was when it stopped');
+  assert.equal(await gitIn(t.wt, 'status', '--porcelain', '--ignored'), '', 'what the cut-short build made is gone');
   await t.deps.queue.release(task.id);
   if (env) writeFiles(t.wt, { '.env': 'SECRET=hunter2\n' });
 
@@ -280,13 +280,23 @@ for (const env of [false, true]) test(`in place: Ctrl-C while filming, then a re
   if (env) assert.equal(readFileSync(join(t.wt, '.env'), 'utf8'), 'SECRET=hunter2\n', 'a file git ignores is still there');
   assert.ok(!existsSync(join(t.wt, 'out/half')));
   assert.deepEqual(await t.fixFiles(), ['app.js']);
-  const run = join(t.state, 'runs', task.id);
-  const copy = readFileSync(join(run, readdirSync(run).find((f) => f.startsWith('interrupted-'))!), 'utf8');
-  assert.match(copy, /\+mine/);
-  assert.match(copy, /\+changed/);
   for (const file of readdirSync(t.state, { recursive: true, withFileTypes: true })) {
     if (file.isFile() && file.name !== '.env') assert.ok(!readFileSync(join(file.parentPath, file.name), 'utf8').includes('hunter2'), file.name);
   }
+});
+
+test('in place: after Gridbuild was killed while filming, the resume deletes nothing and builds elsewhere', async () => {
+  const t = await setup();
+  const stop = new AbortController();
+  // Killed: no step gets to tidy up.
+  const dead: RunnerDeps['exec'] = async (cmd, args, opts) => (stop.signal.aborted ? { code: 130, stdout: '', stderr: '', timedOut: false } : t.deps.exec(cmd, args, opts));
+  const [ios, android] = t.deps.devices;
+  await t.once({ exec: dead, signal: stop.signal, devices: [{ ...ios, async record(id, file) { stop.abort(); return ios.record(id, file); } }, android] });
+  await t.deps.queue.release(task.id);
+  writeFiles(t.wt, { 'out/mine/key': 'KEY=1\n' });
+  assert.ok(await t.once(), (await t.item()).error);
+  assert.equal(readFileSync(join(t.wt, 'out/mine/key'), 'utf8'), 'KEY=1\n');
+  assert.deepEqual(t.builds().map((b) => `${b.cwd.split('/').at(-2)} ${b.app}:${b.reused}`), ['worktrees Helo:', 'before Helo:', 'after Hello:']);
 });
 
 test('in place: a worktree someone worked in is never touched', async () => {

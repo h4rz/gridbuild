@@ -94,8 +94,16 @@ export async function dropBuild(exec: Exec, dir: string): Promise<void> {
   for (const entry of status.split('\0')) {
     if (entry.startsWith('!! ') && entry.endsWith('/')) await rm(join(dir, entry.slice(3)), { recursive: true, force: true });
   }
+  await dropChanges(exec, dir);
+}
+
+/**
+ * `discardChanges` for a checkout that had no changes before the work that just ended there. Goes on until nothing is left:
+ * a generated folder can hide files with its own .gitignore, or hold a downloaded git repo.
+ */
+export async function dropChanges(exec: Exec, dir: string): Promise<void> {
   await discardChanges(exec, dir);
-  await discardChanges(exec, dir);
+  for (let i = 0; i < 5 && (await hasChanges(exec, dir)); i++) await git(exec, dir, ['clean', '-ffdq']);
 }
 
 export async function hasChanges(exec: Exec, dir: string): Promise<boolean> {
