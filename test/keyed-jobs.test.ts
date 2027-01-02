@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
-import { fenceProblems, keyedDir } from '../src/agent/fence.ts';
+import { fenced, fenceProblems, keyedDir } from '../src/agent/fence.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA } from '../src/agent/prompt.ts';
 import { dropAllKeys, dropKeys, isReady, jobKeys, keepKeys, mayUseKeys, readiness, savedKeys, waitsForKey } from '../src/app-keys.ts';
 import { parseConfig } from '../src/config.ts';
@@ -340,6 +340,38 @@ test('keys: a video of a key that didn\'t work is never kept', async () => {
   } };
   await assert.rejects(film([]), NeedsKey);
   assert.deepEqual(videos(), []);
+
+  // Cleaning up fails.
+  t.deps.devices[0] = ios;
+  const { exec } = t.deps;
+  t.deps.exec = async (cmd, args, o) => (args.includes('clean') ? { code: 128, stdout: '', stderr: 'index.lock exists', timedOut: false } : exec(cmd, args, o));
+  await assert.rejects(film([]), NeedsKey);
+  assert.deepEqual(videos(), []);
+  t.deps.exec = exec;
+
+  // A build without the key, where the app may still show one from before.
+  keys.values = {};
+  assert.deepEqual([(await film([KEY])).videos, videos()], [[], []]);
+});
+
+test('keys: a fix with a key in it is remembered, also when a limit stops the job right after', async () => {
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': `const k = '${GOOD}';` }); });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  t.deps.config.limits = { perTaskUsd: 0.015 };
+  assert.equal(await runOnce(t.deps, '42'), undefined);
+  assert.equal(JSON.parse(readFileSync(join(t.state, 'runs/github-42/commits-with-keys.json'), 'utf8')).length, 1);
+
+  await t.deps.queue.fail('github-42', `a hook said ${GOOD}`);
+  assert.match(readFileSync(join(t.state, 'queue.json'), 'utf8'), /a hook said \[redacted\]/);
+});
+
+test('keys: the AI engineer stays closed off for as long as a build with keys is there', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const calls = gitAndFakes(() => ({}));
+  const starts = async () => { await fenced(calls)('claude', [], { timeoutMs: 1000 }); return calls.calls.at(-1)!.cmd; };
+  assert.equal(await starts(), 'claude');
+  mkdirSync(join(keyedDir(), 'shop', 'github-42'), { recursive: true });
+  assert.equal(await starts(), '/usr/bin/sandbox-exec');
 });
 
 test('keys: a build that says a key it got is wrong asks for it again', async () => {

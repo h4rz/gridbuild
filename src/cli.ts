@@ -132,8 +132,8 @@ Answers for init, so it doesn't have to ask (a coding agent can pass yours on):
                            and the trial build included
 `;
 
-const out = (text: string) => process.stdout.write(text + '\n');
-const err = (text: string) => process.stderr.write(text + '\n');
+const out = (text: string) => process.stdout.write(hideKeys(text) + '\n');
+const err = (text: string) => process.stderr.write(hideKeys(text) + '\n');
 
 /** Aborted on Ctrl-C. */
 const stop = new AbortController();

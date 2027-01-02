@@ -2,7 +2,7 @@
 // keys or the builds made with them. Claude Code's own sandbox covers only its shell commands, not its file tools,
 // and neither its nor Codex's lets a command drive a simulator. So Gridbuild puts the same macOS sandbox around the
 // whole coding agent. Everything else stays as it was: this stops a peek, and is no wall against hostile code.
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { gridbuildHome, type Config } from '../config.ts';
@@ -51,11 +51,14 @@ export const keysAreKept = () => isMac() && (existsSync(keychainFile()) || exist
 /** Once no keys are left. */
 export const openFiles = () => rmSync(filesList(), { force: true });
 
+/** After the last key was removed, a job that had some may still have its build. */
+const buildsLeft = () => isMac() && existsSync(keyedDir()) && readdirSync(keyedDir(), { withFileTypes: true }).some((d) => d.isDirectory() && readdirSync(join(keyedDir(), d.name)).length > 0);
+
 const inside = (cmd: string, args: string[], keyedApp = false): [string, string[]] => ['/usr/bin/sandbox-exec', ['-p', profile(keyedApp), cmd, ...args]];
 
 /** For the coding agent: the same `exec`, closed off from the keys when this Mac keeps any. `keyedApp`: the app of this job has some. */
 export function fenced(exec: Exec, keyedApp = false): Exec {
-  return (cmd, args, opts) => (keysAreKept() ? exec(...inside(cmd, args, keyedApp), opts) : exec(cmd, args, opts));
+  return (cmd, args, opts) => (keysAreKept() || buildsLeft() ? exec(...inside(cmd, args, keyedApp), opts) : exec(cmd, args, opts));
 }
 
 /** macOS can't start a sandbox inside another one, so a coding agent that brings its own couldn't run a command in this one. */

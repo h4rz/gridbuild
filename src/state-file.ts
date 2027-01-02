@@ -2,6 +2,7 @@
 // never leaves half a file, and read with a clear error when one is damaged anyway.
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { hideKeysIn } from './redact.ts';
 
 export class StateFileError extends Error {}
 
@@ -24,6 +25,6 @@ export async function readState(file: string): Promise<unknown> {
 export async function writeState(file: string, value: unknown): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, JSON.stringify(value, null, 2) + '\n');
+  await writeFile(tmp, JSON.stringify(hideKeysIn(value), null, 2) + '\n');
   await rename(tmp, file);
 }
