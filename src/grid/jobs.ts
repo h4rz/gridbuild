@@ -371,8 +371,10 @@ export function jobList(file: string, o: { now?: () => number; leaseMs?: number;
           }
           if (job !== mine) {
             if (mine) giveBack(mine);
+            // Still this machine's job, when a person gave it to this one.
+            const { only } = job;
             putBack(job);
-            job.neededKey = keyed;
+            Object.assign(job, { only, neededKey: keyed });
           }
         } else if (!mine) {
           for (const j of s.jobs.filter(lapsed)) {
