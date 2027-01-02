@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileActivity } from '../src/activity.ts';
 import { DRIVE_SCHEMA, FIX_SCHEMA, PLAN_SCHEMA } from '../src/agent/prompt.ts';
-import { keepKeys, keyStamp } from '../src/app-keys.ts';
+import { dropKeys, keepKeys, keyStamp } from '../src/app-keys.ts';
 import { approve } from '../src/approval.ts';
 import { BLOCKED, connect, FAILED } from '../src/backlog.ts';
 import { parseConfig } from '../src/config.ts';
@@ -16,8 +16,9 @@ import { writeFleet } from '../src/fleet.ts';
 import { takeCharge } from '../src/grid/charge.ts';
 import { jobList, type GridStatus, type Work } from '../src/grid/jobs.ts';
 import { answer, localGrid, sshGrid, Unreachable } from '../src/grid/messages.ts';
-import { requestSkip } from '../src/needs/jobs.ts';
+import { requestSkip, resumeJobs } from '../src/needs/jobs.ts';
 import { hideValues } from '../src/redact.ts';
+import { ownTasks, takeJob } from '../src/grid/work.ts';
 import { onceInTeam } from '../src/grid/once.ts';
 import { formatTeam } from '../src/grid/show.ts';
 import type { Team } from '../src/grid/team.ts';
@@ -289,13 +290,11 @@ test('a key that another Gridbuild saves while the AI engineer works is found be
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   const late = 'made-up-key-saved-meanwhile';
   const mac = pretendMac();
-  const saved = (day: string) => writeFiles(join(process.env.HOME!, '.gridbuild/keys'), { 'apps.json': JSON.stringify({ 'acme/app': { keys: { [KEY]: day }, openedAt: day } }) });
   const w = await team();
   const laptop = await w.machine('laptop', (job) => {
     if (job.schema !== FIX_SCHEMA) return {};
     writeFiles(job.cwd, { 'b.txt': late });
-    for (const [name] of mac.items) if (name.includes(KEY)) mac.items.set(name, Buffer.from(late).toString('base64'));
-    saved('2027-01-02');
+    mac.elsewhere('acme/app', KEY, late);
     return {};
   });
   await keyedApp(laptop, () => ['maya']);
@@ -308,13 +307,45 @@ test('a key that another Gridbuild saves while the AI engineer works is found be
   // The machine in charge runs in this process too, and would read the key for both: its Keychain doesn't answer here.
   w.jobs.add({ repo: 'acme/app', task: w.issue, platforms: ['android'], agent: 'claude' });
   await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-from-before' });
-  saved('2027-01-01');
+  mac.elsewhere('acme/app', KEY, 'made-up-key-from-before');
   const sent: string[] = [];
   const { grid } = laptop.t;
   laptop.t.grid = (async (type: 'renew', body: { fix?: object }) => { if (body.fix) sent.push(type); return grid(type, body as never); }) as typeof grid;
   await w.inCharge(laptop.step);
   assert.deepEqual(sent, []);
   assert.match((await laptop.d.queue.list())[0].error!, /has one of the app's keys in it/);
+});
+
+test('a key that is taken away before the job it came for goes on is asked for again', async (c) => {
+  const [{ HOME }, platform] = [process.env, process.platform];
+  c.after(() => { process.env.HOME = HOME; Object.defineProperty(process, 'platform', { value: platform }); });
+  process.env.HOME = tempDir('gridbuild-home-');
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const mac = pretendMac();
+  const w = await team();
+  const laptop = await w.machine('laptop');
+  await keyedApp(laptop, () => ['maya']);
+  const { exec } = laptop.d;
+  laptop.d.exec = (async (cmd, args, o) => {
+    const r = mac.handle(cmd, args, o?.input);
+    return r ? { code: 0, stdout: '', stderr: '', timedOut: false, ...r } : exec(cmd, args, o);
+  }) as typeof exec;
+  await w.inCharge(async () => {
+    await laptop.step();
+    assert.ok(w.job().needsKey);
+    await keepKeys(laptop.d.exec, 'acme/app', { [KEY]: 'made-up-key-for-a-while' });
+    mac.elsewhere('acme/app', KEY, 'made-up-key-for-a-while');
+    await resumeJobs(laptop.d);
+    const state = async () => (await laptop.d.queue.list())[0].state;
+    assert.equal(await state(), 'queued');
+    await dropKeys(laptop.d.exec, 'acme/app');
+    const take = async () => takeJob(laptop.d, laptop.t, { repo: 'acme/app', look: { wait: 'nothing' }, own: await ownTasks(laptop.d, laptop.t, 'acme/app'), start: async () => {} });
+    assert.deepEqual(await take(), { wait: 'nothing' });
+    assert.deepEqual([w.job().state, !!w.job().needsKey, w.job().attempts.length, await state()], ['blocked', true, 1, 'needs-key']);
+    await requestSkip(laptop.d.config.stateDir, 'github-7');
+    await resumeJobs(laptop.d);
+    assert.deepEqual(await take(), { task: 'github-7' });
+  });
 });
 
 test('a failed job waits for a person to remove its label, then starts over', async () => {

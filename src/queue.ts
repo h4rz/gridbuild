@@ -169,6 +169,7 @@ export function fileQueue(stateDir: string): Queue {
       await change(id, (i) => {
         if (i.state !== 'needs-key' || !i.needsKey) return;
         if (skip) i.skippedKeys = [...new Set([...(i.skippedKeys ?? []), i.needsKey.name])];
+        else i.givenKey = i.needsKey;
         i.state = 'queued';
         delete i.needsKey;
         delete i.error;

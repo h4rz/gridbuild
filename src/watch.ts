@@ -367,6 +367,7 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
       ...(stillBroken(v) ? ['The problem still happens in this one:'] : v.attempt ? ['Only an attempt, it doesn\'t show the change:'] : []),
       videoLink(basename(v.file), links[basename(v.file)]),
     ]);
+    await stillPublished(d, wt, fix);
     await knowAllKeys(exec);
     const comment = redact([
       `Updated after the review from @${r.by}.`,
@@ -375,7 +376,6 @@ async function rework(d: RunnerDeps, github: GitHub, r: Review): Promise<string>
       videos.length ? `After the change:\n\n${videos.join('\n\n')}` : '',
       after.notChecked.map((n) => `- NOT CHECKED: ${n}`).join('\n'),
     ].filter(Boolean).join('\n\n'));
-    await stillPublished(d, wt, fix);
     await github.must(['pr', 'comment', String(r.pr.number), '--repo', github.repo, '--body', comment]);
     await activity.log('review.done', { task: task.id, pr: r.pr.url, round: r.round });
   } catch (err) {

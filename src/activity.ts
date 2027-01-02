@@ -11,10 +11,12 @@ function redactAll(value: unknown): unknown {
   return value;
 }
 
-export function fileActivity(stateDir: string, echo?: (line: string) => void): Activity {
+/** `know` learns of app keys saved since the last event, so they are left out too. */
+export function fileActivity(stateDir: string, echo?: (line: string) => void, know?: () => Promise<unknown>): Activity {
   const file = join(stateDir, 'activity.jsonl');
   return {
     async log(type, data = {}) {
+      await know?.();
       const event = redactAll({ ts: new Date().toISOString(), type, ...data }) as ActivityEvent;
       await mkdir(dirname(file), { recursive: true });
       await appendFile(file, JSON.stringify(event) + '\n', { mode: 0o600 });

@@ -9,7 +9,7 @@ import { agentProblems } from './agent/account.ts';
 import { claudeAgent } from './agent/claude.ts';
 import { codexAgent } from './agent/codex.ts';
 import { fenced, fenceProblems, keysAreKept } from './agent/fence.ts';
-import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, keysRepo, keyStamp, MAC_ONLY, NOT_SHOWN, notTried, readiness, savedKeys } from './app-keys.ts';
+import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, keysRepo, keyStamp, knowAllKeys, MAC_ONLY, NOT_SHOWN, notTried, readiness, savedKeys } from './app-keys.ts';
 import { KEY_NAME, sendAppKeys } from './machines/app-keys.ts';
 import { openLink } from './needs/alert.ts';
 import { keyMessage, resumeJobs, type Need } from './needs/jobs.ts';
@@ -151,17 +151,25 @@ const stop = new AbortController();
 const cleanups: (() => Promise<void> | void)[] = [];
 
 /** The coding agent. Everything but the plan step runs on the write model; the plan step asks for its own. */
-export function buildAgent(config: Config): Agent {
+export function buildAgent(config: Config, exec: Exec = run): Agent {
   const a = config.agent;
   const opts = { command: a.command, args: a.args, model: a.models.write, env: a.env, stateDir: config.stateDir };
   const agent = (keyedApp = false) => {
     // Once this Mac keeps keys, it works where it can't open them. macOS allows no second sandbox in there.
     const args = keysAreKept() && a.provider === 'claude' && !a.args.includes('--settings') ? [...a.args, '--settings', '{"sandbox":{"enabled":false}}'] : a.args;
-    const exec = fenced(run, keyedApp);
-    return a.provider === 'codex' ? codexAgent({ ...opts, args, companyAccountOnly: a.companyAccountOnly }, exec) : claudeAgent({ ...opts, args }, exec);
+    const closed = fenced(exec, keyedApp);
+    return a.provider === 'codex' ? codexAgent({ ...opts, args, companyAccountOnly: a.companyAccountOnly }, closed) : claudeAgent({ ...opts, args }, closed);
   };
   // The app's keys stay out of what it is asked, and out of all that is made from its answer.
-  return { name: agent().name, run: async (job) => hideKeysIn(await agent(job.keyedApp).run({ ...job, prompt: hideKeys(job.prompt) })) };
+  return {
+    name: agent().name,
+    async run(job) {
+      await knowAllKeys(exec);
+      const result = await agent(job.keyedApp).run({ ...job, prompt: hideKeys(job.prompt) });
+      await knowAllKeys(exec);
+      return hideKeysIn(result);
+    },
+  };
 }
 
 export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
@@ -169,7 +177,7 @@ export function buildDeps(config: Config, dryRun: boolean): RunnerDeps {
     config,
     exec: run,
     queue: fileQueue(config.stateDir),
-    activity: fileActivity(config.stateDir, (line) => err(line)),
+    activity: fileActivity(config.stateDir, (line) => err(line), () => hideAllKeys(run)),
     lessons: fileLessons(undefined, () => hideAllKeys(run)),
     agent: buildAgent(config),
     devices: [iosSimulator({ device: config.proof.ios?.device }), androidEmulator({ avd: config.proof.android?.device })],

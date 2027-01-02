@@ -1,6 +1,8 @@
 // A pretend Mac for the tests of an app's keys: its Keychain, and its sandbox.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeFiles } from './fakes.ts';
 
 /** `security -i`, keeping items in memory, and a sandbox that closes what it should. */
 export function pretendMac(o: { open?: boolean } = {}) {
@@ -26,5 +28,11 @@ export function pretendMac(o: { open?: boolean } = {}) {
     }
     return { stdout: out };
   };
-  return { items, lines, broken, handle };
+  /** As if another process replaced a saved key and opened the app with it: nothing in this one knows. */
+  const elsewhere = (repo: string, key: string, value: string) => {
+    for (const [id] of items) if (id.includes(key)) items.set(id, Buffer.from(value).toString('base64'));
+    const at = new Date().toISOString();
+    writeFiles(join(process.env.HOME!, '.gridbuild/keys'), { 'apps.json': JSON.stringify({ [repo]: { keys: { [key]: at }, openedAt: at } }) });
+  };
+  return { items, lines, broken, handle, elsewhere };
 }

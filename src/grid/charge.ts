@@ -117,10 +117,11 @@ export function takeCharge(d: RunnerDeps, t: Team & { jobs: JobList }, github: G
         // Stopping: the next start does it.
         if (d.signal?.aborted) return;
         const given = err instanceof Refused || Date.now() - first.get(job.id)! > PUBLISH_MS;
-        await d.activity.log('publish.failed', { task: id, error: message(err), again: !given });
-        if (!given) continue;
         // The other machines read it.
-        jobs.published(job.id, job.attempt, { error: await hideAllKeys(d.exec) ? withoutKeyNames(redact(message(err))) : UNREADABLE });
+        const error = await hideAllKeys(d.exec) ? withoutKeyNames(redact(message(err))) : UNREADABLE;
+        await d.activity.log('publish.failed', { task: id, error, again: !given });
+        if (!given) continue;
+        jobs.published(job.id, job.attempt, { error });
       }
       first.delete(job.id);
     }

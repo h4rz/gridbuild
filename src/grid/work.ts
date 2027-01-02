@@ -3,7 +3,7 @@
 // and that machine opens the pull request.
 import { appendFileSync, existsSync } from 'node:fs';
 import { hasLogin } from '../agent/account.ts';
-import { hasMarked, hideAllKeys, jobGoesOn, keyMark, keysRepo, knowAllKeys, openedAt, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
+import { hasMarked, hideAllKeys, isReady, jobGoesOn, jobWaits, keyMark, keysRepo, knowAllKeys, openedAt, UNREADABLE, withoutKeyNames } from '../app-keys.ts';
 import { waitingMessage } from '../approval.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -125,6 +125,20 @@ export async function ownTasks(d: RunnerDeps, t: Team, repo: string): Promise<Ow
  */
 export const lookForJob = async (d: RunnerDeps, t: Team, repo: string) => t.grid('ask', { ...(await describeMachine(d, t, repo)), look: true });
 
+/** Whether the key the job stopped for is still here, and the app opens with it, or a person said to go on without. */
+async function mayGoOn(d: RunnerDeps, { item, job }: Own): Promise<boolean> {
+  const mark = job?.needsKey;
+  if (!mark || item.skippedKeys?.some((name) => keyMark(name, mark.salt).hash === mark.hash)) return true;
+  const app = await keysRepo(d.exec, d.config.repoDir);
+  if (app && hasMarked(app, mark) && (isReady(app) || item.skippedKeys?.length)) return true;
+  // Taken away again before the job got to it: a person is asked again.
+  if (item.state === 'queued' && item.givenKey) {
+    await d.queue.awaitKey(item.task.id, item.givenKey);
+    await jobWaits(item.givenKey.repo, item.task.id, item.givenKey.name);
+  }
+  return false;
+}
+
 /**
  * Takes a job and works it. `look` is from `lookForJob`. `start` takes the machine, once there is something to do. `issue` asks for that
  * one only, as a person did. Returns the task it worked, or why there was nothing.
@@ -134,7 +148,7 @@ export async function takeJob(d: RunnerDeps, t: Team, o: { repo: string; look: A
   const again = o.own.find(({ item, job }) => (o.issue
     ? item.task.ref === o.issue.ref && (job?.state === 'blocked' || job?.state === 'failed')
     : item.state === 'queued' && job?.state === 'blocked'));
-  if (again) {
+  if (again && await mayGoOn(d, again)) {
     const { task } = again.item;
     if (again.item.state === 'plan-proposed') throw new Error(waitingMessage(again.item));
     await o.start();

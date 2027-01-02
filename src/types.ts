@@ -83,6 +83,8 @@ export interface QueueItem {
   planApproved?: Approval;
   /** With `needs-key`: which one, since `waitingSince`. */
   needsKey?: KeyNeeded;
+  /** The last one it waited for, once it was given. */
+  givenKey?: KeyNeeded;
   /** Keys a person said to go on without. */
   skippedKeys?: string[];
   /** Last worked on with `--dry-run`, so `watch` leaves it alone: it would open a real pull request. */

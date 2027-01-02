@@ -2,11 +2,15 @@
 // Every key is made up, and the Keychain is a pretend one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeFile, fenced } from '../src/agent/fence.ts';
-import { dropAllKeys, dropKeys, keepKeys, notTried, readiness, savedAt, savedKeys } from '../src/app-keys.ts';
+import { dropAllKeys, dropKeys, hideAllKeys, keepKeys, notTried, readiness, savedAt, savedKeys } from '../src/app-keys.ts';
+import { fileActivity } from '../src/activity.ts';
+import { buildAgent } from '../src/cli.ts';
+import { parseConfig } from '../src/config.ts';
 import { run } from '../src/exec.ts';
+import { githubHost } from '../src/pr/host.ts';
 import { parseRemote } from '../src/github.ts';
 import { keychainFile } from '../src/keychain.ts';
 import { readKeysFile } from '../src/machines/app-keys.ts';
@@ -20,6 +24,38 @@ Object.defineProperty(process, 'platform', { value: 'darwin' });
 const KEY = 'EXPO_PUBLIC_SHOP_KEY';
 const MAPS = 'EXPO_PUBLIC_MAPS_KEY';
 const REPO = 'octo/shop';
+
+test('keys: one saved a moment ago is left out of the next pull request, question to the AI engineer, answer and log line', async () => {
+  process.env.HOME = tempDir('gridbuild-home-');
+  const mac = pretendMac();
+  const [asked, whileAnswering, whileGitHubAnswers, later] = ['before-it-is-asked', 'while-it-answers', 'while-github-answers', 'before-the-log'].map((x) => `made-up-key-${x}`);
+  const told: string[] = [];
+  const exec = fakeExec((cmd, args, o) => {
+    const r = mac.handle(cmd, args, o?.input);
+    if (r && !args.includes('pretend')) return r;
+    if (cmd !== 'gh') { mac.elsewhere(REPO, KEY, whileAnswering); told.push(`${args} ${o?.input}`); return { stdout: JSON.stringify({ type: 'result', subtype: 'success', result: `I saw ${whileAnswering}` }) }; }
+    if (args[1] === 'list') { mac.elsewhere(REPO, KEY, whileGitHubAnswers); return { stdout: '[]' }; }
+    return { stdout: 'https://github.com/octo/shop/pull/1\n' };
+  });
+  await keepKeys(exec, REPO, { [KEY]: 'made-up-key-from-before' });
+  const dir = tempDir();
+
+  mac.elsewhere(REPO, KEY, asked);
+  const agent = buildAgent(parseConfig({ agent: { command: 'pretend' } }, dir, 'x'), exec);
+  const answer = await agent.run({ prompt: `Fix ${asked}`, cwd: dir, timeoutMs: 20_000 });
+  assert.equal(told.length, 1);
+  assert.match(told[0], /Fix \[redacted\]/);
+  assert.equal(answer.text, 'I saw [redacted]');
+
+  const host = githubHost({ repoDir: dir, baseBranch: 'main', stateDir: dir, repo: REPO, exec });
+  await host.open({ task: { id: 'github-1', source: 'github', ref: '1', title: 'x', body: '' }, branch: 'b', worktree: dir, title: `On ${whileGitHubAnswers}`, body: `About ${whileGitHubAnswers}`, draft: false, runDir: dir });
+  assert.ok(exec.calls.some((c) => c.args.includes('On [redacted]')));
+  assert.equal(readFileSync(join(dir, 'pr-body.md'), 'utf8'), 'About [redacted]');
+
+  mac.elsewhere(REPO, KEY, later);
+  await fileActivity(dir, undefined, () => hideAllKeys(exec)).log('failed', { error: later });
+  assert.ok(!readFileSync(join(dir, 'activity.jsonl'), 'utf8').includes(later));
+});
 
 test('keys: only a real GitHub address gets an app\'s keys', () => {
   for (const url of ['git@github.com:demo/test.git', 'github.com:demo/test', 'git@github.com-work:demo/test.git', 'https://github.com/demo/test', 'https://x:y@github.com/demo/test.git/', 'ssh://git@github.com/demo/test.git', 'ssh://git@ssh.github.com:443/demo/test.git', 'https://www.github.com/demo/test\n']) {
