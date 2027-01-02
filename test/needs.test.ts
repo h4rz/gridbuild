@@ -8,7 +8,7 @@ import { keepKeys, keyTimes, notTried, readiness, savedKeys, tried } from '../sr
 import { parseConfig } from '../src/config.ts';
 import { defaultStateDir } from '../src/config.ts';
 import { writeFleet } from '../src/fleet.ts';
-import { status } from '../src/cli.ts';
+import { status, tryKeyOf } from '../src/cli.ts';
 import { dueAlerts, openLink, showAlert } from '../src/needs/alert.ts';
 import { endedSignIn, jobNeeds, resumeJobs, type Need } from '../src/needs/jobs.ts';
 import { needsActions } from '../src/needs/needs.ts';
@@ -200,6 +200,19 @@ test('needs you: going on without a key, and approving a plan, are left for the 
   await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it closed');
   await t.actions.skip({ id: (await t.list()).needs[0].id });
   assert.deepEqual(savedKeys('octo/pocket-budget'), [KEY]);
+});
+
+test('needs you: going on without a key that didn\'t work never tries it again', async () => {
+  const t = await project();
+  await new Promise((r) => setTimeout(r, 5));
+  await keepKeys(t.exec, 'octo/pocket-budget', { [KEY]: GOOD });
+  await tried('octo/pocket-budget', keyTimes('octo/pocket-budget'), 'it closed');
+  const before = readiness('octo/pocket-budget');
+  writeFileSync(join(t.config.repoDir, 'gridbuild.json'), JSON.stringify({ stateDir: t.stateDir }));
+  const need = (await t.list()).needs[0];
+  await t.actions.skip({ id: need.id });
+  await tryKeyOf(need);
+  assert.deepEqual([(await t.queue.list())[0].state, readiness('octo/pocket-budget')], ['queued', before]);
 });
 
 test('needs you: an app that can\'t be tried here says why, and its job may go on without the key', async () => {

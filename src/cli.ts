@@ -384,15 +384,21 @@ async function secret(repoDir: string, [action = 'list', ...names]: string[], o:
 }
 
 /** When `gridbuild watch` runs for that project, it sees to this itself. If not, a new key is tried here, so you know whether it works. */
-async function tryKeyOf(need: Need): Promise<void> {
+export async function tryKeyOf(need: Need): Promise<void> {
   if (!need.key || workedBy(need.at!.stateDir)) return;
   try {
     const c = await loadConfig(need.key.repoDir);
-    const lock = lockStateDir(c.stateDir);
     const deps = buildDeps(c, true);
+    const lock = lockStateDir(c.stateDir);
     let job: Job | undefined;
     const start = async () => { job = await startJob({ job: `opening ${need.key!.repo} with its keys`, config: c, devices: deps.devices, signal: stop.signal }); };
-    try { await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true, signal: stop.signal, start }); await resumeJobs(deps); } catch (e) {
+    try {
+      // Told to go on without the key, its job needs no try.
+      await resumeJobs(deps);
+      if (!(await deps.queue.list()).some((i) => i.task.id === need.at!.task && i.state === 'needs-key')) return;
+      await makeReady({ config: c, exec: run, devices: deps.devices.filter((x) => !x.unsupported), locked: true, now: true, signal: stop.signal, start });
+      await resumeJobs(deps);
+    } catch (e) {
       // The page then says so, and when its job goes on.
       if (!(e instanceof JobCantStart)) throw e;
       await notTried(need.key.repo, e.message);
