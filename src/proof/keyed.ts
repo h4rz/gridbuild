@@ -207,8 +207,10 @@ export async function withBuilds<T>(
   }
 }
 
-/** A key in a commit would be published with it. `published`: what GitHub's base branch has, when `base` may be ahead of it. */
-export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; published?: string; runDir: string }): Promise<void> {
+/**
+ * A key in a commit would be published with it. `published`: what GitHub's base branch has, when `base` may be ahead of it.
+ * `dryRun`: nothing before `base` is published now, so a key there is only remembered, for when the task goes on for real. */
+export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; published?: string; dryRun?: boolean; runDir: string }): Promise<void> {
   const { worktree, base } = o;
   // Remembered: once the key was changed or removed here, nothing could tell that the old one is in there.
   const file = join(o.runDir, 'commits-with-keys.json');
@@ -226,7 +228,13 @@ export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base
   const commits = r.stdout.split(mark).slice(1).map((text) => ({ id: text.slice(0, text.indexOf('\n')), text }));
   const found = commits.filter((c) => hideKeys(c.text) !== c.text).map((c) => c.id);
   if (found.some((id) => !known.includes(id))) await writeState(file, [...new Set([...known, ...found])]);
-  if (found.length || commits.some((c) => known.includes(c.id))) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
+  const bad = commits.filter((c) => found.includes(c.id) || known.includes(c.id)).map((c) => c.id);
+  if (!bad.length) return;
+  if (o.dryRun) {
+    const own = await exec('git', ['rev-list', `${base}..HEAD`], { cwd: worktree, timeoutMs: 30_000 });
+    if (own.code === 0 && !bad.some((id) => own.stdout.includes(id))) return;
+  }
+  throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }
 
 /** The lines of a build's output that name this setting, without the ones that only quote code. */
@@ -238,10 +246,11 @@ const saysWrong = (output: string, name: string) => linesOn(output, name).some((
 
 /** For a build that stopped: the key it says is missing or wrong when a person can still add it, or else why it goes on without. */
 export function keyItNames(keys: JobKeys | undefined, output: string): { key?: KeyNeeded; why?: string } {
-  const named = keys?.names.filter((n) => (keys.values[n] ? saysWrong : saysMissing)(output, n)) ?? [];
+  const values = keys ? stillSaved(keys) : {};
+  const named = keys?.names.filter((n) => (values[n] ? saysWrong : saysMissing)(output, n)) ?? [];
   const name = named.find((n) => canAsk(keys!, n).ok);
   if (name) {
-    const wrong = !!keys!.values[name];
+    const wrong = !!values[name];
     return { key: { repo: keys!.repo, repoDir: keys!.repoDir, name, why: wrong ? 'The app\'s build says it isn\'t right.' : 'The app didn\'t build without it.', wrong } };
   }
   return named.length ? { why: canAsk(keys!, named[0]).why } : {};

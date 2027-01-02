@@ -425,9 +425,11 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     if (!saved) await save('started');
 
     /** A dry run starts from the local branch, which may have commits GitHub doesn't: going on without --dry-run publishes those too. */
-    const published = saved && !d.dryRun ? await baseCommit(exec, config.repoDir, config.baseBranch, true, config.github.fork?.remote) : undefined;
+    const remote = config.github.fork?.remote ?? 'origin';
+    const published = d.dryRun ? (await exec('git', ['rev-parse', '--verify', '-q', `refs/remotes/${remote}/${config.baseBranch}`], { cwd: config.repoDir, timeoutMs: 30_000 })).stdout.trim() || undefined
+      : saved ? await baseCommit(exec, config.repoDir, config.baseBranch, true, remote) : undefined;
     /** Also right after each fix, before anything else can stop the task: a key may be changed here before it goes on. */
-    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, published, runDir });
+    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, published, dryRun: d.dryRun, runDir });
     /** Looked up again after each fix: it may read a setting the app didn't read before. */
     const findKeys = async () => {
       const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys }));

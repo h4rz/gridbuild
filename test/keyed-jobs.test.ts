@@ -462,6 +462,8 @@ test('keys: a changed key never builds on top of what the old one left', async (
   await checkout(GOOD);
   assert.ok(!existsSync(join(path, 'out/made')));
   assert.equal((await keyedEnv(path, keys, {}))[KEY], undefined);
+  const { key } = keyItNames(keys, `${KEY} is not set`);
+  assert.deepEqual([key?.name, key?.wrong], [KEY, false], 'a build that stops for it asks for it again');
 });
 
 test('keys: no step of a job can reach the server that has the app with its keys', async () => {
@@ -493,6 +495,18 @@ test('keys: one in a commit GitHub doesn\'t have yet is found when a dry run goe
   const [item] = await t.deps.queue.list();
   assert.deepEqual([t.pushed, item.state], [[], 'failed']);
   assert.match(item.error!, /has one of the app's keys in it, so nothing was pushed/);
+});
+
+test('keys: a dry run remembers a key in a commit GitHub doesn\'t have, in case it is replaced before the job goes on', async () => {
+  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' }); });
+  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
+  await gitIn(t.repo, 'checkout', '-q', '-B', 'main');
+  writeFiles(t.repo, { 'notes.ts': `const k = '${GOOD}';\n` });
+  await gitIn(t.repo, 'add', '-A');
+  await gitIn(t.repo, 'commit', '-qm', 'Not pushed yet');
+  assert.ok(await runOnce({ ...t.deps, dryRun: true }, '42'), 'a dry run publishes nothing, so it goes on');
+  const noted = JSON.parse(readFileSync(join(t.state, 'runs/github-42/commits-with-keys.json'), 'utf8'));
+  assert.deepEqual(noted, [(await gitIn(t.repo, 'rev-parse', 'main')).trim()]);
 });
 
 test('keys: the patch a dry run leaves has none, also not in the lines around the change', async () => {
