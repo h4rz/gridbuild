@@ -168,14 +168,16 @@ export async function hideAllKeys(exec: Exec): Promise<boolean> {
   try {
     const apps = appsWithKeys();
     const now = JSON.stringify([keysDir(), apps.map((repo) => [repo, keyTimes(repo)])]);
-    if (now !== allHidden) for (const repo of apps) {
+    if (now === allHidden) return true;
+    let all = true;
+    for (const repo of apps) {
       const names = savedKeys(repo);
-      const found = await readKeychain(exec, repo, names);
-      // One the Keychain lost can't be looked for in the text.
-      if (names.some((n) => !found[n])) return false;
+      // One the Keychain lost can't be looked for in the text. The others are still hidden, also the next app's.
+      const found = await readKeychain(exec, repo, names).catch((): Record<string, string> => ({}));
+      if (names.some((n) => !found[n])) all = false;
     }
-    allHidden = now;
-    return true;
+    if (all) allHidden = now;
+    return all;
   } catch { return false; }
 }
 export const NOT_SHOWN = '(not shown: the saved keys can\'t be read now, and one may be in it)';

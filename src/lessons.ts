@@ -96,7 +96,8 @@ export function fileLessons(home = gridbuildHome(), canHide: () => Promise<boole
   const legacy = async (repoDir: string) => (await readFile(join(repoDir, LEGACY_LESSONS_PATH), 'utf8').catch(() => '')).trim();
   return {
     async read(repoDir) {
-      const own = (await canHide()) ? hideKeys(await readFile(file, 'utf8').catch(() => '')).trim() : '';
+      if (!(await canHide())) return '';
+      const own = hideKeys(await readFile(file, 'utf8').catch(() => '')).trim();
       const old = hideKeys(await legacy(repoDir));
       return [own, old && `## From the old ${LEGACY_LESSONS_PATH} (still followed until moved into the repo's rules file)\n\n${old}`].filter(Boolean).join('\n\n');
     },

@@ -550,7 +550,7 @@ test('keys: a settings file left in a paused job\'s folder is never copied or th
   assert.ok(!allText(join(t.state, 'runs')).includes(GOOD));
 });
 
-test('keys: a copy of loose work is made where the AI engineer can\'t look, also when git stops halfway', async () => {
+for (const halfway of [true, false]) test(`keys: a copy of loose work is made where the AI engineer can't look, also when ${halfway ? 'git stops halfway' : 'git packs the file as a binary one'}`, async () => {
   let asked = false;
   const t = await setup((job, step) => {
     if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
@@ -563,8 +563,7 @@ test('keys: a copy of loose work is made where the AI engineer can\'t look, also
   writeFiles(worktree, { 'my.env': `${KEY}=${GOOD}\n` });
   await gitIn(worktree, 'add', 'my.env');
   // Git can't add a repo without a commit, so it stops after the staged part was copied.
-  mkdirSync(join(worktree, 'nested'));
-  await gitIn(join(worktree, 'nested'), 'init', '-q');
+  if (halfway) { mkdirSync(join(worktree, 'nested')); await gitIn(join(worktree, 'nested'), 'init', '-q'); } else writeFiles(worktree, { '.gitattributes': '*.env binary\n' });
   await new Promise((r) => setTimeout(r, 5));
   await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
   const copies: string[] = [];
@@ -572,6 +571,7 @@ test('keys: a copy of loose work is made where the AI engineer can\'t look, also
   t.deps.exec = (async (cmd, args, opts) => { copies.push(...args.filter((a) => a.startsWith('--output=')).map((a) => a.slice(9))); return exec(cmd, args, opts); }) as Exec;
   await runOnce(t.deps, '42').catch(() => {});
   assert.ok(copies.length && copies.every((f) => f.startsWith(join(homedir(), '.gridbuild/keys/')) && !existsSync(f)), copies.join());
+  assert.deepEqual(readdirSync(join(t.state, 'runs/github-42')).filter((f) => f.startsWith('interrupted-')), []);
   assert.ok(!allText(join(t.state, 'runs')).includes(GOOD));
   assert.equal(readFileSync(join(worktree, 'my.env'), 'utf8'), `${KEY}=${GOOD}\n`);
 });
@@ -585,7 +585,17 @@ test('keys: text from before a key was added has none of it in a job: the task, 
   for (const id of t.mac.items.keys()) if (id.includes('octo/')) t.mac.items.set(id, Buffer.from(id.includes(REPO) ? mine : theirs).toString('base64'));
   await t.deps.queue.add({ ...issue, title: `Blank with ${mine}` });
   writeFiles(join(homedir(), '.gridbuild'), { 'lessons.md': `# Gridbuild lessons\n\n- Wait for ${theirs} first. (2026-12-01)\n` });
+  writeFiles(t.repo, { '.gridbuild/lessons.md': `- Once ${theirs} worked.` });
   const lessons = fileLessons(undefined, () => hideAllKeys(t.deps.exec));
+
+  // One app's key is gone: the next app's is still taken out.
+  await keepKeys(t.deps.exec, 'a/first', { [KEY]: 'made-up-first-key' });
+  const first = [...t.mac.items.keys()].find((k) => k.includes('a/first'))!;
+  t.mac.items.delete(first);
+  t.mac.broken.on = /find-generic.*octo\/other/;
+  await hideAllKeys(t.deps.exec);
+  assert.equal(cut(`x ${mine}`, 99), 'x [redacted]');
+  await dropKeys(t.deps.exec, 'a/first');
 
   t.mac.broken.on = /find-generic.*octo\/other/;
   assert.equal(await lessons.read(t.repo), '', 'not while that key can\'t be read');

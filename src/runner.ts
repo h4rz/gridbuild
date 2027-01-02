@@ -26,7 +26,7 @@ import { missingAppSettings } from './doctor.ts';
 import { keyCame, keyMessage, resumeJobs } from './needs/jobs.ts';
 import { makeReady, readyKeys } from './trial.ts';
 import { dropKeyed, hasKeys, keyedCheckout, NeedsKey, refuseKeyInCommits, withBuilds } from './proof/keyed.ts';
-import { cut, hideKeys, hideKeysInState, redact, writePrivate } from './redact.ts';
+import { cut, hideKeys, hideKeysInState, hidesKeys, redact, writePrivate } from './redact.ts';
 import { readState, writeState } from './state-file.ts';
 import type { Activity, Agent, AgentResult, DeviceProvider, Lessons, PullRequest, Queue, QueueItem, Source, Task } from './types.ts';
 import { baseCommit, commitCode, createDetachedWorktree, createWorktree, discardChanges, dropBuild, git, hasChanges, head, isAt, isPristine, onlyCodeChanged, removeDetachedWorktree, stopServers, type Worktree } from './worktree.ts';
@@ -128,19 +128,24 @@ async function copyChanges(d: RunnerDeps, task: Task, dir: string, runDir: strin
     if (!native || (await git(d.exec, dir, ['ls-tree', 'HEAD', '--', native]))) return false;
   }
   const file = join(runDir, `interrupted-${Date.now()}.patch`);
-  const diff = (to: string, ...what: string[]) => ['diff', '--binary', `--output=${to}`, ...what];
+  const diff = (to: string, ...what: string[]) => ['diff', '--binary', '--no-ext-diff', '--no-textconv', `--output=${to}`, ...what];
   // Staged work can differ from what is in the files now, so it gets a copy of its own.
   const staged = (await d.exec('git', ['diff', '--cached', '--quiet'], { cwd: dir, timeoutMs: 60_000 })).code !== 0;
   const files = [file, ...(staged ? [file.replace('.patch', '-staged.patch')] : [])];
   // Made where the AI engineer can't look, and moved only once they are seen to have no key: someone may have put a .env there.
-  const closed = keysAreKept() ? await mkdtemp(join(keysDir(), 'copy-')) : undefined;
+  const guard = keysAreKept() || hidesKeys();
+  if (guard) await mkdir(keysDir(), { recursive: true, mode: 0o700 });
+  const closed = guard ? await mkdtemp(join(keysDir(), 'copy-')) : undefined;
   const made = files.map((f) => (closed ? join(closed, basename(f)) : f));
   try {
     for (const args of [...(staged ? [diff(made[1], '--cached')] : []), ['add', '-A', '--intent-to-add'], diff(made[0], 'HEAD')]) {
       if ((await d.exec('git', args, { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
     }
-    for (const f of made) {
-      const text = await readFile(f, 'utf8');
+    // Searched as text: in the copy itself, a file git takes for a binary one is packed.
+    if (closed) for (const what of ['--cached', 'HEAD']) {
+      const plain = join(closed, 'plain');
+      if ((await d.exec('git', [...diff(plain, what), '--text'], { cwd: dir, timeoutMs: 120_000 })).code !== 0) return false;
+      const text = await readFile(plain, 'utf8');
       // Throwing it away could lose the key.
       if (hideKeys(text) !== text) throw new Error(`The uncommitted changes in ${dir} have one of the app's keys in them, so nothing was copied or thrown away. Move that file out of there, then run \`gridbuild once ${task.id}\` again.`);
     }
