@@ -208,8 +208,8 @@ export function androidEmulator(opts: AndroidOptions = {}): DeviceProvider {
       const all = [...changed];
       changed.clear();
       for (const [serial, c] of all) {
-        if (c.night) await exec(adb, ['-s', serial, 'shell', 'cmd', 'uimode', 'night', c.night], { timeoutMs: 30_000 });
-        if (c.fontScale) await exec(adb, ['-s', serial, 'shell', 'settings', 'put', 'system', 'font_scale', c.fontScale], { timeoutMs: 30_000 });
+        if (c.night) await exec(adb, ['-s', serial, 'shell', 'cmd', 'uimode', 'night', c.night], { timeoutMs: 30_000, whileStopping: true });
+        if (c.fontScale) await exec(adb, ['-s', serial, 'shell', 'settings', 'put', 'system', 'font_scale', c.fontScale], { timeoutMs: 30_000, whileStopping: true });
         // An emulator Gridbuild started is stopped again, and is gone when this returns: the next job could be another project's, and must not pick it.
         // By its process, not its serial: another emulator may have that by now.
         await c.started?.stop();

@@ -39,6 +39,33 @@ test('exec: stopping Gridbuild asks each command to stop once, with the signal i
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').sort(), ['build TERM', 'recording INT']);
 });
 
+test('exec: on Ctrl-C a simulator whose turn comes after the clean-up is not booted any more, and what runs is still asked to stop', async () => {
+  const dir = tempDir();
+  const log = join(dir, 'log.txt');
+  // The list of simulators takes a while: Ctrl-C comes first.
+  writeFileSync(join(dir, 'xcrun'), `#!/bin/sh\necho "$2" >> ${log}\n[ "$2" = list ] && sleep 1\necho '${JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [{ udid: 'AAA', name: 'iPhone 17', state: 'Shutdown' }] } })}'\n`, { mode: 0o755 });
+  const at = (file: string) => JSON.stringify(new URL(`../src/${file}`, import.meta.url).href);
+  const script = `
+    import { existsSync } from 'node:fs';
+    import { run, shutdown, start, startNothingNew } from ${at('exec.ts')};
+    import { iosSimulator } from ${at('devices/ios.ts')};
+    const ios = iosSimulator({ platform: 'darwin' });
+    const emulator = start('/bin/sh', ['-c', 'sleep 30']);
+    const preparing = ios.prepare().catch(() => {});
+    while (!existsSync('${log}')) await new Promise((r) => setTimeout(r, 20));
+    startNothingNew();
+    await ios.release();
+    const asked = Date.now();
+    await emulator.stop();
+    await preparing;
+    const back = await run('/bin/sh', ['-c', 'echo put back'], { whileStopping: true });
+    await shutdown();
+    console.log(JSON.stringify({ quick: Date.now() - asked < 10000, back: back.stdout.trim() }));`;
+  const r = await run(process.execPath, ['--input-type=module', '-e', script], { timeoutMs: 40_000, env: { PATH: `${dir}:${process.env.PATH}` } });
+  assert.deepEqual(JSON.parse(r.stdout), { quick: true, back: 'put back' }, r.stderr);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['list']);
+});
+
 const gone = async (pid: number) => {
   for (let i = 0; i < 40; i++) {
     try { process.kill(pid, 0); } catch { return true; }

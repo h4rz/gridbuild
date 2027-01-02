@@ -24,7 +24,7 @@ interface Holder {
   since: string;
 }
 
-/** The devices this process may have started. On Ctrl-C they are released while commands can still run. */
+/** The devices this process may have started. On Ctrl-C they are released once nothing new can start. */
 export const devicesInUse = new Set<DeviceProvider>();
 
 /** Says so when it fails, and never throws: one stuck device must not hold up the rest. */

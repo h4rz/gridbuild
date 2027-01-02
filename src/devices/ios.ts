@@ -87,8 +87,8 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
     return firstLine(r.stdout);
   }
 
-  async function simctl(args: string[], timeoutMs: number): Promise<void> {
-    const r = await exec('xcrun', ['simctl', ...args], { timeoutMs });
+  async function simctl(args: string[], timeoutMs: number, whileStopping = false): Promise<void> {
+    const r = await exec('xcrun', ['simctl', ...args], { timeoutMs, whileStopping });
     if (r.code !== 0) throw new Error(`\`xcrun simctl ${args[0]}\` failed${r.timedOut ? ' (timed out)' : ''}: ${firstLine(r.stderr)}`);
   }
 
@@ -146,10 +146,10 @@ export function iosSimulator(opts: IosOptions = {}): DeviceProvider {
       changed.clear();
       let failed: Error | undefined;
       for (const [udid, c] of all) {
-        for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', udid, setting, was], { timeoutMs: 30_000 });
+        for (const [setting, was] of c.ui) if (was) await exec('xcrun', ['simctl', 'ui', udid, setting, was], { timeoutMs: 30_000, whileStopping: true });
         // A simulator Gridbuild booted is shut down again: it runs on its own, and holds gigabytes of memory until someone does.
         if (!(await c.booted)) continue;
-        const shutdown = () => simctl(['shutdown', udid], 60_000).catch((err: Error) => {
+        const shutdown = () => simctl(['shutdown', udid], 60_000, true).catch((err: Error) => {
           if (!/current state: Shutdown/.test(err.message)) throw err;
         });
         await shutdown().catch(shutdown).catch((err: Error) => { failed = err; });

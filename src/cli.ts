@@ -17,7 +17,7 @@ import { describeDeviceTools, endOpenDeviceSessions, findDeviceTools } from './d
 import { iosSimulator } from './devices/ios.ts';
 import { appFinder } from './find-app.ts';
 import { doctor, doctorJson, formatDoctor } from './doctor.ts';
-import { run, runInTerminal, shutdown } from './exec.ts';
+import { run, runInTerminal, shutdown, startNothingNew } from './exec.ts';
 import { devicesInUse, JobCantStart, shutDown, startJob } from './job.ts';
 import { adoptProjectLessons, fileLessons } from './lessons.ts';
 import { monthLine } from './limits.ts';
@@ -520,7 +520,8 @@ if (import.meta.main) {
       stopping = true;
       err('\nStopping (this can take a minute). A task in progress resumes on the next start.');
       stop.abort();
-      try { await endOpenDeviceSessions(run); } catch { /* best effort */ }
+      startNothingNew();
+      try { await endOpenDeviceSessions((cmd, args, o) => run(cmd, args, { ...o, whileStopping: true })); } catch { /* best effort */ }
       // A simulator isn't a child process, so `shutdown` doesn't stop it.
       // Each command it takes has its own time limit.
       await Promise.all([...devicesInUse].map(shutDown));
