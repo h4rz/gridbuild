@@ -207,34 +207,20 @@ export async function withBuilds<T>(
   }
 }
 
-/**
- * A key in a commit would be published with it. `published`: what GitHub's base branch has, when `base` may be ahead of it.
- * `dryRun`: nothing before `base` is published now, so a key there is only remembered, for when the task goes on for real. */
-export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; published?: string; dryRun?: boolean; runDir: string }): Promise<void> {
+/** A key in a commit would be published with it. */
+export async function refuseKeyInCommits(exec: Exec, o: { worktree: string; base: string; runDir: string }): Promise<void> {
   const { worktree, base } = o;
   // Remembered: once the key was changed or removed here, nothing could tell that the old one is in there.
   const file = join(o.runDir, 'commits-with-keys.json');
   const known = ((await readState(file)) as string[] | undefined) ?? [];
   if (!hidesKeys() && !known.length) return;
-  let from = base;
-  if (o.published) {
-    const both = await exec('git', ['merge-base', base, o.published], { cwd: worktree, timeoutMs: 30_000 });
-    if (both.code !== 0) throw new Error('The commits couldn\'t be compared with the ones on GitHub, so nothing was pushed.');
-    from = both.stdout.trim();
-  }
   const mark = `commit-${randomUUID()} `;
-  const r = await exec('git', ['log', '-p', '-U0', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%B`, `${from}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
+  const r = await exec('git', ['log', '-p', '-U0', '-m', '--no-textconv', '--no-ext-diff', '--text', `--format=${mark}%H%n%B`, `${base}..HEAD`], { cwd: worktree, timeoutMs: 120_000 });
   if (r.code !== 0 || r.stdout.includes(CUT)) throw new Error('The commits couldn\'t be searched for the app\'s keys, so nothing was pushed.');
   const commits = r.stdout.split(mark).slice(1).map((text) => ({ id: text.slice(0, text.indexOf('\n')), text }));
   const found = commits.filter((c) => hideKeys(c.text) !== c.text).map((c) => c.id);
   if (found.some((id) => !known.includes(id))) await writeState(file, [...new Set([...known, ...found])]);
-  const bad = commits.filter((c) => found.includes(c.id) || known.includes(c.id)).map((c) => c.id);
-  if (!bad.length) return;
-  if (o.dryRun) {
-    const own = await exec('git', ['rev-list', `${base}..HEAD`], { cwd: worktree, timeoutMs: 30_000 });
-    if (own.code === 0 && !bad.some((id) => own.stdout.includes(id))) return;
-  }
-  throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
+  if (found.length || commits.some((c) => known.includes(c.id))) throw new Error(`A commit in ${worktree} has one of the app's keys in it, so nothing was pushed.`);
 }
 
 /** The lines of a build's output that name this setting, without the ones that only quote code. */

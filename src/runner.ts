@@ -424,12 +424,15 @@ export async function workTask(d: RunnerDeps, item: QueueItem): Promise<PullRequ
     await activity.log('worktree.ready', { task: task.id, branch: wt.branch, path: wt.path, base: p.base });
     if (!saved) await save('started');
 
-    /** A dry run starts from the local branch, which may have commits GitHub doesn't: going on without --dry-run publishes those too. */
-    const remote = config.github.fork?.remote ?? 'origin';
-    const published = d.dryRun ? (await exec('git', ['rev-parse', '--verify', '-q', `refs/remotes/${remote}/${config.baseBranch}`], { cwd: config.repoDir, timeoutMs: 30_000 })).stdout.trim() || undefined
-      : saved ? await baseCommit(exec, config.repoDir, config.baseBranch, true, remote) : undefined;
+    // A dry run starts from the local branch, which may have commits GitHub doesn't. Going on for real would publish those too.
+    if (saved && !d.dryRun) {
+      const published = await baseCommit(exec, config.repoDir, config.baseBranch, true, config.github.fork?.remote);
+      if ((await exec('git', ['merge-base', '--is-ancestor', p.base, published], { cwd: config.repoDir, timeoutMs: 30_000 })).code !== 0) {
+        throw new Error(`This task starts from commits that ${config.baseBranch} on GitHub doesn't have, and its pull request would publish them too. Push them to ${config.baseBranch} first, or go on with --dry-run.`);
+      }
+    }
     /** Also right after each fix, before anything else can stop the task: a key may be changed here before it goes on. */
-    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, published, dryRun: d.dryRun, runDir });
+    const refuseKeys = () => refuseKeyInCommits(exec, { worktree: wt.path, base: p.base, runDir });
     /** Looked up again after each fix: it may read a setting the app didn't read before. */
     const findKeys = async () => {
       const keys = await readyKeys(d, async () => jobKeys({ exec, config, names: await missingAppSettings(exec, wt.path, config), allowed: () => mayUseKeys(d.sources, task), skipped: item.skippedKeys }));

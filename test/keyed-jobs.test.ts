@@ -476,14 +476,14 @@ test('keys: no step of a job can reach the server that has the app with its keys
   assert.ok(t.agent.jobs.every((j) => j.keyedApp === true));
 });
 
-test('keys: one in a commit GitHub doesn\'t have yet is found when a dry run goes on for real', async () => {
+test('keys: a dry run that started from commits GitHub doesn\'t have never goes on for real with them', async () => {
   const t = await setup((job, step) => {
     if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' });
     return step === 'film' && !allText(keyedDir()).includes(GOOD) ? { shown: false, note: 'blank', missingKey: { name: KEY, seen: 'No API key' } } : undefined;
   });
   mkdirSync(keyedDir(), { recursive: true });
   await gitIn(t.repo, 'checkout', '-q', '-B', 'main');
-  writeFiles(t.repo, { 'notes.ts': `const k = '${GOOD}';\n` });
+  writeFiles(t.repo, { 'notes.ts': 'mine\n' });
   await gitIn(t.repo, 'add', '-A');
   await gitIn(t.repo, 'commit', '-qm', 'Not pushed yet');
   await runOnce({ ...t.deps, dryRun: true }, '42');
@@ -494,19 +494,12 @@ test('keys: one in a commit GitHub doesn\'t have yet is found when a dry run goe
   await runOnce(t.deps, '42');
   const [item] = await t.deps.queue.list();
   assert.deepEqual([t.pushed, item.state], [[], 'failed']);
-  assert.match(item.error!, /has one of the app's keys in it, so nothing was pushed/);
-});
+  assert.match(item.error!, /starts from commits that main on GitHub doesn't have/);
 
-test('keys: a dry run remembers a key in a commit GitHub doesn\'t have, in case it is replaced before the job goes on', async () => {
-  const t = await setup((job, step) => { if (step === 'fix') writeFiles(job.cwd, { 'b.ts': 'b' }); });
-  await keepKeys(t.deps.exec, REPO, { [KEY]: GOOD });
-  await gitIn(t.repo, 'checkout', '-q', '-B', 'main');
-  writeFiles(t.repo, { 'notes.ts': `const k = '${GOOD}';\n` });
-  await gitIn(t.repo, 'add', '-A');
-  await gitIn(t.repo, 'commit', '-qm', 'Not pushed yet');
-  assert.ok(await runOnce({ ...t.deps, dryRun: true }, '42'), 'a dry run publishes nothing, so it goes on');
-  const noted = JSON.parse(readFileSync(join(t.state, 'runs/github-42/commits-with-keys.json'), 'utf8'));
-  assert.deepEqual(noted, [(await gitIn(t.repo, 'rev-parse', 'main')).trim()]);
+  // Once they are on GitHub, it goes on where it was.
+  await gitIn(t.repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+  assert.ok(await runOnce(t.deps, '42'));
+  assert.equal(t.pushed.length, 1);
 });
 
 test('keys: the patch a dry run leaves has none, also not in the lines around the change', async () => {
