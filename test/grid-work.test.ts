@@ -173,6 +173,19 @@ test('a plan is no longer there to approve once a person stopped its job or gave
   });
 });
 
+test('a job that went elsewhere is settled also while the saved keys keep this machine from working', async () => {
+  const w = await team();
+  const laptop = await w.machine('laptop', (job) => (job.schema === PLAN_SCHEMA ? { data: { plan: 'Rewrite it', files: [], estimatedLines: 5000 } } : {}));
+  await w.inCharge(async () => {
+    await laptop.step();
+    w.jobs.stop('7');
+    hideValues(['made-up-key-in-a-command'], 'acme/app');
+    laptop.d.config.test = 'true made-up-key-in-a-command';
+    await assert.rejects(laptop.step(), /has one of the saved keys in it/);
+    assert.equal((await laptop.d.queue.list())[0].state, 'failed');
+  });
+});
+
 const KEY = 'EXPO_PUBLIC_MAPS_KEY';
 type Helper = Awaited<ReturnType<Awaited<ReturnType<typeof team>>['machine']>>;
 
