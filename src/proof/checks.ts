@@ -81,7 +81,8 @@ export async function checkDevices(ctx: ProofContext, o: { task: Task; worktree:
     try {
       filmed = await recordPhase({ ...ctx, devices: [device] }, { task: o.task, worktree: o.worktree, outDir: o.outDir, phase: 'after', label });
     } finally {
-      await device.release?.().catch(async (err: Error) => ctx.activity.log('proof.device-release-failed', { device: device.name, error: err.message }));
+      // On Ctrl-C they are released once everything that could start them again is gone.
+      if (!ctx.signal?.aborted) await device.release?.().catch(async (err: Error) => ctx.activity.log('proof.device-release-failed', { device: device.name, error: err.message }));
     }
     checks.push({ ...videoCheck(device, filmed, o.outDir, label, device.name), device: true });
   }

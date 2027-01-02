@@ -55,6 +55,8 @@ export interface ProofContext {
   sources?: Source[];
   /** agent-device and Argent, when installed; found once at start. */
   deviceTools?: DeviceTools;
+  /** Aborted on Ctrl-C. */
+  signal?: AbortSignal;
 }
 
 export function videoName(platform: string, phase: string, label?: string): string {

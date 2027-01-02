@@ -14,6 +14,8 @@ export interface RunOptions {
   stopSignal?: NodeJS.Signals;
   /** Runs even while Gridbuild is stopping: only for what puts things back, such as `atStop` and shutting down devices. */
   whileStopping?: boolean;
+  /** Never starts while Gridbuild is stopping, but once it runs, `shutdown` lets it finish: for what would be left half done, such as booting a simulator. */
+  letFinish?: boolean;
 }
 
 export interface RunResult {
@@ -113,7 +115,7 @@ function launch(cmd: string, args: string[], opts: RunOptions, timeoutMs: number
     return { child: undefined, done: Promise.resolve(result), output: () => result.stderr };
   }
   const stopSignal = opts.stopSignal ?? 'SIGTERM';
-  if (!opts.whileStopping) live.set(child, stopSignal);
+  if (!opts.whileStopping && !opts.letFinish) live.set(child, stopSignal);
   const done = new Promise<RunResult>((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
